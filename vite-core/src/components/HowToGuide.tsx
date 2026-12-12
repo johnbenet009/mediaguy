@@ -101,8 +101,11 @@ const guideSections: GuideSection[] = [
     shortTitle: 'Auto Detect',
     icon: <Mic size={17} />,
     screenshot: './guide/transcribe.png',
-    screenshotAlt: 'Auto Detect side panel with microphone controls and editable live transcript',
-    additionalScreenshots: [{ src: './guide/ai-settings.png', alt: 'AI provider settings dialog centered above the Auto Detect panel', caption: 'Optional AI provider setup' }],
+    screenshotAlt: 'Live Auto Detect panel with microphone controls, transcript, and Auto Project toolbar button',
+    additionalScreenshots: [
+      { src: './guide/auto-project.png', alt: 'Auto Project enabled with a three-second Scripture cue and Jump to Bible and Cancel actions', caption: 'Auto Project is optional and can be cancelled before it sends a verse live' },
+      { src: './guide/ai-settings.png', alt: 'AI provider settings dialog centered above the Auto Detect panel', caption: 'Optional AI provider setup' },
+    ],
     topics: [
       {
         title: 'Start a reliable capture',
@@ -113,7 +116,7 @@ const guideSections: GuideSection[] = [
       {
         title: 'Edit, find, and keep the transcript',
         summary: 'The transcript stays editable and is saved on this device until you clear it.',
-        steps: ['Click in the transcript to correct or add text; edits are saved automatically.', 'Search transcript finds each matching phrase. Use the arrows or Enter / Shift+Enter to move between matches.', 'Copy or Download saves the transcript. Clear transcript removes the text and its saved copy.', 'Auto Detect scans live, typed, and pasted text. When detection is live, use Auto Project in the top toolbar to send references to the display after three seconds. Cancel a pending project from its prompt. With Auto Project off, the prompt keeps its normal ten-second timeout and will not project unless you click Jump to Bible.'],
+        steps: ['Click in the transcript to correct or add text; edits are saved automatically.', 'Search transcript finds each matching phrase. Use the arrows or Enter / Shift+Enter to move between matches.', 'Copy or Download saves the transcript. Clear transcript removes the text and its saved copy.', 'Auto Detect scans live, typed, and pasted text. While it is live, use the Auto Project button beside Auto Detect history. It is off by default; when on, it pulses and sends a detected reference to the display after three seconds. Click Cancel on the cue to stop it, or Jump to Bible to send it immediately. With Auto Project off, the prompt keeps its normal ten-second timeout and will not project unless you click Jump to Bible.'],
       },
       {
         title: 'Create a social plan',
@@ -243,7 +246,7 @@ export function HowToGuide({
   variant = 'modal',
   initialSection = 'start',
   updateStatus = { status: 'unsupported', message: 'Update checks are available in installed builds.' },
-  appVersion = '1.0.0',
+  appVersion = '1.0.3',
   onCheckForUpdates,
   onDownloadUpdate,
   onInstallUpdate,

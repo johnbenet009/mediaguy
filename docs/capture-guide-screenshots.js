@@ -38,6 +38,8 @@ const capture = async () => {
 		await page.evaluateOnNewDocument(() => {
 			if (location.protocol === 'file:') localStorage.setItem('projectDisplay', '2');
 			localStorage.setItem('stageTimerTranscript', 'Today we will read John 3:16 and remember that love is shown through patient care for one another.');
+			localStorage.setItem('stageTimerAutoProjectBible', 'false');
+			localStorage.setItem('stageTimerBibleAutoDetect', 'true');
 			localStorage.setItem('bibleSongsLibrary', JSON.stringify([{
 				id: 'guide-sample-song',
 				title: 'Morning Mercy',
@@ -82,7 +84,24 @@ const capture = async () => {
 		await pause(300);
 		await page.locator('button[aria-label="Open Auto Detect and transcription panel"]').click();
 		await pause(700);
+		await page.evaluate(() => window.dispatchEvent(new CustomEvent('stage-timer-transcription-state', { detail: { isListening: true } })));
+		await pause(200);
 		await page.screenshot({ path: path.join(screenshotDirectory, 'transcribe.png') });
+		await page.locator('button[aria-label="Close auto detect panel"]').click();
+		await pause(300);
+		await page.evaluate(() => window.dispatchEvent(new CustomEvent('stage-timer-transcription-state', { detail: { isListening: true } })));
+		await pause(200);
+		await page.locator('button[aria-label="Enable Auto Project"]').click();
+		await pause(200);
+		await page.evaluate(() => window.dispatchEvent(new CustomEvent('stage-timer-bible-suggestion', {
+			detail: { book: 'John', chapter: 3, verse: 16, label: 'John 3:16' },
+		})));
+		await pause(250);
+		await page.screenshot({ path: path.join(screenshotDirectory, 'auto-project.png') });
+		await page.locator('button[aria-label="Dismiss Scripture suggestion"]').click();
+		await page.locator('button[aria-label="Disable Auto Project"]').click();
+		await page.locator('button[aria-label="Open Auto Detect and transcription panel"]').click();
+		await pause(500);
 		await page.locator('button[aria-label="AI provider settings"]').click();
 		await pause(500);
 		await page.screenshot({ path: path.join(screenshotDirectory, 'ai-settings.png') });
@@ -144,6 +163,7 @@ const capture = async () => {
 			'bible.png',
 			'songs.png',
 			'transcribe.png',
+			'auto-project.png',
 			'ai-settings.png',
 			'cameras.png',
 			'display-settings.png',

@@ -34,10 +34,10 @@ const formatReleaseNotes = (notes) => {
     return '';
 };
 
-const checkForAppUpdates = async () => {
-    if (['checking', 'downloading', 'downloaded'].includes(appUpdateState.status)) return appUpdateState;
-    publishAppUpdateState({ status: 'checking', message: 'Checking GitHub Releases…' });
-    if (getUpdateInstallMode() === 'manual') {
+let githubReleaseCheckPromise;
+const checkLatestGithubRelease = () => {
+    if (githubReleaseCheckPromise) return githubReleaseCheckPromise;
+    githubReleaseCheckPromise = (async () => {
         try {
             const response = await net.fetch(`https://api.github.com/repos/${updateRepository.owner}/${updateRepository.repo}/releases/latest`, {
                 headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'MediaGuy-Updater' },
@@ -111,12 +111,22 @@ const checkForAppUpdates = async () => {
             console.error('MediaGuy GitHub release check failed:', error.message);
             return appUpdateState;
         }
-    }
+    })();
+    githubReleaseCheckPromise.finally(() => {
+        githubReleaseCheckPromise = null;
+    });
+    return githubReleaseCheckPromise;
+};
+
+const checkForAppUpdates = async () => {
+    if (['checking', 'downloading', 'downloaded'].includes(appUpdateState.status)) return appUpdateState;
+    publishAppUpdateState({ status: 'checking', message: 'Checking GitHub Releases…' });
+    if (getUpdateInstallMode() === 'manual') return checkLatestGithubRelease();
     try {
         await autoUpdater.checkForUpdates();
     } catch (error) {
-        publishAppUpdateState({ status: 'error', message: 'Could not check for updates. Check your internet connection and try again.' });
         console.error('MediaGuy update check failed:', error.message);
+        return checkLatestGithubRelease();
     }
     return appUpdateState;
 };
@@ -150,13 +160,17 @@ autoUpdater.on('update-downloaded', info => publishAppUpdateState({
     message: `MediaGuy ${info.version} is ready to install.`,
 }));
 autoUpdater.on('error', error => {
+    console.error('MediaGuy updater error:', error.message);
+    if (getUpdateInstallMode() !== 'manual') {
+        void checkLatestGithubRelease();
+        return;
+    }
     publishAppUpdateState({
         status: 'error',
         message: error.statusCode === 404
             ? 'No stable GitHub Release has been published yet.'
             : 'The update service encountered a problem. You can try again later.',
     });
-    console.error('MediaGuy updater error:', error.message);
 });
 
 ipcMain.handle('app-version', () => app.getVersion());

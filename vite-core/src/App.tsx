@@ -41,7 +41,7 @@ const isTimerHistoryEntry = (value: unknown): value is TimerHistoryEntry =>
 
 function App() {
   const [showSplash, setShowSplash] = useState(true);
-  const [appVersion, setAppVersion] = useState('1.0.0');
+  const [appVersion, setAppVersion] = useState('1.0.3');
   const [appUpdate, setAppUpdate] = useState<AppUpdateStatus>({ status: 'idle' });
   const [dismissedUpdateKey, setDismissedUpdateKey] = useState('');
   const [isTranscribing, setIsTranscribing] = useState(false);
