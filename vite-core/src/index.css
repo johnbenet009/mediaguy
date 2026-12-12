@@ -59,6 +59,21 @@
   100% { color: #ef4444; opacity: 1; }
 }
 
+@keyframes autoDetectDrawerIn {
+  from {
+    opacity: 0;
+    transform: translateX(100%);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+.auto-detect-drawer-panel {
+  animation: autoDetectDrawerIn 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
 .recording-tab-icon {
   animation: recordingTabFlash 1.8s steps(1, end) infinite;
 }
@@ -238,6 +253,18 @@
     width: 100%;
   }
 }
+
+@keyframes cameraFadeIn { from { opacity: 0; } to { opacity: 1; } }
+@keyframes cameraDissolveIn { from { opacity: 0; filter: blur(12px); } to { opacity: 1; filter: blur(0); } }
+@keyframes cameraWipeLeft { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0); } }
+@keyframes cameraWipeRight { from { clip-path: inset(0 0 0 100%); } to { clip-path: inset(0); } }
+@keyframes cameraWipeUp { from { clip-path: inset(100% 0 0); } to { clip-path: inset(0); } }
+@keyframes cameraWipeDown { from { clip-path: inset(0 0 100%); } to { clip-path: inset(0); } }
+@keyframes cameraSlideLeft { from { transform: translateX(100%); } to { transform: translateX(0); } }
+@keyframes cameraSlideRight { from { transform: translateX(-100%); } to { transform: translateX(0); } }
+@keyframes cameraZoomIn { from { opacity: 0; transform: scale(1.18); } to { opacity: 1; transform: scale(1); } }
+@keyframes cameraZoomOut { from { opacity: 0; transform: scale(0.82); } to { opacity: 1; transform: scale(1); } }
+@keyframes cameraFlipIn { from { opacity: 0; transform: perspective(1000px) rotateY(80deg); } to { opacity: 1; transform: perspective(1000px) rotateY(0); } }
 
 /* Apply animations */
 .animate-attentionPulse {

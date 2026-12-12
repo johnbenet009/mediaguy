@@ -1,16 +1,24 @@
 import { useEffect, useRef, useState } from 'react';
-import { Camera, CameraOff, Home, ShieldAlert } from 'lucide-react';
+import { Camera, CameraOff, Home, ShieldAlert, RotateCcw } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useRemoteState } from './useRemoteState';
 import { ConnectionBadge, PinGate } from './RemoteShell';
 
 export default function RemoteCameraControl() {
 	const conn = useRemoteState();
+	const [facingMode, setFacingMode] = useState<'environment' | 'user'>('environment');
 	const [stream, setStream] = useState<MediaStream | null>(null);
 	const [error, setError] = useState('');
 	const [starting, setStarting] = useState(false);
 	const [includeAudio, setIncludeAudio] = useState(false);
 	const [cameraName, setCameraName] = useState(() => localStorage.getItem('stageCameraName') || '');
+	const [cameraKey] = useState(() => {
+		const saved = localStorage.getItem('stageCameraKey');
+		if (saved) return saved;
+		const generated = globalThis.crypto?.randomUUID?.() || `camera-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+		localStorage.setItem('stageCameraKey', generated);
+		return generated;
+	});
 	const [incomingMessage, setIncomingMessage] = useState<{ id: string; text: string } | null>(null);
 	const [replyDraft, setReplyDraft] = useState('');
 	const { sendSignal, onSignal, clientId } = conn;
@@ -19,6 +27,8 @@ export default function RemoteCameraControl() {
 	const videoRef = useRef<HTMLVideoElement>(null);
 	const streamRef = useRef<MediaStream | null>(null);
 	const registeredRef = useRef(false);
+	const connectedRef = useRef(conn.connected);
+	connectedRef.current = conn.connected;
 	const cameraApiAvailable = Boolean(navigator.mediaDevices?.getUserMedia);
 	const validCameraInvite = conn.auth.role === 'camera';
 
@@ -26,10 +36,33 @@ export default function RemoteCameraControl() {
 		if (videoRef.current) videoRef.current.srcObject = stream;
 	}, [stream]);
 
+	useEffect(() => {
+		if (!conn.connected) {
+			registeredRef.current = false;
+			peers.current.forEach(peer => peer.close());
+			peers.current.clear();
+			queuedCandidates.current.clear();
+		}
+	}, [conn.connected]);
+
+	useEffect(() => {
+		if (!stream || !conn.connected || !conn.auth.ok || !validCameraInvite) return;
+		const label = cameraName.trim() || `Phone camera ${cameraKey.slice(-4)}`;
+		localStorage.setItem('stageCameraName', label);
+		sendSignal('host', { type: 'register', label, cameraKey });
+		registeredRef.current = true;
+	}, [stream, conn.connected, conn.auth.ok, validCameraInvite, cameraName, cameraKey, sendSignal]);
+
 	useEffect(() => onSignal(async ({ from, payload }) => {
 		if (from === 'host' && payload.type === 'camera-message' && typeof payload.id === 'string' && typeof payload.text === 'string') {
 			setIncomingMessage({ id: payload.id, text: payload.text });
 			setReplyDraft('');
+			return;
+		}
+		if (payload.type === 'disconnect') {
+			peers.current.get(from)?.close();
+			peers.current.delete(from);
+			queuedCandidates.current.delete(from);
 			return;
 		}
 		if (payload.type === 'connect' && stream) {
@@ -58,7 +91,7 @@ export default function RemoteCameraControl() {
 	}), [onSignal, sendSignal, stream]);
 
 	useEffect(() => () => {
-		if (registeredRef.current) sendSignal('host', { type: 'unregister' });
+		if (registeredRef.current && connectedRef.current) sendSignal('host', { type: 'unregister' });
 		peers.current.forEach(peer => peer.close());
 		streamRef.current?.getTracks().forEach(track => track.stop());
 	}, [sendSignal]);
@@ -68,17 +101,38 @@ export default function RemoteCameraControl() {
 		setError('');
 		try {
 			if (!navigator.mediaDevices?.getUserMedia) throw new Error('This browser does not provide camera access on this connection. Use a secure HTTPS remote link or a native app with camera permission support.');
-			const next = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: includeAudio });
+			const next = await navigator.mediaDevices.getUserMedia({
+				video: { facingMode, width: { ideal: 1280 }, height: { ideal: 720 } },
+				audio: includeAudio,
+			});
 			streamRef.current = next;
 			setStream(next);
-			const label = cameraName.trim() || `Phone camera ${clientId.slice(-4)}`;
-			localStorage.setItem('stageCameraName', label);
-			sendSignal('host', { type: 'register', label });
-			registeredRef.current = true;
 		} catch (cause) {
 			setError(cause instanceof Error ? cause.message : 'Camera access was denied.');
 		} finally {
 			setStarting(false);
+		}
+	};
+
+	const switchCamera = async () => {
+		if (!stream) return;
+		const newFacingMode = facingMode === 'environment' ? 'user' : 'environment';
+		setFacingMode(newFacingMode);
+		try {
+			const next = await navigator.mediaDevices.getUserMedia({
+				video: { facingMode: newFacingMode, width: { ideal: 1280 }, height: { ideal: 720 } },
+				audio: includeAudio,
+			});
+			streamRef.current?.getTracks().forEach(track => track.stop());
+			streamRef.current = next;
+			setStream(next);
+			peers.current.forEach(peer => {
+				const sender = peer.getSenders().find(s => s.track?.kind === 'video');
+				if (sender) sender.replaceTrack(next.getVideoTracks()[0]);
+			});
+		} catch (cause) {
+			setError(cause instanceof Error ? cause.message : 'Failed to switch camera.');
+			setFacingMode(facingMode); // revert on error
 		}
 	};
 
@@ -101,9 +155,10 @@ export default function RemoteCameraControl() {
 				</header>
 				<main className="mx-auto max-w-xl space-y-4 p-3 sm:p-5">
 					<div className="relative aspect-video overflow-hidden border border-slate-800 bg-black">
-						<video ref={videoRef} autoPlay muted playsInline className="h-full w-full object-contain" />
+						<video ref={videoRef} autoPlay muted playsInline className="h-full w-full object-cover" />
 						{!stream && <div className="absolute inset-0 grid place-items-center text-center text-sm text-slate-500"><CameraOff className="mx-auto mb-2 h-7 w-7" />Camera preview</div>}
 						{stream && <span className="absolute left-2 top-2 bg-red-600 px-2 py-1 text-[10px] font-bold uppercase">Live · muted</span>}
+						{stream && <button type="button" onClick={switchCamera} disabled={starting} className="absolute right-2 top-2 grid h-9 w-9 place-items-center rounded-full bg-black/50 text-white hover:bg-black/70 transition" aria-label={facingMode === 'environment' ? 'Switch to front camera' : 'Switch to back camera'} title={facingMode === 'environment' ? 'Switch to front camera' : 'Switch to back camera'}><RotateCcw className="h-5 w-5" /></button>}
 					</div>
 					{!validCameraInvite && <div role="status" className="flex gap-2 border border-amber-500/30 bg-amber-500/10 p-3 text-xs leading-relaxed text-amber-100"><ShieldAlert className="h-4 w-4 shrink-0" /><span>Open the camera-only invitation link from the host. This page requires that link so camera access does not grant control of the timer or Bible.</span></div>}
 					{(!window.isSecureContext || !cameraApiAvailable) && <div role="status" className="flex gap-2 border border-amber-500/30 bg-amber-500/10 p-3 text-xs leading-relaxed text-amber-100"><ShieldAlert className="h-4 w-4 shrink-0" /><span>Phone browsers require a trusted HTTPS origin for camera capture. This LAN HTTP link cannot access the camera. A PWA also needs HTTPS; a native WebView must expose getUserMedia and grant camera permission.</span></div>}

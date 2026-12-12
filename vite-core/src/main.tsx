@@ -11,7 +11,12 @@ import RemoteTranscribeDisplay from './remote/RemoteTranscribeDisplay.tsx';
 import RemoteTranscribeControl from './remote/RemoteTranscribeControl.tsx';
 import RemoteBibleControl from './remote/RemoteBibleControl.tsx';
 import RemoteCameraControl from './remote/RemoteCameraControl.tsx';
+import MetaCallback from './remote/MetaCallback.tsx';
 import './index.css';
+
+if (window.location.hash === '' || window.location.hash === '#/') {
+  localStorage.removeItem('pendingTranscribeBibleReference');
+}
 
 function ScrollToTop() {
   const { pathname, search } = useLocation();
@@ -38,6 +43,7 @@ createRoot(document.getElementById('root')!).render(
         <Route path="/remote/transcribe/control" element={<RemoteTranscribeControl />} />
         <Route path="/remote/bible/control" element={<RemoteBibleControl />} />
         <Route path="/remote/cameras" element={<RemoteCameraControl />} />
+        <Route path="/meta-callback" element={<MetaCallback />} />
       </Routes>
     </HashRouter>
   </StrictMode>

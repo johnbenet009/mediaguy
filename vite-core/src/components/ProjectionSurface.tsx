@@ -1,6 +1,7 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { useLayoutEffect, useRef, useState } from 'react';
 import type { SongSlide, Verse } from './BibleSongsTab';
 import { projectionFontStack, type ProjectionSettings } from './projectionSettings';
+import { ProjectionBackground } from './ProjectionBackground';
 
 interface ProjectionSurfaceProps {
   settings: ProjectionSettings;
@@ -15,22 +16,22 @@ interface ProjectionSurfaceProps {
   onSongSelectionChange?: () => void;
   blackout?: boolean;
   referenceOnly?: boolean;
+  translationName?: string;
   className?: string;
   backgroundOverlay?: React.ReactNode;
 }
 
 export const ProjectionSurface: React.FC<ProjectionSurfaceProps> = ({
-  settings, verses, songText, songStyle, editableSong = false, songEditorRef, songEditorSyncKey, songPlaceholder = '', onSongHtmlChange, onSongSelectionChange, blackout = false, referenceOnly = false, className = '', backgroundOverlay,
+  settings, verses, songText, songStyle, editableSong = false, songEditorRef, songEditorSyncKey, songPlaceholder = '', onSongHtmlChange, onSongSelectionChange, blackout = false, referenceOnly = false, translationName = '', className = '', backgroundOverlay,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
-  const backgroundVideoRef = useRef<HTMLVideoElement>(null);
   const [fitScale, setFitScale] = useState(1);
   const songTextRef = useRef(songText);
   songTextRef.current = songText;
 
   const verseList = verses || [];
-  const contentKey = `${songEditorSyncKey ?? ''}:${songText || verseList.map(v => `${v.book_name}${v.chapter}:${v.verse}`).join('|')}`;
+  const contentKey = `${songEditorSyncKey ?? ''}:${songText || verseList.map(v => `${v.book_name}${v.chapter}:${v.verse}`).join('|')}:${songStyle?.fontSize ?? ''}:${songStyle?.useGlobalStyle ?? ''}:${songStyle?.color ?? ''}:${songStyle?.bold ?? ''}:${songStyle?.italic ?? ''}`;
 
   useLayoutEffect(() => {
     if (!editableSong || !songEditorRef?.current) return;
@@ -47,37 +48,11 @@ export const ProjectionSurface: React.FC<ProjectionSurfaceProps> = ({
     const container = containerRef.current;
     const content = contentRef.current;
     if (editableSong || !container || !content) return;
-    if (content.scrollHeight > container.clientHeight || content.scrollWidth > container.clientWidth) {
-      setFitScale(s => Math.max(0.18, s * 0.92));
-    }
+    const availableHeight = Math.max(1, container.clientHeight * 0.96);
+    const availableWidth = Math.max(1, container.clientWidth * 0.96);
+    const nextScale = Math.max(0.18, Math.min(1, availableHeight / Math.max(1, content.scrollHeight), availableWidth / Math.max(1, content.scrollWidth)));
+    setFitScale(current => Math.abs(current - nextScale) > 0.01 ? nextScale : current);
   }, [editableSong, contentKey, fitScale, settings.fontScale, settings.fontFamily, settings.bold, settings.italic, settings.uppercase, settings.lowercase, settings.lineSpacing, settings.showVerseNumbers, settings.showReference, settings.outlineSize, settings.shadowSize, settings.position, settings.referencePosition, settings.referenceFontScale, settings.align]);
-
-  useEffect(() => {
-    if (settings.backgroundType !== 'camera') return;
-    let active = true;
-    let stream: MediaStream | null = null;
-    const videoElement = backgroundVideoRef.current;
-    void navigator.mediaDevices?.getUserMedia({
-      video: settings.cameraDeviceId ? { deviceId: { exact: settings.cameraDeviceId } } : true,
-      audio: false,
-    }).then(cameraStream => {
-      if (!active) {
-        cameraStream.getTracks().forEach(track => track.stop());
-        return;
-      }
-      stream = cameraStream;
-      if (videoElement) {
-        videoElement.srcObject = cameraStream;
-        void videoElement.play().catch(() => undefined);
-      }
-    }).catch(error => console.error('Could not start projection camera background:', error));
-
-    return () => {
-      active = false;
-      stream?.getTracks().forEach(track => track.stop());
-      if (videoElement) videoElement.srcObject = null;
-    };
-  }, [settings.backgroundType, settings.cameraDeviceId]);
 
   if (blackout) {
     return <div className={`relative overflow-hidden bg-black ${className}`} />;
@@ -114,6 +89,7 @@ export const ProjectionSurface: React.FC<ProjectionSurfaceProps> = ({
   const referenceText = settings.showBookName || verseList.length === 0
     ? reference
     : `${verseList[0].chapter}:${verseList.length > 1 ? `${verseList[0].verse}-${verseList[verseList.length - 1].verse}` : verseList[0].verse}`;
+  const referenceWithTranslation = translationName ? `${referenceText} - ${translationName}` : referenceText;
   const referenceIsTop = settings.referencePosition.startsWith('top');
   const referenceIsFull = settings.referencePosition.endsWith('full');
   const referenceIsLeft = settings.referencePosition.endsWith('left');
@@ -122,7 +98,7 @@ export const ProjectionSurface: React.FC<ProjectionSurfaceProps> = ({
     ...textStyle,
     color: settings.referenceColor || settings.textColor,
     position: 'absolute',
-    zIndex: 2,
+    zIndex: 20,
     top: referenceIsTop ? '3%' : undefined,
     bottom: referenceIsTop ? undefined : '3%',
     left: referenceIsFull || referenceIsLeft ? 0 : referenceIsRight ? undefined : '10%',
@@ -147,33 +123,16 @@ export const ProjectionSurface: React.FC<ProjectionSurfaceProps> = ({
   const paddingBottom = settings.showReference && reference && !referenceIsTop ? refBarClearance : '4%';
 
   return (
-    <div className={`relative overflow-hidden ${className}`} style={{ backgroundColor: settings.bgColor, containerType: 'size' }}>
-      {settings.backgroundType === 'image' && settings.bgImage && (
-        <>
-          <img src={settings.bgImage} alt="" className="absolute inset-0 w-full h-full object-cover" />
-          <div className="absolute inset-0 bg-black" style={{ opacity: settings.bgDim / 100 }} />
-        </>
-      )}
-      {settings.backgroundType === 'video' && settings.bgVideo && (
-        <>
-          <video src={settings.bgVideo} autoPlay muted loop playsInline className="absolute inset-0 h-full w-full object-cover" />
-          <div className="absolute inset-0 bg-black" style={{ opacity: settings.bgDim / 100 }} />
-        </>
-      )}
-      {settings.backgroundType === 'camera' && (
-        <>
-          <video ref={backgroundVideoRef} autoPlay muted playsInline className="absolute inset-0 h-full w-full object-cover" style={{ transform: `scale(${settings.cameraFlipHorizontal ? -1 : 1}, ${settings.cameraFlipVertical ? -1 : 1})` }} />
-          <div className="absolute inset-0 bg-black" style={{ opacity: settings.bgDim / 100 }} />
-        </>
-      )}
+    <div className={`relative isolate overflow-hidden ${className}`} style={{ backgroundColor: settings.bgColor, containerType: 'size' }}>
+      <ProjectionBackground settings={settings} className="z-0" />
       {backgroundOverlay}
       {settings.showReference && reference && !songText && !editableSong && (
         <div style={referenceStyle}>
           {settings.referenceBackground === 'color' && <span className="sr-only">Reference background</span>}
-          {referenceText}
+          {referenceWithTranslation}
         </div>
       )}
-      <div ref={containerRef} className="absolute inset-0 flex flex-col px-[5%]" style={{ paddingTop, paddingBottom, justifyContent: justify, alignItems: sidePosition ? (settings.position === 'left' ? 'flex-start' : 'flex-end') : 'center' }}>
+      <div ref={containerRef} className="absolute inset-0 z-10 flex flex-col px-[5%]" style={{ paddingTop, paddingBottom, justifyContent: justify, alignItems: sidePosition ? (settings.position === 'left' ? 'flex-start' : 'flex-end') : 'center' }}>
         <div ref={contentRef} style={contentStyle}>
           {editableSong ? <div ref={songEditorRef} contentEditable suppressContentEditableWarning onInput={event => { onSongHtmlChange?.(event.currentTarget.innerHTML, event.currentTarget.innerText, event.currentTarget); onSongSelectionChange?.(); }} onMouseUp={onSongSelectionChange} onKeyUp={onSongSelectionChange} data-placeholder={songPlaceholder} aria-label="Edit song lyrics on slide preview" className={`song-document-editor whitespace-pre-wrap break-words outline-none ${songStyle?.useGlobalStyle !== false ? 'projection-global-song' : ''}`} style={{ ...textStyle, fontFamily: songStyle?.useGlobalStyle === false ? songStyle.fontFamily : textStyle.fontFamily, fontSize: '16px', color: songStyle?.useGlobalStyle === false ? songStyle.color : textStyle.color, fontWeight: songStyle?.useGlobalStyle === false ? (songStyle.bold ? 700 : 400) : 400, fontStyle: songStyle?.useGlobalStyle === false && songStyle.italic ? 'italic' : 'normal', lineHeight: 1.35 }} /> : songText ? <div className={`whitespace-pre-wrap break-words ${songStyle?.useGlobalStyle !== false ? 'projection-global-song' : ''}`} style={{ ...textStyle, lineHeight: 1.15, fontFamily: songStyle?.useGlobalStyle === false ? songStyle.fontFamily : textStyle.fontFamily, fontSize: `${fontBase * (songStyle?.useGlobalStyle === false ? songStyle.fontSize / 44 : 1)}cqh`, color: songStyle?.useGlobalStyle === false ? songStyle.color : textStyle.color, fontWeight: songStyle?.useGlobalStyle === false ? (songStyle.bold ? 700 : 400) : textStyle.fontWeight, fontStyle: songStyle?.useGlobalStyle === false && songStyle.italic ? 'italic' : textStyle.fontStyle, margin: '0.6cqh 0' }} dangerouslySetInnerHTML={{ __html: songText }} /> : !referenceOnly && verseList.map(v => (
             <p key={`${v.book}-${v.chapter}-${v.verse}`} className="break-words" style={{ ...textStyle, fontSize: `${fontBase}cqh`, margin: '0.6cqh 0' }}>

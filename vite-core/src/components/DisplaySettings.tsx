@@ -1,12 +1,22 @@
-import React, { useRef, useState, useCallback, useEffect } from 'react';
-import { X, Image, Camera, Video, RefreshCw, ZoomIn, ZoomOut, FastForward, Rewind, ChevronDown, Monitor } from 'lucide-react';
+import React, { useRef, useState, useEffect } from 'react';
+import { X, Image, RefreshCw, ZoomIn, ZoomOut, FastForward, Rewind, Monitor, Clock3, BookOpen, Play } from 'lucide-react';
 import { DisplaySizeSettings } from '../types';
+import { ProjectionSettingsPanel } from './ProjectionSettingsPanel';
+import type { ProjectionSettings } from './projectionSettings';
+import { HelpShortcut } from './HowToGuide';
 
 interface DisplaySettingsProps {
   onClose: () => void;
-  onBackgroundChange: (type: string, source: string | null) => void;
   onClearCache?: () => void;
   onTimeFormatChange?: (use12Hour: boolean) => void; // notify parent when user toggles 12/24 hour format
+  displays: Array<{ id: number; label: string; isPrimary: boolean; isUsedByMainTimer: boolean }>;
+  timerDisplay: number | null;
+  bibleDisplay: number | null;
+  onTimerDisplayChange: (displayId: number | null) => void;
+  onBibleDisplayChange: (displayId: number | null) => void;
+  onRefreshDisplays: () => void;
+  projectionSettings: ProjectionSettings;
+  onProjectionSettingsChange: (patch: Partial<ProjectionSettings>) => void;
 }
 
 const DEFAULT_SIZES: DisplaySizeSettings = {
@@ -19,23 +29,29 @@ const DEFAULT_SIZES: DisplaySizeSettings = {
   showProgramName: true,
 };
 
-const DEFAULT_OPACITY = 80;
-
-export function DisplaySettings({ onClose, onBackgroundChange, onClearCache, onTimeFormatChange }: DisplaySettingsProps) {
-  const [selectedOption, setSelectedOption] = useState<string>('default');
-  const [availableCameras, setAvailableCameras] = useState<MediaDeviceInfo[]>([]);
-  const [selectedCameraId, setSelectedCameraId] = useState<string>('');
+export function DisplaySettings({
+  onClose,
+  onClearCache,
+  onTimeFormatChange,
+  displays,
+  timerDisplay,
+  bibleDisplay,
+  onTimerDisplayChange,
+  onBibleDisplayChange,
+  onRefreshDisplays,
+  projectionSettings,
+  onProjectionSettingsChange,
+}: DisplaySettingsProps) {
   const [use12HourFormat, setUse12HourFormat] = useState(() => {
     const saved = localStorage.getItem('use12HourFormat');
     return saved ? JSON.parse(saved) : false;
   });
 
-  // inform parent of current format on mount
   useEffect(() => {
     if (typeof onTimeFormatChange === 'function') {
       onTimeFormatChange(use12HourFormat);
     }
-  }, []);
+  }, [onTimeFormatChange, use12HourFormat]);
   const [sizes, setSizes] = useState<DisplaySizeSettings>(() => {
     const savedSizes = localStorage.getItem('displaySizes');
     const parsedSizes = savedSizes ? JSON.parse(savedSizes) : {};
@@ -50,13 +66,6 @@ export function DisplaySettings({ onClose, onBackgroundChange, onClearCache, onT
     };
   });
   
-  const [backgroundOpacity, setBackgroundOpacity] = useState(() => {
-    const savedOpacity = localStorage.getItem('backgroundOpacity');
-    return savedOpacity ? parseInt(savedOpacity) : DEFAULT_OPACITY;
-  });
-  
-  const fileInputRef = useRef<HTMLInputElement>(null);
-  const videoInputRef = useRef<HTMLInputElement>(null);
   const splashInputRef = useRef<HTMLInputElement>(null);
   const logoInputRef = useRef<HTMLInputElement>(null);
 
@@ -65,24 +74,6 @@ export function DisplaySettings({ onClose, onBackgroundChange, onClearCache, onT
     // Dispatch storage event for real-time updates
     window.dispatchEvent(new Event('storage'));
   }, [sizes]);
-
-  useEffect(() => {
-    localStorage.setItem('backgroundOpacity', backgroundOpacity.toString());
-    // Dispatch storage event for real-time updates
-    window.dispatchEvent(new Event('storage'));
-  }, [backgroundOpacity]);
-
-  const handleImageUpload = (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        onBackgroundChange('image', reader.result as string);
-        setSelectedOption('image');
-      };
-      reader.readAsDataURL(file);
-    }
-  };
 
   const handleSplashUpload = (event: React.ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0];
@@ -109,44 +100,6 @@ export function DisplaySettings({ onClose, onBackgroundChange, onClearCache, onT
     }
   };
 
-  const handleVideoUpload = (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        onBackgroundChange('video', reader.result as string);
-        setSelectedOption('video');
-      };
-      reader.readAsDataURL(file);
-    }
-  };
-
-  const loadAvailableCameras = useCallback(async () => {
-    try {
-      const devices = await navigator.mediaDevices.enumerateDevices();
-      const cameras = devices.filter(device => device.kind === 'videoinput');
-      setAvailableCameras(cameras);
-      if (cameras.length > 0 && !selectedCameraId) {
-        setSelectedCameraId(cameras[0].deviceId);
-      }
-    } catch (err) {
-      console.error('Error enumerating cameras:', err);
-    }
-  }, [selectedCameraId]);
-
-  const startWebcam = useCallback(async () => {
-    try {
-      onBackgroundChange('webcam', selectedCameraId);
-      setSelectedOption('webcam');
-    } catch (err) {
-      console.error('Error accessing webcam:', err);
-    }
-  }, [onBackgroundChange, selectedCameraId]);
-
-  useEffect(() => {
-    loadAvailableCameras();
-  }, [loadAvailableCameras]);
-
   const adjustSize = (key: 'timer' | 'alert' | 'nextProgram' | 'alertSpeed' | 'clock' | 'programName', amount: number) => {
     setSizes(prev => ({
       ...prev,
@@ -156,11 +109,6 @@ export function DisplaySettings({ onClose, onBackgroundChange, onClearCache, onT
 
   const resetSizes = () => {
     setSizes(DEFAULT_SIZES);
-    setBackgroundOpacity(DEFAULT_OPACITY);
-  };
-
-  const adjustOpacity = (amount: number) => {
-    setBackgroundOpacity(Math.max(10, Math.min(100, backgroundOpacity + amount)));
   };
 
   const toggleTimeFormat = () => {
@@ -168,9 +116,6 @@ export function DisplaySettings({ onClose, onBackgroundChange, onClearCache, onT
     setUse12HourFormat(newFormat);
     localStorage.setItem('use12HourFormat', JSON.stringify(newFormat));
     window.dispatchEvent(new Event('storage'));
-    if (typeof onTimeFormatChange === 'function') {
-      onTimeFormatChange(newFormat);
-    }
   };
 
   return (
@@ -182,121 +127,67 @@ export function DisplaySettings({ onClose, onBackgroundChange, onClearCache, onT
         }
       }}
     >
-      <div className="bg-gray-800 p-6 rounded-lg w-[600px] max-h-[90vh] overflow-y-auto custom-scrollbar">
+      <div className="bg-gray-800 p-4 sm:p-6 rounded-lg w-[min(96vw,1100px)] max-h-[92vh] overflow-y-auto custom-scrollbar">
         <div className="flex justify-between items-center mb-6">
-          <h2 className="text-xl font-bold text-white">Display Settings</h2>
-          <button onClick={onClose} className="text-gray-400 hover:text-white">
-            <X size={24} />
-          </button>
+          <div>
+            <h2 className="text-xl font-bold text-white">Display &amp; Background</h2>
+            <p className="mt-1 text-xs text-gray-400">One place for screen assignments, projection backgrounds, and display styling.</p>
+          </div>
+          <div className="flex items-center gap-2">
+            <HelpShortcut section="cameras" label="Display and background help" />
+            <button onClick={onClose} aria-label="Close display settings" className="grid h-9 w-9 place-items-center text-gray-400 hover:text-white">
+              <X size={20} />
+            </button>
+          </div>
         </div>
 
-        <div className="space-y-6">
-          {/* Background Settings */}
-          <div className="space-y-4">
-            <h3 className="text-lg font-semibold text-white mb-2">Background</h3>
-            
-            {/* First Row - Image and Video */}
-            <div className="grid grid-cols-2 gap-3">
-            <button 
-              onClick={() => fileInputRef.current?.click()}
-                className={`${selectedOption === 'image' ? 'bg-purple-700' : 'bg-purple-600'} text-white px-4 py-2 rounded hover:bg-purple-500 flex items-center justify-center`}
-              >
-                <Image className="mr-2" size={18} />
-                Upload Image
-              </button>
-              <button 
-                onClick={() => videoInputRef.current?.click()}
-                className={`${selectedOption === 'video' ? 'bg-green-700' : 'bg-green-600'} text-white px-4 py-2 rounded hover:bg-green-500 flex items-center justify-center`}
-              >
-                <Video className="mr-2" size={18} />
-                Upload Video
-            </button>
-            </div>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/*"
-              className="hidden"
-              onChange={handleImageUpload}
-            />
-            <input
-              ref={videoInputRef}
-              type="file"
-              accept="video/mp4"
-              className="hidden"
-              onChange={handleVideoUpload}
-            />
-
-            {/* Camera Selection Row */}
-            {availableCameras.length > 0 && (
-              <div className="grid grid-cols-3 gap-3 items-end">
-                <div className="col-span-1">
-                  <label className="text-sm text-gray-300 mb-1 block">Select Camera:</label>
-                <div className="relative">
-                  <select
-                    value={selectedCameraId}
-                    onChange={(e) => setSelectedCameraId(e.target.value)}
-                      className="w-full bg-gray-700 text-white px-3 py-2 rounded border border-gray-600 focus:border-blue-500 focus:outline-none appearance-none pr-8 text-sm"
-                  >
-                    {availableCameras.map((camera) => (
-                      <option key={camera.deviceId} value={camera.deviceId}>
-                        {camera.label || `Camera ${availableCameras.indexOf(camera) + 1}`}
-                      </option>
-                    ))}
-                  </select>
-                  <ChevronDown className="absolute right-2 top-1/2 transform -translate-y-1/2 text-gray-400 pointer-events-none" size={16} />
+        <div className="space-y-4">
+          <section className="overflow-hidden rounded-xl border border-slate-700 bg-slate-900/80">
+            <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 px-4 py-3">
+              <div className="flex min-w-0 items-center gap-3">
+                <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-cyan-800/70 bg-cyan-950/70 text-cyan-300"><Monitor size={17} /></span>
+                <div className="min-w-0">
+                  <h3 className="text-sm font-bold text-white">Screen assignments</h3>
+                  <p className="mt-0.5 text-xs text-slate-400">Choose a display for each output. A shared screen shows whichever output is active.</p>
                 </div>
               </div>
-            <button 
-              onClick={startWebcam}
-                  className={`${selectedOption === 'webcam' ? 'bg-blue-700' : 'bg-blue-600'} text-white px-3 py-2 rounded hover:bg-blue-500 flex items-center justify-center text-sm`}
-                >
-                  <Camera className="mr-2" size={16} />
-                  Use Camera
-            </button>
-            <button 
-              onClick={() => {
-                onBackgroundChange('default', null);
-                setSelectedOption('default');
-              }}
-                  className={`${selectedOption === 'default' ? 'bg-gray-700' : 'bg-gray-600'} text-white px-3 py-2 rounded hover:bg-gray-500 flex items-center justify-center text-sm`}
-                >
-                  <RefreshCw className="mr-2" size={16} />
-                  Reset
+              <div className="flex items-center gap-2">
+                <span className="rounded-full border border-slate-700 bg-slate-950 px-2.5 py-1 text-[10px] font-semibold text-slate-400">{displays.filter(display => !display.isPrimary).length} secondary</span>
+                <button type="button" onClick={onRefreshDisplays} className="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-2.5 text-[11px] font-semibold text-slate-200 transition hover:border-cyan-700 hover:bg-slate-700">
+                  <RefreshCw size={12} /> Detect
                 </button>
               </div>
-            )}
-          </div>
-
-          {/* Background Opacity Settings */}
-          <div className="space-y-4">
-            <h3 className="text-lg font-semibold text-white mb-2">Background Opacity</h3>
-            <div className="bg-gray-700 p-4 rounded-lg">
-              <div className="text-white text-sm mb-3 font-medium">Dark Overlay Opacity</div>
-              <div className="flex items-center justify-center space-x-4">
-                <button
-                  onClick={() => adjustOpacity(-10)}
-                  className="bg-gradient-to-r from-red-500 to-red-600 hover:from-red-600 hover:to-red-700 text-white p-2 rounded-lg shadow-lg transition-all duration-200 hover:shadow-xl"
-                  title="Decrease opacity"
-                >
-                  <ZoomOut size={18} />
-                </button>
-                <div className="bg-gray-800 px-4 py-2 rounded-lg border border-gray-600 min-w-[60px] text-center">
-                  <span className="text-white text-lg font-bold">{backgroundOpacity}%</span>
+            </header>
+            <div className="grid gap-2.5 p-3 sm:grid-cols-2">
+              <section className="min-w-0 rounded-lg border border-slate-700/80 bg-slate-950/50 p-3">
+                <div className="mb-2 flex items-center gap-2">
+                  <Clock3 size={15} className="text-blue-300" />
+                  <h4 className="flex-1 text-xs font-bold text-slate-100">Timer</h4>
+                  <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${timerDisplay !== null ? 'bg-emerald-950 text-emerald-300' : 'bg-slate-800 text-slate-400'}`}>{timerDisplay !== null ? 'Assigned' : 'Not assigned'}</span>
                 </div>
-                <button
-                  onClick={() => adjustOpacity(10)}
-                  className="bg-gradient-to-r from-green-500 to-green-600 hover:from-green-600 hover:to-green-700 text-white p-2 rounded-lg shadow-lg transition-all duration-200 hover:shadow-xl"
-                  title="Increase opacity"
-                >
-                  <ZoomIn size={18} />
-            </button>
-              </div>
-              <p className="text-xs text-gray-400 mt-3 text-center">
-                Controls the darkness of the overlay on image/video/webcam backgrounds
-              </p>
+                <select aria-label="Timer display" value={timerDisplay ?? ''} onChange={event => onTimerDisplayChange(event.target.value ? Number(event.target.value) : null)} className="h-9 w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 text-xs font-semibold text-white outline-none transition focus:border-cyan-500">
+                  <option value="">Choose a secondary screen</option>
+                  {displays.filter(display => !display.isPrimary).map(display => <option key={display.id} value={display.id}>{display.label}</option>)}
+                </select>
+                <button type="button" disabled={timerDisplay === null} onClick={() => { if (timerDisplay !== null) window.electronAPI?.testDisplay?.(timerDisplay, 'timer'); }} className="mt-2 inline-flex min-h-8 items-center gap-1.5 rounded-md border border-slate-700 px-2.5 text-[11px] font-semibold text-slate-300 transition hover:border-blue-700 hover:bg-blue-950/40 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"><Play size={11} /> Test Timer display</button>
+              </section>
+              <section className="min-w-0 rounded-lg border border-slate-700/80 bg-slate-950/50 p-3">
+                <div className="mb-2 flex items-center gap-2">
+                  <BookOpen size={15} className="text-cyan-300" />
+                  <h4 className="flex-1 text-xs font-bold text-slate-100">Bible &amp; Songs</h4>
+                  <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${bibleDisplay !== null ? 'bg-emerald-950 text-emerald-300' : 'bg-slate-800 text-slate-400'}`}>{bibleDisplay !== null ? 'Assigned' : 'Not assigned'}</span>
+                </div>
+                <select aria-label="Bible and Songs display" value={bibleDisplay ?? ''} onChange={event => onBibleDisplayChange(event.target.value ? Number(event.target.value) : null)} className="h-9 w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 text-xs font-semibold text-white outline-none transition focus:border-cyan-500">
+                  <option value="">Choose a secondary screen</option>
+                  {displays.filter(display => !display.isPrimary).map(display => <option key={display.id} value={display.id}>{display.label}</option>)}
+                </select>
+                <button type="button" disabled={bibleDisplay === null} onClick={() => { if (bibleDisplay !== null) window.electronAPI?.testDisplay?.(bibleDisplay, 'bible'); }} className="mt-2 inline-flex min-h-8 items-center gap-1.5 rounded-md border border-slate-700 px-2.5 text-[11px] font-semibold text-slate-300 transition hover:border-cyan-700 hover:bg-cyan-950/40 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"><Play size={11} /> Test Bible &amp; Songs display</button>
+              </section>
             </div>
-          </div>
+            {displays.filter(display => !display.isPrimary).length === 0 && <p role="status" className="border-t border-slate-800 px-4 py-2.5 text-xs text-amber-200">No secondary display detected. Connect one and choose Detect.</p>}
+          </section>
+
+          <ProjectionSettingsPanel settings={projectionSettings} onChange={onProjectionSettingsChange} embedded />
 
           {/* Splash Screen Settings */}
           <div className="space-y-4">

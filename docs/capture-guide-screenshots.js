@@ -22,11 +22,12 @@ fs.mkdirSync(guideAssetsDirectory, { recursive: true });
 
 const capture = async () => {
 	const remoteStatus = await remoteServer.start({ directory: publicDirectory, port: 9174 });
+	const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mediaguy-help-'));
 
 	const browser = await puppeteer.launch({
 		executablePath: chromePath,
 		headless: true,
-		userDataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'mediaguy-help-')),
+		userDataDir,
 		args: ['--no-sandbox', '--disable-gpu', '--allow-file-access-from-files'],
 	});
 	try {
@@ -36,9 +37,18 @@ const capture = async () => {
 		await page.setViewport({ width: 1440, height: 1000, deviceScaleFactor: 1 });
 		await page.evaluateOnNewDocument(() => {
 			if (location.protocol === 'file:') localStorage.setItem('projectDisplay', '2');
+			localStorage.setItem('stageTimerTranscript', 'Today we will read John 3:16 and remember that love is shown through patient care for one another.');
+			localStorage.setItem('bibleSongsLibrary', JSON.stringify([{
+				id: 'guide-sample-song',
+				title: 'Morning Mercy',
+				lyrics: 'Your mercy meets the morning\nYour steady love will lead us\nWe lift our hearts in gratitude\nAnd walk in hope today\n\nThrough every changing season\nYour faithful light is with us\nWe sing with joy and confidence\nYour love will never fade',
+				updatedAt: Date.now(),
+			}]));
+			localStorage.setItem('songEditorSelectedId', 'guide-sample-song');
 			window.electronAPI = {
 				checkInternetConnection: async () => ({ online: true, checkedAt: Date.now(), checks: [] }),
 				getCopilotTokenStatus: async () => ({ configured: true, encryptionAvailable: true }),
+				getAiProviderStatus: async () => ({ copilot: false, encryptionAvailable: true }),
 				getDisplays: async () => [{ id: 2, label: 'Presentation display', isPrimary: false, isUsedByMainTimer: false }],
 				requestStartupDisplay: async () => null,
 				onDisplaysChanged: () => () => undefined,
@@ -58,17 +68,34 @@ const capture = async () => {
 			throw error;
 		}
 
-		const screenshots = [
-			{ file: 'timer-dashboard.png', tab: 'Timer, draggable navigation tab' },
-			{ file: 'transcribe.png', tab: 'Transcribe, draggable navigation tab' },
-			{ file: 'bible.png', tab: 'Bible/Songs, draggable navigation tab' },
-			{ file: 'cameras.png', tab: 'Cameras, draggable navigation tab' },
-		];
-		for (const screenshot of screenshots) {
-			await page.locator(`button[aria-label="${screenshot.tab}"]`).click();
-			await pause(500);
-			await page.screenshot({ path: path.join(screenshotDirectory, screenshot.file) });
-		}
+		await page.locator('button[aria-label="Timer, draggable navigation tab"]').click();
+		await pause(500);
+		await page.screenshot({ path: path.join(screenshotDirectory, 'timer-dashboard.png') });
+
+		await page.locator('button[aria-label="Bible/Songs, draggable navigation tab"]').click();
+		await pause(500);
+		await page.screenshot({ path: path.join(screenshotDirectory, 'bible.png') });
+		await page.locator('button[aria-label="Songs workspace tab"]').click();
+		await pause(500);
+		await page.screenshot({ path: path.join(screenshotDirectory, 'songs.png') });
+		await page.locator('button[aria-label="Bible workspace tab"]').click();
+		await pause(300);
+		await page.locator('button[aria-label="Open Auto Detect and transcription panel"]').click();
+		await pause(700);
+		await page.screenshot({ path: path.join(screenshotDirectory, 'transcribe.png') });
+		await page.locator('button[aria-label="AI provider settings"]').click();
+		await pause(500);
+		await page.screenshot({ path: path.join(screenshotDirectory, 'ai-settings.png') });
+		await page.locator('button[aria-label="Close settings"]').click();
+		await page.locator('button[aria-label="Close auto detect panel"]').click();
+
+		await page.locator('button[aria-label="Display & Background, draggable navigation tab"]').click();
+		await pause(700);
+		await page.screenshot({ path: path.join(screenshotDirectory, 'cameras.png') });
+		await page.locator('button[aria-label="Open display settings"]').click();
+		await pause(500);
+		await page.screenshot({ path: path.join(screenshotDirectory, 'display-settings.png') });
+		await page.locator('button[aria-label="Close display settings"]').click();
 
 		const mobilePage = await browser.newPage();
 		await mobilePage.setViewport({ width: 430, height: 932, deviceScaleFactor: 1 });
@@ -112,12 +139,22 @@ const capture = async () => {
 		}
 		await mobilePage.close();
 
-		for (const screenshot of [...screenshots, ...(remoteCueCaptured ? [{ file: 'remote-bible-cue.png' }] : [])]) {
-			fs.copyFileSync(path.join(screenshotDirectory, screenshot.file), path.join(guideAssetsDirectory, screenshot.file));
+		for (const screenshot of [
+			'timer-dashboard.png',
+			'bible.png',
+			'songs.png',
+			'transcribe.png',
+			'ai-settings.png',
+			'cameras.png',
+			'display-settings.png',
+			...(remoteCueCaptured ? ['remote-bible-cue.png'] : []),
+		]) {
+			fs.copyFileSync(path.join(screenshotDirectory, screenshot), path.join(guideAssetsDirectory, screenshot));
 		}
 	} finally {
 		await browser.close();
 		await remoteServer.stop();
+		fs.rmSync(userDataDir, { recursive: true, force: true });
 	}
 };
 

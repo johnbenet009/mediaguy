@@ -1,20 +1,17 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect } from 'react';
 
 interface TimerProps {
   minutes: number;
   seconds: number;
   isAttention: boolean;
   isComplete: boolean;
-  background?: {
-    type: string;
-    source: string | null;
-  };
   fullscreen?: boolean;
   isRunning?: boolean;
+  showTime?: boolean;
+  backgroundOpacityOverride?: number;
 }
 
-export function Timer({ minutes, seconds, isAttention, isComplete, background, fullscreen = false, isRunning = false }: TimerProps) {
-  const videoRef = useRef<HTMLVideoElement>(null);
+export function Timer({ minutes, seconds, isAttention, isComplete, fullscreen = false, isRunning = false, showTime = true, backgroundOpacityOverride }: TimerProps) {
   const [scale, setScale] = React.useState(() => {
     const savedSizes = localStorage.getItem('displaySizes');
     if (savedSizes) {
@@ -50,53 +47,8 @@ export function Timer({ minutes, seconds, isAttention, isComplete, background, f
     return () => window.removeEventListener('storage', updateSettings);
   }, []);
 
-  useEffect(() => {
-    let stream: MediaStream | null = null;
-    if (background?.type === 'webcam') {
-      const startWebcam = async () => {
-        try {
-          const constraints = {
-            video: background.source ? { deviceId: { exact: background.source } } : true
-          };
-          stream = await navigator.mediaDevices.getUserMedia(constraints);
-          if (videoRef.current) {
-            videoRef.current.srcObject = stream;
-          } else {
-            stream.getTracks().forEach(track => track.stop());
-          }
-        } catch (err) {
-          console.error('Error accessing webcam:', err);
-        }
-      };
-      startWebcam();
-
-      return () => {
-        stream?.getTracks().forEach(track => track.stop());
-      };
-    }
-  }, [background?.type, background?.source]);
-
-  const getBackgroundStyle = () => {
-    if (!background) return {};
-    
-    switch (background.type) {
-      case 'image':
-        return {
-          backgroundImage: `url(${background.source})`,
-          backgroundSize: 'cover',
-          backgroundPosition: 'center',
-          backgroundRepeat: 'no-repeat',
-        };
-      case 'video':
-      case 'webcam':
-        return {};
-      default:
-        return {};
-    }
-  };
-
   const timerClasses = fullscreen
-    ? 'fixed inset-0 flex items-center justify-center'
+    ? 'fixed inset-0 z-10 flex items-center justify-center'
     : 'relative w-full h-48 overflow-hidden';
 
   const getFontSize = () => {
@@ -122,41 +74,18 @@ export function Timer({ minutes, seconds, isAttention, isComplete, background, f
 
   return (
     <div className={timerClasses}>
-      {background?.type === 'video' && background.source && (
-        <video
-          className="absolute inset-0 w-full h-full object-cover"
-          autoPlay
-          loop
-          muted
-          playsInline
-        >
-          <source src={background.source} type="video/mp4" />
-        </video>
-      )}
-      {background?.type === 'webcam' && (
-        <video
-          ref={videoRef}
-          className="absolute inset-0 w-full h-full object-cover"
-          autoPlay
-          playsInline
-          muted
-        />
-      )}
+      <div className="absolute inset-0 z-[1]" style={{ backgroundColor: isBackgroundFlash ? 'transparent' : `rgba(0, 0, 0, ${(backgroundOpacityOverride ?? backgroundOpacity) / 100})` }} />
       <div
         className={`
-          absolute inset-0 flex items-center justify-center font-bold 
+          absolute inset-0 z-[2] flex items-center justify-center font-bold
           transition-all duration-500 ease-in-out
           ${isAttention ? 'animate-[attention_0.4s_ease-in-out_5]' : ''}
           ${isComplete ? 'animate-[timerComplete_0.5s_ease-in-out_5]' : ''}
           ${isBackgroundFlash ? 'animate-lastMinute' : ''}
           text-white pointer-events-none
         `}
-        style={{
-          ...getBackgroundStyle(),
-          backgroundColor: isBackgroundFlash ? 'transparent' : `rgba(0, 0, 0, ${backgroundOpacity / 100})`,
-        }}
       >
-        <div 
+        {showTime && <div
           className={`
             transition-all duration-300 ease-in-out transform
             ${isFlashTime && totalSeconds <= 120 && totalSeconds > 60 ? 'animate-pulse' : ''}
@@ -172,7 +101,7 @@ export function Timer({ minutes, seconds, isAttention, isComplete, background, f
           }}
         >
           {String(minutes).padStart(2, '0')}:{String(seconds).padStart(2, '0')}
-        </div>
+        </div>}
       </div>
       
       {/* Church Logo Display */}

@@ -46,10 +46,21 @@ export interface RemoteState {
 	cameraMixer?: {
 		cameras: Array<{ id: string; label: string }>;
 		programId: string | null;
+		programRevision?: number;
+		programSourceType?: 'remote' | 'device' | 'color' | 'image' | 'video';
+		localDeviceId?: string | null;
+		programMediaId?: string | null;
+		mediaSources?: Array<{ id: string; type: 'image' | 'video'; name: string; items: Array<{ name: string; src: string }>; activeIndex: number; fit: 'cover' | 'contain' | 'fill' | 'boxed'; loopMode: 'none' | 'one' | 'all'; muted: boolean; volume: number }>;
+		programCameraKey?: string;
+		solidColor?: string;
+		transition?: string;
+		cameraTransforms?: Record<string, { rotation: 0 | 90 | 180 | 270; flipX: boolean; flipY: boolean }>;
+		pipSources?: Array<{ id: string; transformKey?: string; sourceType: 'remote' | 'device' | 'color' | 'image' | 'video'; cameraId?: string; deviceId?: string; mediaId?: string; color?: string; x: number; y: number; width: number; height: number }>;
 		audioMuted: boolean;
 		overrides: { timer: boolean; bible: boolean };
 	};
 	cameraFrame?: { cameraId: string; frame: string } | null;
+	cameraFrames?: Record<string, string>;
 }
 
 interface AuthInfo {
@@ -72,7 +83,21 @@ export function useRemoteState() {
 	const retryRef = useRef(0);
 	const aliveRef = useRef(true);
 	const pinRef = useRef(sessionStorage.getItem('remotePin') || '');
-	const cameraToken = new URLSearchParams(location.hash.split('?')[1] || '').get('cameraToken') || '';
+	const [cameraToken, setCameraToken] = useState(() => new URLSearchParams(location.hash.split('?')[1] || '').get('cameraToken') || '');
+	const cameraTokenRef = useRef(cameraToken);
+	const refreshingCameraTokenRef = useRef(false);
+	cameraTokenRef.current = cameraToken;
+
+	const refreshCameraToken = useCallback(async () => {
+		if (location.protocol === 'file:') {
+			const status = await window.electronAPI?.remoteStatus?.();
+			return status?.cameraInviteToken || '';
+		}
+		const response = await fetch(`${location.origin}/camera-invite.json`, { cache: 'no-store' });
+		if (!response.ok) return '';
+		const data = await response.json() as { cameraToken?: string };
+		return typeof data.cameraToken === 'string' ? data.cameraToken : '';
+	}, []);
 
 	const connect = useCallback(() => {
 		if (!aliveRef.current) return;
@@ -91,6 +116,7 @@ export function useRemoteState() {
 			wsRef.current = ws;
 			ws.onopen = () => {
 				retryRef.current = 0;
+				setAuth({ required: false, ok: false });
 				setConnected(true);
 				ws.send(JSON.stringify({ type: 'hello', pin: pinRef.current, cameraToken }));
 			};
@@ -98,6 +124,12 @@ export function useRemoteState() {
 				try {
 					const message = JSON.parse(event.data);
 					if (message.type === 'auth') {
+						if (message.reason === 'invalid-camera-token' && !refreshingCameraTokenRef.current) {
+							refreshingCameraTokenRef.current = true;
+						void refreshCameraToken().then(freshToken => {
+							if (freshToken && freshToken !== cameraTokenRef.current) setCameraToken(freshToken);
+						}).catch(() => undefined).finally(() => { refreshingCameraTokenRef.current = false; });
+						}
 						setAuth({
 							required: !!message.required,
 							ok: !!message.ok,
@@ -130,7 +162,7 @@ export function useRemoteState() {
 			retryRef.current += 1;
 			setTimeout(connect, delay);
 		});
-	}, [cameraToken]);
+	}, [cameraToken, refreshCameraToken]);
 
 	useEffect(() => {
 		aliveRef.current = true;

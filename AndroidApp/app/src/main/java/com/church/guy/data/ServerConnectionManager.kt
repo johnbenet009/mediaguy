@@ -1,6 +1,8 @@
 package com.church.guy.data
 
 import android.util.Log
+import android.os.Handler
+import android.os.Looper
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import okhttp3.OkHttpClient
@@ -22,6 +24,14 @@ class ServerConnectionManager {
         .build()
 
     private var webSocket: WebSocket? = null
+    private val reconnectHandler = Handler(Looper.getMainLooper())
+    private var reconnectRunnable: Runnable? = null
+    private var shouldReconnect = false
+    private var reconnectScheduled = false
+    private var reconnectAttempt = 0
+    private var connectionGeneration = 0
+    private var activeServerUrl = ""
+    private var activeCameraToken = ""
     private val _isConnected = MutableStateFlow(false)
     val isConnected: StateFlow<Boolean> = _isConnected
 
@@ -34,6 +44,12 @@ class ServerConnectionManager {
     private val _clientId = MutableStateFlow("")
     val clientId: StateFlow<String> = _clientId
 
+    private val _serverUrl = MutableStateFlow("")
+    val serverUrl: StateFlow<String> = _serverUrl
+
+    private val _cameraToken = MutableStateFlow("")
+    val cameraToken: StateFlow<String> = _cameraToken
+
     private val _incomingMessage = MutableStateFlow<StageMessage?>(null)
     val incomingMessage: StateFlow<StageMessage?> = _incomingMessage
 
@@ -41,22 +57,39 @@ class ServerConnectionManager {
 
     fun connect(serverUrl: String, cameraToken: String) {
         disconnect()
+        activeServerUrl = serverUrl
+        activeCameraToken = cameraToken
+        _serverUrl.value = serverUrl
+        _cameraToken.value = cameraToken
+        shouldReconnect = true
+        reconnectAttempt = 0
+        openSocket(connectionGeneration)
+    }
+
+    private fun openSocket(generation: Int) {
+        if (!shouldReconnect || generation != connectionGeneration) return
         // Convert http://host:port to ws://host:port/ws
-        val wsUrl = serverUrl
+        val wsUrl = activeServerUrl
             .trimEnd('/')
             .replace("https://", "wss://")
             .replace("http://", "ws://") + "/ws"
 
         val request = Request.Builder().url(wsUrl).build()
-        webSocket = client.newWebSocket(request, object : WebSocketListener() {
+        val socket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                if (!shouldReconnect || generation != connectionGeneration) {
+                    webSocket.close(1000, "Connection replaced")
+                    return
+                }
+                reconnectAttempt = 0
+                reconnectScheduled = false
                 _isConnected.value = true
                 Log.d("ServerConn", "WebSocket connected, sending hello")
                 // Send hello message
                 val hello = JSONObject().apply {
                     put("type", "hello")
                     put("role", "camera")
-                    put("cameraToken", cameraToken)
+                    put("cameraToken", activeCameraToken)
                 }
                 webSocket.send(hello.toString())
             }
@@ -66,13 +99,16 @@ class ServerConnectionManager {
                     val json = JSONObject(text)
                     val type = json.optString("type")
                     if (type == "auth") {
-                        _isAuthed.value = json.optBoolean("ok", false)
-                        _authError.value = when (json.optString("reason")) {
-                            "invalid-camera-token" -> "Camera invitation is invalid or expired. Scan a new QR code from the desktop camera mixer."
+                        val authenticated = json.optBoolean("ok", false)
+                        val reason = json.optString("reason")
+                        _isAuthed.value = authenticated
+                        _authError.value = when (reason) {
+                            "invalid-camera-token" -> "Refreshing camera connection..."
                             else -> ""
                         }
                         _clientId.value = json.optString("clientId", "")
                         Log.d("ServerConn", "Auth received: authed=${_isAuthed.value}, clientId=${_clientId.value}")
+                        if (!authenticated && reason == "invalid-camera-token") refreshCameraToken(generation)
                     } else if (type == "signal") {
                         val from = json.optString("from")
                         val payload = json.optJSONObject("payload")
@@ -93,15 +129,60 @@ class ServerConnectionManager {
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                _isConnected.value = false
-                _isAuthed.value = false
                 Log.d("ServerConn", "WebSocket closed: $reason")
+                handleSocketEnded(webSocket, generation)
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                _isConnected.value = false
-                _isAuthed.value = false
                 Log.e("ServerConn", "WebSocket failure", t)
+                handleSocketEnded(webSocket, generation)
+            }
+        })
+        webSocket = socket
+    }
+
+    private fun handleSocketEnded(socket: WebSocket, generation: Int) {
+        if (webSocket !== socket || generation != connectionGeneration) return
+        webSocket = null
+        _isConnected.value = false
+        _isAuthed.value = false
+        if (shouldReconnect) scheduleReconnect(generation)
+    }
+
+    private fun scheduleReconnect(generation: Int, delayOverride: Long? = null) {
+        if (!shouldReconnect || generation != connectionGeneration || reconnectScheduled) return
+        reconnectScheduled = true
+        val delay = delayOverride ?: minOf(30_000L, 1_000L * (1L shl reconnectAttempt.coerceAtMost(5)))
+        reconnectAttempt += 1
+        reconnectRunnable = Runnable {
+            reconnectScheduled = false
+            reconnectRunnable = null
+            openSocket(generation)
+        }.also { reconnectHandler.postDelayed(it, delay) }
+    }
+
+    private fun refreshCameraToken(generation: Int) {
+        val inviteUrl = "${activeServerUrl.trimEnd('/')}/camera-invite.json"
+        val request = Request.Builder().url(inviteUrl).get().build()
+        client.newCall(request).enqueue(object : okhttp3.Callback {
+            override fun onFailure(call: okhttp3.Call, error: java.io.IOException) {
+                if (generation == connectionGeneration && shouldReconnect) {
+                    _authError.value = "Waiting for the stage server to return..."
+                }
+            }
+
+            override fun onResponse(call: okhttp3.Call, response: Response) {
+                val refreshedToken = response.use {
+                    if (!it.isSuccessful) "" else JSONObject(it.body?.string().orEmpty()).optString("cameraToken")
+                }
+                if (generation != connectionGeneration || !shouldReconnect || refreshedToken.isBlank() || refreshedToken == activeCameraToken) return
+                activeCameraToken = refreshedToken
+                _cameraToken.value = refreshedToken
+                _authError.value = "Reconnecting to the stage..."
+                val oldSocket = webSocket
+                webSocket = null
+                oldSocket?.close(1000, "Camera invitation refreshed")
+                scheduleReconnect(generation, 0L)
             }
         })
     }
@@ -115,10 +196,11 @@ class ServerConnectionManager {
         webSocket?.send(msg.toString())
     }
 
-    fun registerCamera(label: String) {
+    fun registerCamera(label: String, cameraKey: String) {
         val payload = JSONObject().apply {
             put("type", "register")
             put("label", label)
+            put("cameraKey", cameraKey)
         }
         sendSignal("host", payload)
     }
@@ -158,9 +240,14 @@ class ServerConnectionManager {
     }
 
     fun disconnect() {
+        shouldReconnect = false
+        connectionGeneration += 1
+        reconnectRunnable?.let(reconnectHandler::removeCallbacks)
+        reconnectRunnable = null
+        reconnectScheduled = false
         try {
-            unregisterCamera()
-            webSocket?.close(1000, "App closing")
+            if (_isAuthed.value) unregisterCamera()
+            webSocket?.close(1000, "Camera disconnected")
         } catch (_: Exception) {}
         webSocket = null
         _isConnected.value = false

@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom';
 import { useRemoteState } from './useRemoteState';
 import { ConnectionBadge, PinGate } from './RemoteShell';
 import { RemoteBibleSuggestion } from './RemoteBibleSuggestion';
+import { CANONICAL_BIBLE_BOOKS, parseBibleTranslationJson } from '../components/bibleTranslationStorage';
 
 type Verse = { book: number; book_name: string; chapter: number; verse: number; text: string };
 
@@ -34,8 +35,8 @@ export default function RemoteBibleControl() {
 
 	useEffect(() => {
 		let active = true;
-		void fetch('/kjv.json').then(response => response.ok ? response.json() : []).then((data: Verse[] | { verses?: Verse[] }) => {
-			if (active) setAllVerses(Array.isArray(data) ? data : data.verses || []);
+		void fetch('/kjv.json').then(response => response.ok ? response.json() : []).then((data: unknown) => {
+			if (active) setAllVerses(parseBibleTranslationJson(data, CANONICAL_BIBLE_BOOKS));
 		}).catch(() => undefined);
 		return () => { active = false; };
 	}, []);
@@ -116,8 +117,12 @@ export default function RemoteBibleControl() {
 						</div>}
 						<div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
 							<label className="col-span-2 text-xs font-semibold text-slate-400 sm:col-span-1">Book
-								<input list="bible-books" value={bookQuery || (books.find(item => item.id === bookId)?.name ?? '')} onChange={event => { setBookQuery(event.target.value); const match = books.find(item => item.name.toLowerCase() === event.target.value.trim().toLowerCase()); if (match) chooseBook(match.id); }} placeholder="Search books" className="mt-1 min-h-12 w-full rounded border border-slate-700 bg-slate-900 px-3 text-base text-white" />
+								<div className="mt-1 flex gap-1">
+									<input type="search" value={bookQuery} onChange={event => { setBookQuery(event.target.value); const match = books.find(item => item.name.toLowerCase() === event.target.value.trim().toLowerCase()); if (match) chooseBook(match.id); }} placeholder="Search books…" list="bible-books" className="min-h-12 w-full flex-1 rounded border border-slate-700 bg-slate-900 px-3 text-base text-white placeholder:text-slate-500 focus:border-amber-500 focus:outline-none" />
+									{bookQuery && <button type="button" onClick={() => setBookQuery('')} className="min-h-12 px-3 rounded border border-slate-700 bg-slate-800 text-slate-300 hover:bg-slate-700" aria-label="Clear book search">×</button>}
+								</div>
 								<datalist id="bible-books">{books.map(book => <option key={book.id} value={book.name} />)}</datalist>
+								{bookId && <p className="mt-1 text-[10px] text-slate-500">Current: {books.find(item => item.id === bookId)?.name}</p>}
 							</label>
 							<label className="text-xs font-semibold text-slate-400">Chapter
 								<input list="bible-chapters" inputMode="numeric" value={chapterQuery || (chapter == null ? '' : String(chapter))} onChange={event => { setChapterQuery(event.target.value); if (chapters.includes(Number(event.target.value))) chooseChapter(Number(event.target.value)); }} placeholder="Search chapters" className="mt-1 min-h-12 w-full rounded border border-slate-700 bg-slate-900 px-3 text-base text-white" />

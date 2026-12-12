@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { BookOpen, Check, Loader2, Radio } from 'lucide-react';
 import type { RemoteConnection } from './useRemoteState';
+import { CANONICAL_BIBLE_BOOKS, parseBibleTranslationJson } from '../components/bibleTranslationStorage';
 
 type Verse = { book: number; book_name: string; chapter: number; verse: number; text: string };
 
@@ -14,8 +15,8 @@ export function RemoteBibleSuggestion({ conn }: { conn: RemoteConnection }) {
 		let active = true;
 		void fetch('/kjv.json')
 			.then(response => response.ok ? response.json() : [])
-			.then((data: Verse[] | { verses?: Verse[] }) => {
-				if (active) setAllVerses(Array.isArray(data) ? data : data.verses || []);
+			.then((data: unknown) => {
+				if (active) setAllVerses(parseBibleTranslationJson(data, CANONICAL_BIBLE_BOOKS));
 			})
 			.catch(() => undefined);
 		return () => { active = false; };

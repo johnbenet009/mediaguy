@@ -48,9 +48,11 @@ test('remote server generates a default PIN and enforces remote and camera roles
     let resolveCommand;
     let resolveFrame;
     let resolveOperatorMessage;
+    let resolveCameraRegistration;
     const commandReceived = new Promise(resolve => { resolveCommand = resolve; });
     const frameReceived = new Promise(resolve => { resolveFrame = resolve; });
     const operatorMessageReceived = new Promise(resolve => { resolveOperatorMessage = resolve; });
+    const cameraRegistrationReceived = new Promise(resolve => { resolveCameraRegistration = resolve; });
     remoteServer.setHandlers({
         onCommand: command => {
             commands.push(command);
@@ -60,6 +62,7 @@ test('remote server generates a default PIN and enforces remote and camera roles
             cameraSignals.push(signal);
             if (signal.payload.type === 'video-frame') resolveFrame(signal);
             if (signal.payload.type === 'camera-operator-message') resolveOperatorMessage(signal);
+            if (signal.payload.type === 'register') resolveCameraRegistration(signal);
         },
     });
     const status = await remoteServer.start({
@@ -154,14 +157,34 @@ test('remote server generates a default PIN and enforces remote and camera roles
     assert.equal(cameraAuth.type, 'auth');
     assert.equal(cameraAuth.ok, true);
     assert.equal(cameraAuth.role, 'camera');
+    camera.socket.send(JSON.stringify({ type: 'signal', to: 'host', payload: { type: 'register', label: 'Camera one', cameraKey: 'stable-phone-camera-key' } }));
+    const registration = await cameraRegistrationReceived;
+    assert.equal(registration.payload.cameraKey, 'stable-phone-camera-key');
     camera.socket.send(JSON.stringify({ type: 'signal', to: 'host', payload: { type: 'video-frame', frame: 'sample-frame' } }));
     const frameSignal = await frameReceived;
     assert.equal(frameSignal.payload.frame, 'sample-frame');
     camera.socket.send(JSON.stringify({ type: 'signal', to: 'host', payload: { type: 'camera-operator-message', id: 'phone-message-1', text: 'Ready to go live' } }));
     const operatorMessage = await operatorMessageReceived;
     assert.equal(operatorMessage.payload.text, 'Ready to go live');
-    assert.equal(cameraSignals.length, 2);
+    assert.equal(cameraSignals.length, 3);
     camera.socket.send(JSON.stringify({ type: 'command', command: { scope: 'timer', action: 'stop' } }));
     await new Promise(resolve => setTimeout(resolve, 40));
     assert.equal(commands.length, 1);
+});
+
+test('remote server preserves a supplied camera invitation token across restart', { skip: !remoteTestHost && 'requires a non-loopback IPv4 interface' }, async t => {
+    const port = await findAvailablePort();
+    const cameraInviteToken = 'camera-invite-token-stable-123456';
+    const options = { directory: path.join(__dirname, 'public'), port, cameraInviteToken };
+
+    const firstStart = await remoteServer.start(options);
+    assert.equal(firstStart.cameraInviteToken, cameraInviteToken);
+    remoteServer.stop();
+
+    const restarted = await remoteServer.start(options);
+    assert.equal(restarted.cameraInviteToken, cameraInviteToken);
+    t.after(() => remoteServer.stop());
+
+    const inviteResponse = await fetch(`http://${remoteTestHost}:${port}/camera-invite.json`);
+    assert.equal((await inviteResponse.json()).cameraToken, cameraInviteToken);
 });

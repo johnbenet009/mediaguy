@@ -5,7 +5,8 @@ import { DEFAULT_PROJECTION_SETTINGS, type ProjectionSettings } from './projecti
 interface Props {
   settings: ProjectionSettings;
   onChange: (patch: Partial<ProjectionSettings>) => void;
-  onClose: () => void;
+  onClose?: () => void;
+  embedded?: boolean;
 }
 
 const QUICK_THEMES = [
@@ -15,7 +16,7 @@ const QUICK_THEMES = [
   { name: 'Warm', bg: '#292524', text: '#fef3c7' },
 ];
 
-export const ProjectionSettingsPanel: React.FC<Props> = ({ settings, onChange, onClose }) => {
+export const ProjectionSettingsPanel: React.FC<Props> = ({ settings, onChange, onClose, embedded = false }) => {
   const fileRef = useRef<HTMLInputElement>(null);
   const videoRef = useRef<HTMLInputElement>(null);
   const [imgError, setImgError] = useState('');
@@ -86,12 +87,14 @@ export const ProjectionSettingsPanel: React.FC<Props> = ({ settings, onChange, o
   );
 
   return (
-    <div className="absolute top-0 right-0 h-full w-80 max-w-[90vw] bg-gray-900/98 backdrop-blur border-l border-gray-700 shadow-2xl z-40 flex flex-col animate-slide-in-right">
+    <div className={embedded
+      ? 'flex min-h-0 w-full flex-col border border-gray-700 bg-gray-900'
+      : 'absolute top-0 right-0 h-full w-80 max-w-[90vw] bg-gray-900/98 backdrop-blur border-l border-gray-700 shadow-2xl z-40 flex flex-col animate-slide-in-right'}>
       <div className="flex items-center justify-between px-4 py-3 border-b border-gray-700">
-        <h2 className="text-sm font-bold text-white flex items-center gap-2"><Settings2 size={15} className="text-blue-400" /> Screen Settings</h2>
+        <h2 className="text-sm font-bold text-white flex items-center gap-2"><Settings2 size={15} className="text-blue-400" /> Shared display style</h2>
         <div className="flex items-center gap-1">
           <button onClick={() => onChange({ ...DEFAULT_PROJECTION_SETTINGS })} title="Reset to defaults" className="p-1.5 rounded-lg hover:bg-gray-700 text-gray-400 hover:text-white"><RotateCcw size={14} /></button>
-          <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-gray-700 text-gray-300" aria-label="Close settings"><X size={15} /></button>
+          {!embedded && onClose && <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-gray-700 text-gray-300" aria-label="Close settings"><X size={15} /></button>}
         </div>
       </div>
 
@@ -305,7 +308,7 @@ export const ProjectionSettingsPanel: React.FC<Props> = ({ settings, onChange, o
           <input type="range" min={40} max={200} step={5} value={settings.referenceFontScale ?? 100} onChange={e => onChange({ referenceFontScale: Number(e.target.value) })} className="w-full accent-blue-500" aria-label="Reference font size" />
           <div className="grid grid-cols-2 gap-3">
             <label className="text-[11px] font-bold uppercase tracking-widest text-gray-400">Reference color
-              <input aria-label="Reference text color" type="color" value={settings.referenceColor ?? settings.textColor} onChange={event => onChange({ referenceColor: event.target.value })} className="mt-1 block h-9 w-full cursor-pointer border border-gray-600 bg-transparent" />
+              <input aria-label="Reference text color" type="color" value={settings.referenceColor || settings.textColor} onChange={event => onChange({ referenceColor: event.target.value })} className="mt-1 block h-9 w-full cursor-pointer border border-gray-600 bg-transparent" />
             </label>
             <label className="text-[11px] font-bold uppercase tracking-widest text-gray-400">Ref. background
               <select aria-label="Reference background mode" value={settings.referenceBackground} onChange={event => onChange({ referenceBackground: event.target.value as ProjectionSettings['referenceBackground'] })} className={`${selectCls} mt-1`}>

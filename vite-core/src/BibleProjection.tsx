@@ -4,6 +4,9 @@ import { ProjectionSurface } from './components/ProjectionSurface';
 import { useProjectionSettings } from './components/projectionSettings';
 import { useRemoteState } from './remote/useRemoteState';
 import { RemoteCameraVideo } from './remote/RemoteCameraVideo';
+import type { ProjectionSettings } from './components/projectionSettings';
+import { DisplayLaunchSplash } from './components/DisplayLaunchSplash';
+import { useDisplayLaunchSplash } from './components/useDisplayLaunchSplash';
 
 interface ProjectionData {
   verses: Verse[];
@@ -13,20 +16,48 @@ interface ProjectionData {
   theme: string;
   referenceOnly?: boolean;
   description?: string;
+  translationName?: string;
+  themeOverride?: Partial<ProjectionSettings> | null;
+  projectionSettings?: Partial<ProjectionSettings> | null;
 }
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null;
+
+const loadSavedSongThemeOverride = (title: string): Partial<ProjectionSettings> | undefined => {
+  try {
+    const savedSongs: unknown = JSON.parse(localStorage.getItem('bibleSongsLibrary') || '[]');
+    if (!Array.isArray(savedSongs)) return undefined;
+    const song = savedSongs.find((item): item is Record<string, unknown> => isRecord(item) && item.title === title);
+    return isRecord(song?.themeOverride) ? song.themeOverride as Partial<ProjectionSettings> : undefined;
+  } catch (error) {
+    console.error('Could not restore the saved song theme:', error);
+    return undefined;
+  }
+};
 
 export default function BibleProjection() {
   const [data, setData] = useState<ProjectionData | null>(null);
+  const showLaunchSplash = useDisplayLaunchSplash();
   const [settings] = useProjectionSettings();
   const remote = useRemoteState();
   const cameraOverride = remote.state.cameraMixer?.overrides.bible;
-  const cameraOverlay = cameraOverride ? <RemoteCameraVideo conn={remote} enabled className="absolute inset-0 z-[1] h-full w-full object-cover" /> : null;
+  const cameraOverlay = cameraOverride ? <RemoteCameraVideo conn={remote} enabled className="absolute inset-0 z-0 h-full w-full object-cover" /> : null;
 
   useEffect(() => {
     const loadProjection = (stored: string | null) => {
       if (!stored) return;
       try {
-        setData(JSON.parse(stored));
+        const projection = JSON.parse(stored) as ProjectionData;
+        if (projection.projectionSettings && !projection.themeOverride) {
+          const legacySettings = projection.projectionSettings;
+          const isFullStyleSnapshot = 'fontFamily' in legacySettings && 'fontScale' in legacySettings && 'position' in legacySettings;
+          projection.themeOverride = isFullStyleSnapshot
+            ? projection.songTitle ? loadSavedSongThemeOverride(projection.songTitle) : undefined
+            : legacySettings;
+          delete projection.projectionSettings;
+        }
+        setData(projection);
       } catch {
         console.error('invalid projection data');
       }
@@ -72,6 +103,8 @@ export default function BibleProjection() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
+  if (showLaunchSplash) return <DisplayLaunchSplash />;
+
   if (!data) {
     return (
       <div className="fixed inset-0 flex items-center justify-center" style={{ backgroundColor: settings.bgColor, color: settings.textColor }}>
@@ -80,10 +113,12 @@ export default function BibleProjection() {
     );
   }
 
+  const effectiveSettings = data.themeOverride ? { ...settings, ...data.themeOverride } : settings;
+
   return (
     <div className="fixed inset-0">
-      {data.description && <div className="absolute left-0 right-0 top-[5%] z-10 text-center text-[3cqh] font-semibold" style={{ color: settings.textColor }}>{data.description}</div>}
-      <ProjectionSurface settings={settings} verses={data.verses} songText={data.songText} songStyle={data.songStyle} referenceOnly={data.referenceOnly} backgroundOverlay={cameraOverlay} className="h-full w-full" />
+      {data.description && <div className="absolute left-0 right-0 top-[5%] z-10 text-center text-[3cqh] font-semibold" style={{ color: effectiveSettings.textColor }}>{data.description}</div>}
+      <ProjectionSurface settings={effectiveSettings} verses={data.verses} songText={data.songText} songStyle={data.songStyle} referenceOnly={data.referenceOnly} translationName={data.translationName} backgroundOverlay={cameraOverlay} className="h-full w-full" />
     </div>
   );
 }

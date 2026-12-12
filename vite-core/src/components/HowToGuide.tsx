@@ -1,11 +1,11 @@
-import React, { useMemo, useState } from 'react';
-import { AlertTriangle, BookOpen, Camera, Check, ChevronRight, Download, ExternalLink, Headphones, HelpCircle, Home, Loader2, Mic, Monitor, Search, Settings2, Timer, X } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { AlertTriangle, BookOpen, Camera, Check, ChevronRight, Download, ExternalLink, Headphones, HelpCircle, Home, Loader2, Mic, Monitor, Music, Search, Settings2, Timer, X } from 'lucide-react';
 
 interface HowToGuideProps {
   isOpen?: boolean;
   onClose?: () => void;
   variant?: 'modal' | 'page';
-  initialSection?: 'main';
+  initialSection?: string;
   updateStatus?: AppUpdateStatus;
   appVersion?: string;
   onCheckForUpdates?: () => void;
@@ -28,9 +28,25 @@ type GuideSection = {
   icon: React.ReactNode;
   screenshot: string;
   screenshotAlt: string;
+  additionalScreenshots?: Array<{ src: string; alt: string; caption: string }>;
   mobileScreenshot?: boolean;
   topics: GuideTopic[];
 };
+
+export function HelpShortcut({ section, label = 'Help for this screen' }: { section: string; label?: string }) {
+  const openHelp = () => window.dispatchEvent(new CustomEvent('mediaguy:open-help', { detail: { section } }));
+  return (
+    <button
+      type="button"
+      onClick={openHelp}
+      aria-label={label}
+      title={label}
+      className="grid h-7 w-7 shrink-0 place-items-center rounded border border-slate-700 text-slate-400 transition hover:border-cyan-700 hover:bg-slate-800 hover:text-cyan-200 focus-visible:outline focus-visible:outline-2 focus-visible:outline-cyan-400"
+    >
+      <HelpCircle size={13} />
+    </button>
+  );
+}
 
 const guideSections: GuideSection[] = [
   {
@@ -49,7 +65,7 @@ const guideSections: GuideSection[] = [
       {
         title: 'Find the main areas',
         summary: 'The top navigation switches between the workspaces.',
-        steps: ['Timer manages the service clock, program order, and live screen.', 'Transcribe captures and saves spoken notes.', 'Bible/Songs browses scripture and edits song slides.', 'Cameras manages phone video sources. The ? tab opens this guide.', 'Drag a tab to reorder the navigation; the order is remembered.'],
+        steps: ['Timer manages the service clock and programme order.', 'Bible/Songs browses scripture and edits songs. Auto Detect opens from its top bar without leaving the workspace.', 'Display & Background assigns output screens, sets shared projection styles, and manages live background sources. Use the ? button for help with the current screen.', 'Drag a tab to reorder the navigation; the order is remembered.'],
       },
     ],
   },
@@ -64,7 +80,7 @@ const guideSections: GuideSection[] = [
       {
         title: 'Setup and live controls',
         summary: 'Setup changes the next duration; Live controls the running clock.',
-        steps: ['Timer Setup contains minute and second adjustment buttons plus Start and Reset.', 'Extra Time Setup prepares overtime separately. Start Extra Time is available after the main timer completes.', 'Live: Start begins or resumes; Pause holds; Restart returns to the current duration; Stop ends the timer.', 'Attention! flashes the live timer to alert the room.', 'Clear screen offers Timer only or Timer + background.'],
+        steps: ['Timer Setup contains minute and second adjustment buttons plus Start and Reset.', 'Extra Time Setup prepares overtime separately. Start Extra Time is available after the main timer completes.', 'Live: Start begins or resumes; Pause holds; Restart returns to the current duration; Stop ends the timer.', 'Attention! flashes the live timer to alert the room.', 'Clear screen offers Timer only or Timer + background. Shared backgrounds and screen assignments are managed in Display & Background.'],
       },
       {
         title: 'Build the order of service',
@@ -75,34 +91,35 @@ const guideSections: GuideSection[] = [
         title: 'Autopilot and live messages',
         summary: 'Autopilot advances through a selected category; alerts appear on the live display.',
         steps: ['Choose a category and programme order, then start Autopilot from its controls.', 'Use the cooldown controls and Next Program action to manage the handoff.', 'Type into Alert message, then choose Show Alert or Flash Alert. Clear Alert removes it.', 'The Aa control changes alert text case. Clock toggles the current-time overlay.'],
-        note: 'For display appearance, open Settings. Display opens or manages the presentation screen.',
+        note: 'Screen assignments, backgrounds, and projection appearance are shared across Timer and Bible/Songs. Change them in Display & Background.',
       },
     ],
   },
   {
-    id: 'transcribe',
-    title: 'Transcribe',
-    shortTitle: 'Transcribe',
+    id: 'auto-detect',
+    title: 'Auto Detect',
+    shortTitle: 'Auto Detect',
     icon: <Mic size={17} />,
     screenshot: './guide/transcribe.png',
-    screenshotAlt: 'Transcribe workspace with microphone controls and editable live transcript',
+    screenshotAlt: 'Auto Detect side panel with microphone controls and editable live transcript',
+    additionalScreenshots: [{ src: './guide/ai-settings.png', alt: 'AI provider settings dialog centered above the Auto Detect panel', caption: 'Optional AI provider setup' }],
     topics: [
       {
         title: 'Start a reliable capture',
         summary: 'Finalized speech is saved as it arrives, so reconnects do not erase earlier chunks.',
-        steps: ['Confirm Internet verified. Chrome speech recognition requires an internet connection.', 'Choose Microphone input or keep System default microphone. Use Mic test to check the input level.', 'Select Start transcription. You can switch tabs while it is running; the Transcribe icon flashes in the top bar.', 'Use Stop transcription when finished. If Chrome reports a temporary network interruption, the app retries.'],
-        note: 'Meter sensitivity changes only the visual meter. Adjust actual microphone gain in Windows Sound settings.',
+        steps: ['Open Bible/Songs and select Auto Detect in the top workspace bar. The panel slides out without replacing the Bible or Songs view.', 'Confirm Internet is online. Chrome speech recognition requires an internet connection.', 'Choose the microphone source, then select Start Detection / Transcription. The top bar shows the live state, input level, and Peak sensitivity control.', 'Use Stop Detection / Transcription when finished. If Chrome reports a temporary network interruption, the app retries.'],
+        note: 'Peak sensitivity changes only the visual meter. Adjust actual microphone gain in Windows Sound settings. Clear speech and a clean mixer feed improve recognition.',
       },
       {
         title: 'Edit, find, and keep the transcript',
         summary: 'The transcript stays editable and is saved on this device until you clear it.',
-        steps: ['Click in the transcript to correct or add text; edits are saved automatically.', 'Search transcript finds each matching phrase. Use the arrows or Enter / Shift+Enter to move between matches.', 'Download saves a text file. Clear transcript removes the text and its saved copy.', 'A recognized Bible reference creates a prompt. Jump to Bible selects it in the reader; it is not projected automatically.'],
+        steps: ['Click in the transcript to correct or add text; edits are saved automatically.', 'Search transcript finds each matching phrase. Use the arrows or Enter / Shift+Enter to move between matches.', 'Copy or Download saves the transcript. Clear transcript removes the text and its saved copy.', 'Auto Detect scans live, typed, and pasted text. When detection is live, use Auto Project in the top toolbar to send references to the display after three seconds. Cancel a pending project from its prompt. With Auto Project off, the prompt keeps its normal ten-second timeout and will not project unless you click Jump to Bible.'],
       },
       {
         title: 'Create a social plan',
         summary: 'AI analysis is optional and only runs when requested.',
-        steps: ['Configure a GitHub Copilot token in AI Settings.', 'Select Analyze & Plan 7 Days to send the current transcript for suggestions.', 'Review and edit the returned plan. Nothing is published automatically.', 'Generate social graphics from the plan and download individual images or the ZIP.'],
-        note: 'Transcript text is sent to the AI service only when you choose to analyze it.',
+        steps: ['Select AI settings in the Auto Detect panel and choose GitHub Copilot, Google Gemini, OpenAI, or OpenRouter.', 'For Copilot, sign in to GitHub and create a token with Copilot access. For Gemini, create an API key in Google AI Studio. OpenAI and OpenRouter require keys from their provider websites.', 'Enter the token or key in Settings and save it. Use the ? help button if you need to return to this guide.', 'Select Create post draft to send the current transcript for suggestions, then review and edit the result. Nothing is published automatically; AI is not needed for Bible detection.'],
+        note: 'Transcript text is sent to the selected AI provider only after you request analysis.',
       },
     ],
   },
@@ -116,35 +133,58 @@ const guideSections: GuideSection[] = [
     topics: [
       {
         title: 'Select and display a verse',
-        summary: 'Choose a screen first, then browse the passage. Selection alone does not put text on screen.',
-        steps: ['Open Bible/Songs and choose an external Projection display. Refresh the list if a connected screen is missing.', 'Filter books, then choose a book, chapter, and verse. Click selects; double-click a verse to present it.', 'Press Enter or F5 to present the selected verse. Arrow keys move through verses.', 'Use Search to find Bible wording; choose Exact phrase, All words, or Any word and optionally filter by testament or book.', 'History lets you return to recently presented passages.'],
-        note: 'Without an external display, choose Continue in practice mode to preview locally. Leaving an active projection asks whether to keep or clear its background.',
+        summary: 'Choose the Bible/Songs display in Display & Background, then browse the passage. Selection alone does not put text on screen.',
+        steps: ['Open Display & Background to assign Timer and Bible/Songs to the same or separate external screens.', 'Choose the Bible translation in the workspace bar; reference labels include the version, for example “Genesis 1:4 - KJV”.', 'Filter books, then choose a book, chapter, and verse. Click selects; double-click a verse to present it.', 'Press Enter or F5 to present the selected verse. Arrow keys move through verses.', 'Use Search to find Bible wording; choose Exact phrase, All words, or Any word and optionally filter by testament or book. History returns to recent passages.'],
+        note: 'Without an external display, choose Continue in practice mode to preview locally. The shared background and Bible/Songs styling remain available when switching tabs.',
+      },
+    ],
+  },
+  {
+    id: 'songs',
+    title: 'Song lyrics & slides',
+    shortTitle: 'Songs',
+    icon: <Music size={17} />,
+    screenshot: './guide/songs.png',
+    screenshotAlt: 'Song lyrics editor with saved-song library and non-overlapping slide previews',
+    topics: [
+      {
+        title: 'Create and save a song',
+        summary: 'Lyrics are saved in the local library on this computer.',
+        steps: ['Choose Songs inside Bible/Songs, then select New song or choose one from the searchable library.', 'Enter a title and type or paste lyrics. Blank lines divide the lyrics into slides.', 'Select Save. The editor closes to make room for the preview, and the saved song appears in the list on the left.', 'Click a saved song to reopen it. Right-click a song for Edit lyrics or Delete song; search by title or lyrics to find it again.'],
+        note: 'Songs are stored in this app’s local browser data. They are not synced to another computer, so export or back up app data before reinstalling.',
       },
       {
-        title: 'Prepare song slides',
-        summary: 'Build lyrics directly in the slide editor, review the whole deck, and present any slide.',
-        steps: ['Choose Songs inside Bible/Songs, then create a song or select one from the searchable library.', 'Use Online in Song resources to search RCCG Hymns or Sunday School Manuals. Confirm permission before importing hymn lyrics; manuals and lessons open on getRhema.', 'Enter a title and type or paste lyrics directly on the preview. Press Enter twice, or paste stanzas separated by blank lines, to create slides.', 'Select any slide in the deck to edit and preview it. Use the toolbar to format selected text or set slide-wide font, size, weight, and color.', 'Choose Save to store the song. Select an external display, then choose Present on the active slide or its deck thumbnail.', 'Use the arrow keys to select slides, Enter to present, and Escape to clear the output.'],
-        note: 'The global projection style can override the selected slide’s font and color. Song edits are stored locally on this device.',
+        title: 'Preview, style, and present slides',
+        summary: 'Review slides before sending them to the screen.',
+        steps: ['Select a slide preview to move the editor to its stanza. Use Preview to open a full-screen review, or Present selected to send it live.', 'Use Previous/Next or the arrow keys to move through a song that is already live. Escape clears the output.', 'Choose General theme to follow Display & Background, or choose Custom song theme to set a song-specific background.', 'Use slide controls to adjust font, size, colour, weight, and whether the global output style is used.'],
+        note: 'Song overrides are saved with the song. Any style property not overridden continues to use the shared display settings.',
+      },
+      {
+        title: 'Use online song resources',
+        summary: 'Look up a resource, review it in the editor, and save only what you are allowed to use.',
+        steps: ['Open Online from Song resources and search the available hymn or manual catalogue.', 'Importing a hymn loads editable lyrics for review; correct them and save the song to keep it in your library.', 'Manuals and lessons open on their source website.'],
+        note: 'Make sure you have permission to reproduce or project lyrics before importing or sharing them.',
       },
     ],
   },
   {
     id: 'cameras',
-    title: 'Cameras',
-    shortTitle: 'Cameras',
+    title: 'Display & Background',
+    shortTitle: 'Display',
     icon: <Camera size={17} />,
     screenshot: './guide/cameras.png',
-    screenshotAlt: 'Camera mixer workspace with connection mode and camera source controls',
+    screenshotAlt: 'Display and background workspace with Preview, Program, and source controls',
+    additionalScreenshots: [{ src: './guide/display-settings.png', alt: 'Shared display assignment and projection styling dialog', caption: 'Shared screen assignments and projection styling' }],
     topics: [
       {
         title: 'Connect a phone camera',
         summary: 'Create an invitation from the desktop, then open it on the phone that will provide video.',
-        steps: ['Open Cameras and choose Local Wi-Fi when both devices share a network, or Online for a temporary internet connection.', 'Select Show connection details and scan the invitation QR code with the phone.', 'Allow camera and microphone access on the phone. The camera-only invite does not grant timer or Bible controls.', 'Use Preview to check a source; choose Take live to put it in the programme.'],
+        steps: ['Open Display & Background and choose Local Wi-Fi when both devices share a network, or Online for a temporary internet connection.', 'Select Show connection details and scan the invitation QR code with the phone.', 'Allow camera access on the phone. The camera-only invite does not grant timer or Bible controls.', 'Use Preview to check a phone feed, then choose Take live when you are ready to send it to the assigned display.'],
       },
       {
-        title: 'Manage the live mix',
-        summary: 'Choose which source is live and where it appears.',
-        steps: ['Select a connected camera source to preview it or take it live.', 'Use the program audio control to mute or unmute camera audio.', 'Set background overrides to choose whether the camera feed replaces the Timer and/or Bible display background.', 'Stop the online connection when it is no longer needed to release the temporary tunnel.'],
+        title: 'Manage sources and the live mix',
+        summary: 'Preview sources before sending them live. The central buttons open shared display settings and camera connection options.',
+        steps: ['Local cameras appear as available sources but do not start live on launch. Select Preview to check a camera, then choose Take live to put it on the assigned output.', 'Drag source boxes to reorder them. Use the camera controls to rotate or flip left/right and up/down.', 'Add image sources individually. Add videos to a playlist; use its controls for mute, volume, repeat, and Fit, Fill, or Boxed sizing.', 'Choose a transition to preview it. It is applied to the live output only when you take a source live.', 'Add sources to the PiP draft, position them in Preview, then choose Take PiP live.', 'Use Display settings to assign Timer and Bible/Songs screens and set shared projection styles. Switching workspaces does not change the assigned background.', 'Use Connection settings to select Local Wi-Fi or Online phone-camera access and manage device permissions.'],
       },
     ],
   },
@@ -171,7 +211,7 @@ const guideSections: GuideSection[] = [
       {
         title: 'Choose and test displays',
         summary: 'Use display controls to route Timer and Bible output to the correct screen.',
-        steps: ['Connect the secondary monitor before opening display controls.', 'Use Timer’s Display control for timer output and Bible’s Projection display selector for scripture.', 'Refresh the display list if the screen is not shown; use Test to confirm the selected target.', 'Use the File menu display actions to open, switch, or close display windows.'],
+        steps: ['Connect the secondary monitor before opening Display & Background.', 'Assign a screen to Timer and Bible/Songs. Choose the same screen for one shared output or separate screens for independent outputs.', 'Refresh the display list if the screen is not shown; use the Timer and Bible/Songs test actions to confirm each target.', 'Keep the desktop app open while operators use its LAN remote.'],
       },
     ],
   },
@@ -191,7 +231,7 @@ const guideSections: GuideSection[] = [
       {
         title: 'If something is not showing',
         summary: 'Check the target display and connection before changing saved content.',
-        steps: ['For timer or Bible output, confirm the correct external display is selected and still connected.', 'Use Refresh displays, then Test display where available.', 'If the phone remote disconnects, check that the desktop server is running and reconnect to the current address.', 'Transcribe saves finalized speech chunks locally. Reopen Transcribe to recover the saved text; clear only when you are ready to remove it.'],
+        steps: ['For timer or Bible output, confirm the correct external display is selected and still connected.', 'Use Refresh displays, then Test display where available.', 'If the phone remote disconnects, check that the desktop server is running and reconnect to the current address.', 'Auto Detect saves finalized speech chunks locally. Open the panel to recover the saved text; clear only when you are ready to remove it.'],
       },
     ],
   },
@@ -201,6 +241,7 @@ export function HowToGuide({
   isOpen = true,
   onClose = () => {},
   variant = 'modal',
+  initialSection = 'start',
   updateStatus = { status: 'unsupported', message: 'Update checks are available in installed builds.' },
   appVersion = '1.0.0',
   onCheckForUpdates,
@@ -209,7 +250,19 @@ export function HowToGuide({
   onOpenUpdateRelease,
 }: HowToGuideProps) {
   const [search, setSearch] = useState('');
-  const [activeSectionId, setActiveSectionId] = useState('start');
+  const [activeSectionId, setActiveSectionId] = useState(initialSection);
+  useEffect(() => {
+    setActiveSectionId(initialSection);
+    setSearch('');
+  }, [initialSection]);
+  useEffect(() => {
+    if (variant !== 'modal' || !isOpen) return;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', closeOnEscape);
+    return () => window.removeEventListener('keydown', closeOnEscape);
+  }, [isOpen, onClose, variant]);
   const normalizedSearch = search.trim().toLocaleLowerCase();
   const filteredSections = useMemo(() => {
     if (!normalizedSearch) return guideSections;
@@ -305,6 +358,16 @@ export function HowToGuide({
                 <img src={activeSection.screenshot} alt={activeSection.screenshotAlt} className={activeSection.mobileScreenshot ? 'mx-auto block max-h-[520px] max-w-full object-contain' : 'block h-auto w-full'} />
                 <figcaption className="border-t border-slate-800 px-3 py-2 text-[11px] text-slate-500">MediaGuy {activeSection.shortTitle} workspace</figcaption>
               </figure>
+              {activeSection.additionalScreenshots && (
+                <div className="mb-7 grid gap-3 sm:grid-cols-2">
+                  {activeSection.additionalScreenshots.map(image => (
+                    <figure key={image.src} className="overflow-hidden border border-slate-700 bg-slate-950">
+                      <img src={image.src} alt={image.alt} className="block h-auto w-full" />
+                      <figcaption className="border-t border-slate-800 px-3 py-2 text-[11px] text-slate-500">{image.caption}</figcaption>
+                    </figure>
+                  ))}
+                </div>
+              )}
 
               <div className="divide-y divide-slate-700 border-y border-slate-700">
                 {activeSection.topics.map((topic, index) => (

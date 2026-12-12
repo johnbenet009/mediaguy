@@ -1,7 +1,8 @@
-const { app, BrowserWindow, screen, dialog, nativeTheme, Menu, shell, powerSaveBlocker, ipcMain, safeStorage, session, net } = require('electron');
+const { app, BrowserWindow, screen, dialog, nativeTheme, Menu, shell, powerSaveBlocker, ipcMain, safeStorage, session, net, protocol } = require('electron');
+protocol.registerSchemesAsPrivileged([{ scheme: 'mediaguy-media', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } }]);
 const path = require('path');
 const crypto = require('crypto');
-const { readFileSync, writeFileSync, existsSync, unlinkSync, mkdirSync, chmodSync } = require('fs');
+const { readFileSync, writeFileSync, existsSync, unlinkSync, mkdirSync, chmodSync, copyFileSync } = require('fs');
 const { spawn, spawnSync } = require('child_process');
 const url = require('url');
 const http = require('http');
@@ -9,8 +10,8 @@ const puppeteer = require('puppeteer-core');
 const Database = require('better-sqlite3');
 const { autoUpdater } = require('electron-updater');
 const remoteServer = require('./remote-server');
-const updatePublishConfig = require('./package.json').build.publish;
-const updateRepository = Array.isArray(updatePublishConfig) ? updatePublishConfig[0] : updatePublishConfig;
+const updatePublishConfig = { provider: 'github', owner: 'johnbenet009', repo: 'mediaguy', releaseType: 'release' };
+const updateRepository = updatePublishConfig;
 
 autoUpdater.autoDownload = false;
 autoUpdater.autoInstallOnAppQuit = true;
@@ -49,8 +50,30 @@ const checkForAppUpdates = async () => {
                     headers: { Accept: 'text/html', 'User-Agent': 'MediaGuy-Updater' },
                 });
                 if (!releasePage.ok) throw new Error(`GitHub API rate limit exceeded and release page returned HTTP ${releasePage.status}`);
-                const releaseUrl = new URL(releasePage.url);
-                const tag = releaseUrl.pathname.match(/\/releases\/tag\/([^/]+)$/)?.[1];
+                let releaseUrl;
+                if (releasePage.url) {
+                    try {
+                        releaseUrl = new URL(releasePage.url);
+                    } catch {
+                        releaseUrl = null;
+                    }
+                }
+                if (!releaseUrl) {
+                    const locationHeader = releasePage.headers.get('location');
+                    if (locationHeader) {
+                        try {
+                            releaseUrl = new URL(locationHeader, `https://github.com/${updateRepository.owner}/${updateRepository.repo}/releases/latest`);
+                        } catch {
+                            releaseUrl = null;
+                        }
+                    }
+                }
+                if (!releaseUrl) {
+                    const releasePageHtml = await releasePage.text();
+                    const tagMatch = releasePageHtml.match(/\/releases\/tag\/([^"'<>?#/\s]+)/i);
+                    if (tagMatch) releaseUrl = new URL(`https://github.com/${updateRepository.owner}/${updateRepository.repo}/releases/tag/${tagMatch[1]}`);
+                }
+                const tag = releaseUrl?.pathname.match(/\/releases\/tag\/([^/]+)$/)?.[1];
                 if (!tag) throw new Error('GitHub API rate limit exceeded and no latest release tag was found');
                 const decodedTag = decodeURIComponent(tag);
                 release = {
@@ -163,6 +186,19 @@ ipcMain.handle('app-update-open-release', () => {
 
 let db;
 app.whenReady().then(() => {
+    protocol.handle('mediaguy-media', async request => {
+        try {
+            const fileName = decodeURIComponent(new URL(request.url).pathname.slice(1));
+            if (!/^[a-f0-9-]{36}\.(?:png|jpg|jpeg|webp|gif|bmp|mp4|webm|ogg|mov|m4v)$/i.test(fileName)) return new Response('Not found', { status: 404 });
+            const mediaPath = path.join(app.getPath('userData'), 'camera-media', fileName);
+            const response = await net.fetch(url.pathToFileURL(mediaPath).href);
+            const headers = new Headers(response.headers);
+            headers.set('Access-Control-Allow-Origin', '*');
+            return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+        } catch {
+            return new Response('Not found', { status: 404 });
+        }
+    });
     try {
         const userDataPath = app.getPath('userData');
         mkdirSync(userDataPath, { recursive: true });
@@ -223,6 +259,27 @@ ipcMain.handle('db-get-all', () => {
     }
 });
 
+ipcMain.handle('camera-media-select', async (event, mediaType) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents || !['image', 'video'].includes(mediaType)) return [];
+    const filters = mediaType === 'image'
+        ? [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'] }]
+        : [{ name: 'Videos', extensions: ['mp4', 'webm', 'ogg', 'mov', 'm4v'] }];
+    const result = await dialog.showOpenDialog(mainWindow, {
+        title: mediaType === 'image' ? 'Add image source' : 'Add videos to playlist',
+        properties: mediaType === 'video' ? ['openFile', 'multiSelections'] : ['openFile'],
+        filters,
+    });
+    if (result.canceled || result.filePaths.length === 0) return [];
+    const mediaDirectory = path.join(app.getPath('userData'), 'camera-media');
+    mkdirSync(mediaDirectory, { recursive: true });
+    return result.filePaths.map(filePath => {
+        const extension = path.extname(filePath).toLowerCase();
+        const destination = path.join(mediaDirectory, `${crypto.randomUUID()}${extension}`);
+        copyFileSync(filePath, destination);
+        return { name: path.basename(filePath), src: `mediaguy-media://source/${path.basename(destination)}` };
+    });
+});
+
 
 const getDisplayConfigPath = () => path.join(app.getPath('userData'), 'display-config.json');
 
@@ -260,9 +317,7 @@ function requestStartupDisplay() {
     if (lastDisplayId !== null) {
         const targetDisplay = secondaryDisplays.find(d => d.id === lastDisplayId);
         if (targetDisplay) {
-            if (secondaryDisplays.length === 1) return { displayId: targetDisplay.id };
-            openTimerWindow(targetDisplay);
-            return null;
+            return { displayId: targetDisplay.id };
         }
     }
     showAdvancedMultiScreenModal();
@@ -364,6 +419,23 @@ app.on('ready', () => {
         icon: path.join(__dirname, 'public', 'icon.ico'),
         maximizable: true,
         resizable: true
+    });
+
+    mainWindow.webContents.setWindowOpenHandler(({ url: targetUrl }) => {
+        try {
+            const parsed = new URL(targetUrl);
+            if (parsed.protocol === 'http:' || parsed.protocol === 'https:') void shell.openExternal(parsed.toString());
+        } catch {}
+        return { action: 'deny' };
+    });
+    mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
+        try {
+            const parsed = new URL(targetUrl);
+            if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+                event.preventDefault();
+                void shell.openExternal(parsed.toString());
+            }
+        } catch {}
     });
 
     // Clear cache and load the built React app
@@ -1479,18 +1551,18 @@ function setupMenu() {
                     accelerator: 'CmdOrCtrl+R',
                     click: () => {
                         // Clear app cache
-                        if (mainWindow && mainWindow.webContents) {
+                        if (mainWindow && mainWindow.webContents && !mainWindow.isDestroyed()) {
                             mainWindow.webContents.session.clearCache();
                             mainWindow.webContents.reload();
                         }
                         // Refresh secondary window if it exists
-                        if (secondWindow && secondWindow.webContents) {
+                        if (secondWindow && secondWindow.webContents && !secondWindow.isDestroyed()) {
                             secondWindow.webContents.session.clearCache();
                             secondWindow.webContents.reload();
                         }
                         // Refresh all timer windows
                         timerWindows.forEach((window) => {
-                            if (window && window.webContents) {
+                            if (window && window.webContents && !window.isDestroyed()) {
                                 window.webContents.session.clearCache();
                                 window.webContents.reload();
                             }
@@ -1502,7 +1574,7 @@ function setupMenu() {
                     accelerator: 'CmdOrCtrl+Shift+R',
                     click: async () => {
                         // Clear all types of cache and storage
-                        if (mainWindow && mainWindow.webContents) {
+                        if (mainWindow && mainWindow.webContents && !mainWindow.isDestroyed()) {
                             const session = mainWindow.webContents.session;
                             await session.clearCache();
                             await session.clearStorageData();
@@ -1510,7 +1582,7 @@ function setupMenu() {
                             mainWindow.webContents.reloadIgnoringCache();
                         }
                         // Force refresh secondary window if it exists
-                        if (secondWindow && secondWindow.webContents) {
+                        if (secondWindow && secondWindow.webContents && !secondWindow.isDestroyed()) {
                             const session = secondWindow.webContents.session;
                             await session.clearCache();
                             await session.clearStorageData();
@@ -1519,7 +1591,7 @@ function setupMenu() {
                         }
                         // Force refresh all timer windows
                         for (const [windowId, window] of timerWindows) {
-                            if (window && window.webContents) {
+                            if (window && window.webContents && !window.isDestroyed()) {
                                 const session = window.webContents.session;
                                 await session.clearCache();
                                 await session.clearStorageData();
@@ -1545,7 +1617,7 @@ function setupMenu() {
                         
                         if (result.response === 1) {
                             // Clear all storage data
-                            if (mainWindow && mainWindow.webContents) {
+                            if (mainWindow && mainWindow.webContents && !mainWindow.isDestroyed()) {
                                 const session = mainWindow.webContents.session;
                                 await session.clearCache();
                                 await session.clearStorageData();
@@ -1553,7 +1625,7 @@ function setupMenu() {
                                 mainWindow.webContents.reloadIgnoringCache();
                             }
                             // Clear secondary window if it exists
-                            if (secondWindow && secondWindow.webContents) {
+                            if (secondWindow && secondWindow.webContents && !secondWindow.isDestroyed()) {
                                 const session = secondWindow.webContents.session;
                                 await session.clearCache();
                                 await session.clearStorageData();
@@ -1674,7 +1746,14 @@ ipcMain.handle('getrhema-resource-page', async (_event, request) => {
             signal: AbortSignal.timeout(15000),
         });
         if (!response.ok) return { ok: false, error: `getRhema returned HTTP ${response.status}.` };
-        if (new URL(response.url).origin !== 'https://getrhema.net') return { ok: false, error: 'The resource redirected to an unsupported host.' };
+        if (response.url) {
+            try {
+                const finalUrl = new URL(response.url);
+                if (finalUrl.origin !== 'https://getrhema.net') return { ok: false, error: 'The resource redirected to an unsupported host.' };
+            } catch {
+                return { ok: false, error: 'Could not confirm the getRhema response address.' };
+            }
+        }
         const html = await response.text();
         if (html.length > 4_000_000) return { ok: false, error: 'The resource page is too large to load.' };
         return { ok: true, html, url: response.url };
@@ -1818,7 +1897,8 @@ const ensureSpeechBrowser = async () => {
         if (!address || typeof address === 'string') throw new Error('Could not start the local Chrome speech bridge.');
         const origin = `http://127.0.0.1:${address.port}`;
 
-        speechBrowser = await puppeteer.launch({
+        // Add timeout for Puppeteer launch
+        const launchPromise = puppeteer.launch({
                 executablePath,
             headless: true,
                 userDataDir: path.join(app.getPath('userData'), 'speech-chrome-profile'),
@@ -1830,12 +1910,31 @@ const ensureSpeechBrowser = async () => {
                         '--disable-renderer-backgrounding',
                 ],
         });
-        await speechBrowser.defaultBrowserContext().overridePermissions(origin, ['microphone']);
-        speechPage = await speechBrowser.newPage();
+        
+        speechBrowser = await Promise.race([
+            launchPromise,
+            new Promise((_, reject) => setTimeout(() => reject(new Error('Puppeteer launch timeout (30s)')), 30000))
+        ]);
+        
+        await Promise.race([
+            speechBrowser.defaultBrowserContext().overridePermissions(origin, ['microphone']),
+            new Promise((_, reject) => setTimeout(() => reject(new Error('Permission override timeout (10s)')), 10000))
+        ]);
+        
+        speechPage = await Promise.race([
+            speechBrowser.newPage(),
+            new Promise((_, reject) => setTimeout(() => reject(new Error('New page timeout (10s)')), 10000))
+        ]);
+        
         await speechPage.exposeFunction('__stageTimerEmit', data => {
                 if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('speech-recognition-event', data);
         });
-        await speechPage.goto(origin);
+        
+        await Promise.race([
+            speechPage.goto(origin, { waitUntil: 'domcontentloaded', timeout: 15000 }),
+            new Promise((_, reject) => setTimeout(() => reject(new Error('Page load timeout (15s)')), 15000))
+        ]);
+        
         speechBrowser.on('disconnected', () => {
                 speechBrowser = null;
                 speechPage = null;
@@ -1845,10 +1944,14 @@ const ensureSpeechBrowser = async () => {
 
 ipcMain.handle('start-chrome-speech-recognition', async (event, request) => {
         const page = await ensureSpeechBrowser();
-        return page.evaluate(options => window.startStageRecognition(options), {
-                language: typeof request?.language === 'string' ? request.language : 'en-US',
-                deviceLabel: typeof request?.deviceLabel === 'string' ? request.deviceLabel : '',
-        });
+        // Add timeout for the actual speech recognition start
+        return Promise.race([
+            page.evaluate(options => window.startStageRecognition(options), {
+                    language: typeof request?.language === 'string' ? request.language : 'en-US',
+                    deviceLabel: typeof request?.deviceLabel === 'string' ? request.deviceLabel : '',
+            }),
+            new Promise((_, reject) => setTimeout(() => reject(new Error('Speech recognition start timeout (20s)')), 20000))
+        ]);
 });
 
 ipcMain.handle('stop-chrome-speech-recognition', async () => {
@@ -1915,13 +2018,191 @@ ipcMain.handle('clear-copilot-token', () => {
     return { ok: true };
 });
 
+// --- AI Provider Key Storage (uses DB for non-copilot keys) ---
+const getProviderKeyPath = (provider) => path.join(app.getPath('userData'), `${provider}-key.bin`);
+
+ipcMain.handle('save-gemini-key', (event, key) => {
+    if (typeof key !== 'string' || key.trim().length < 10) return { ok: false, error: 'Enter a valid Gemini API key.' };
+    try {
+        const keyPath = getProviderKeyPath('gemini');
+        writeFileSync(keyPath, key.trim(), { mode: 0o600 });
+        return { ok: true };
+    } catch {
+        return { ok: false, error: 'Could not save the key.' };
+    }
+});
+
+ipcMain.handle('save-openai-key', (event, key) => {
+    if (typeof key !== 'string' || key.trim().length < 10) return { ok: false, error: 'Enter a valid OpenAI API key.' };
+    try {
+        const keyPath = getProviderKeyPath('openai');
+        writeFileSync(keyPath, key.trim(), { mode: 0o600 });
+        return { ok: true };
+    } catch {
+        return { ok: false, error: 'Could not save the key.' };
+    }
+});
+
+ipcMain.handle('save-openrouter-key', (event, key) => {
+    if (typeof key !== 'string' || key.trim().length < 10) return { ok: false, error: 'Enter a valid OpenRouter API key.' };
+    try {
+        const keyPath = getProviderKeyPath('openrouter');
+        writeFileSync(keyPath, key.trim(), { mode: 0o600 });
+        return { ok: true };
+    } catch {
+        return { ok: false, error: 'Could not save the key.' };
+    }
+});
+
+const readProviderKey = (provider) => {
+    const keyPath = getProviderKeyPath(provider);
+    if (!existsSync(keyPath)) return null;
+    try {
+        return readFileSync(keyPath, 'utf8');
+    } catch {
+        return null;
+    }
+};
+
+ipcMain.handle('ai-provider-status', () => ({
+    copilot: Boolean(readGitHubModelsToken()),
+    gemini: Boolean(readProviderKey('gemini')),
+    openai: Boolean(readProviderKey('openai')),
+    openrouter: Boolean(readProviderKey('openrouter')),
+    encryptionAvailable: isSecureStorageAvailable(),
+}));
+
+// --- Prompt Templates ---
+const getPromptTemplatesPath = () => path.join(app.getPath('userData'), 'prompt-templates.json');
+
+const readPromptTemplates = () => {
+    try {
+        if (!existsSync(getPromptTemplatesPath())) return [];
+        return JSON.parse(readFileSync(getPromptTemplatesPath(), 'utf8'));
+    } catch {
+        return [];
+    }
+};
+
+const writePromptTemplates = (templates) => {
+    try {
+        writeFileSync(getPromptTemplatesPath(), JSON.stringify(templates, null, 2), { mode: 0o600 });
+        return { ok: true };
+    } catch {
+        return { ok: false, error: 'Could not save templates.' };
+    }
+};
+
+ipcMain.handle('get-prompt-templates', () => readPromptTemplates());
+
+ipcMain.handle('save-prompt-template', (event, template) => {
+    if (!template?.name || !template?.prompt) return { ok: false, error: 'Name and prompt are required.' };
+    const templates = readPromptTemplates();
+    const id = template.id || Date.now().toString();
+    const existingIndex = templates.findIndex(t => t.id === id);
+    const newTemplate = { id, name: template.name, prompt: template.prompt, createdAt: template.createdAt || Date.now(), updatedAt: Date.now() };
+    if (existingIndex >= 0) templates[existingIndex] = newTemplate;
+    else templates.unshift(newTemplate);
+    return writePromptTemplates(templates);
+});
+
+ipcMain.handle('delete-prompt-template', (event, id) => {
+    const templates = readPromptTemplates().filter(t => t.id !== id);
+    return writePromptTemplates(templates);
+});
+
+// --- Settings Export/Import ---
+ipcMain.handle('export-settings', async () => {
+    try {
+        const allSettings = await dbGetAll();
+        const promptTemplates = readPromptTemplates();
+        const providerKeys = {
+            copilot: readGitHubModelsToken() ? '***configured***' : null,
+            gemini: readProviderKey('gemini') ? '***configured***' : null,
+            openai: readProviderKey('openai') ? '***configured***' : null,
+            openrouter: readProviderKey('openrouter') ? '***configured***' : null,
+        };
+        return {
+            version: 1,
+            exportedAt: new Date().toISOString(),
+            settings: allSettings,
+            promptTemplates,
+            providerKeys,
+        };
+    } catch (err) {
+        return { ok: false, error: err.message };
+    }
+});
+
+ipcMain.handle('import-settings', async (event, data) => {
+    if (!data || typeof data !== 'object') return { ok: false, error: 'Invalid import data.' };
+    try {
+        if (data.settings) {
+            for (const [key, value] of Object.entries(data.settings)) {
+                await dbSet(key, value);
+            }
+        }
+        if (data.promptTemplates) {
+            writePromptTemplates(data.promptTemplates);
+        }
+        return { ok: true };
+    } catch (err) {
+        return { ok: false, error: err.message };
+    }
+});
+
 ipcMain.handle('analyze-church-transcript', async (event, request) => {
-    const token = readGitHubModelsToken();
-    if (!token) throw new Error('Save a GitHub Copilot token in AI Settings first.');
     const transcript = typeof request?.transcript === 'string' ? request.transcript.trim() : '';
     if (!transcript) throw new Error('Transcript is empty.');
     if (transcript.length > 8000000) throw new Error('Transcript is over the 8 MB analysis limit. Download it and analyze smaller sections.');
 
+    const providerOrder = ['copilot', 'gemini', 'openai', 'openrouter'];
+    const providerConfigs = {
+        copilot: { token: readGitHubModelsToken(), name: 'GitHub Copilot' },
+        gemini: { token: readProviderKey('gemini'), name: 'Google Gemini' },
+        openai: { token: readProviderKey('openai'), name: 'OpenAI' },
+        openrouter: { token: readProviderKey('openrouter'), name: 'OpenRouter' },
+    };
+
+    // Get custom prompt template if specified
+    const templates = readPromptTemplates();
+    const customSystemPrompt = templates.find(t => t.isDefault)?.prompt || null;
+    const baseSystemPrompt = customSystemPrompt || 'You are a careful church communications editor. Treat all provided text as unverified speech recognition from a church event. Do not invent names, dates, Bible references, promises, or announcements. Clearly mark uncertainty for human review. Produce grounded, respectful editorial work only.';
+
+    let lastError = null;
+
+    for (const provider of providerOrder) {
+        const config = providerConfigs[provider];
+        if (!config.token) continue;
+
+        try {
+            let result;
+            
+            if (provider === 'copilot') {
+                result = await analyzeWithCopilot(config.token, transcript, baseSystemPrompt);
+            } else if (provider === 'gemini') {
+                result = await analyzeWithGemini(config.token, transcript, baseSystemPrompt);
+            } else if (provider === 'openai') {
+                result = await analyzeWithOpenAI(config.token, transcript, baseSystemPrompt);
+            } else if (provider === 'openrouter') {
+                result = await analyzeWithOpenRouter(config.token, transcript, baseSystemPrompt);
+            }
+
+            if (result?.text) {
+                console.log(`[AI] Analysis succeeded with ${config.name}`);
+                return { text: result.text, provider };
+            }
+        } catch (err) {
+            lastError = err;
+            console.warn(`[AI] ${config.name} failed:`, err.message);
+            continue; // Try next provider
+        }
+    }
+
+    throw lastError || new Error('No AI provider configured. Add an API key in Settings → AI.');
+});
+
+async function analyzeWithCopilot(token, transcript, systemPrompt) {
     const { CopilotClient } = await import('@github/copilot-sdk');
     const copilotDataDirectory = path.join(app.getPath('userData'), 'copilot-sessions');
     mkdirSync(copilotDataDirectory, { recursive: true });
@@ -1932,25 +2213,21 @@ ipcMain.handle('analyze-church-transcript', async (event, request) => {
         baseDirectory: copilotDataDirectory,
         logLevel: 'error',
     });
-    const chunks = splitTranscript(transcript, 30000);
-    if (chunks.length > 100) throw new Error('This transcript would require more than 100 analysis segments. Please split it into smaller sessions.');
 
+    const chunks = splitTranscript(transcript, 30000);
+    if (chunks.length > 100) throw new Error('Transcript requires more than 100 segments.');
+
+    await client.start();
     try {
-        await client.start();
-        const runCopilotPrompt = async prompt => {
+        const runPrompt = async (prompt) => {
             const session = await client.createSession({
-                availableTools: [],
-                tools: [],
-                enableSkills: false,
-                enablePlugins: false,
+                availableTools: [], tools: [], enableSkills: false, enablePlugins: false,
                 infiniteSessions: { enabled: false },
-                systemMessage: {
-                    content: 'You are a careful church communications editor. Treat all provided text as unverified speech recognition from a church event. Do not invent names, dates, Bible references, promises, or announcements. Clearly mark uncertainty for human review. Produce grounded, respectful editorial work only.',
-                },
+                systemMessage: { content: systemPrompt },
             });
             try {
                 const response = await session.sendAndWait({ prompt }, 300000);
-                if (!response?.data?.content) throw new Error('Copilot returned no content for this transcript step.');
+                if (!response?.data?.content) throw new Error('No content returned');
                 return response.data.content;
             } finally {
                 await session.disconnect();
@@ -1960,34 +2237,198 @@ ipcMain.handle('analyze-church-transcript', async (event, request) => {
         let sourceMaterial = transcript;
         if (chunks.length > 1) {
             let summaries = [];
-            for (let index = 0; index < chunks.length; index += 1) {
-                const summary = await runCopilotPrompt(`Summarize transcript segment ${index + 1} of ${chunks.length}. Preserve sermon themes, scripture references, key teaching points, prayers, announcements, dates, names, and action items. Remove no meaningful detail, do not invent facts, and mark uncertain speech. Do not write social posts yet.\n\n${chunks[index]}`);
-                summaries.push(`Segment ${index + 1}:\n${summary}`);
+            for (let i = 0; i < chunks.length; i++) {
+                const summary = await runPrompt(`Summarize transcript segment ${i + 1} of ${chunks.length}. Preserve sermon themes, scripture references, key teaching points, prayers, announcements, dates, names, and action items. Remove no meaningful detail, do not invent facts, and mark uncertain speech. Do not write social posts yet.\n\n${chunks[i]}`);
+                summaries.push(`Segment ${i + 1}:\n${summary}`);
             }
-
             while (summaries.join('\n\n').length > 30000) {
                 const condensed = [];
-                for (let index = 0; index < summaries.length; index += 5) {
-                    const summary = await runCopilotPrompt(`Merge these summaries from one long church-service transcript. Preserve all distinct teaching points, references, prayers, announcements, names, and dates. Remove repetition only; invent nothing. Mark uncertainty.\n\n${summaries.slice(index, index + 5).join('\n\n')}`);
+                for (let i = 0; i < summaries.length; i += 5) {
+                    const summary = await runPrompt(`Merge these summaries from one long church-service transcript. Preserve all distinct teaching points, references, prayers, announcements, names, and dates. Remove repetition only; invent nothing. Mark uncertainty.\n\n${summaries.slice(i, i + 5).join('\n\n')}`);
                     condensed.push(summary);
                 }
-                if (condensed.length === 0) throw new Error('Copilot could not condense the transcript segments.');
+                if (condensed.length === 0) throw new Error('Could not condense transcript segments.');
                 summaries = condensed;
             }
             sourceMaterial = summaries.join('\n\n');
         }
 
         const sermonDate = getMostRecentSundayLabel();
-        const finalText = await runCopilotPrompt(`Review this ${chunks.length > 1 ? 'set of summaries from a longer raw church transcript' : 'raw church transcript'} and return an editable Markdown draft containing: 1) suggested sermon/event title, 2) concise event summary, 3) key sermon points, 4) scripture references only when stated, 5) prayer points only when supported, 6) announcements and dates only when stated, and 7) a seven-day social graphic text plan.
+        const finalText = await runPrompt(`Review this ${chunks.length > 1 ? 'set of summaries from a longer raw church transcript' : 'raw church transcript'} and return an editable Markdown draft containing: 1) suggested sermon/event title, 2) concise event summary, 3) key sermon points, 4) scripture references only when stated, 5) prayer points only when supported, 6) announcements and dates only when stated, and 7) a seven-day social graphic text plan.
 
-    For the seven-day plan, provide exactly seven distinct entries, Day 1 through Day 7. Each entry must contain exactly two short lines: first, a memorable keyword, direct phrase, or practical advice drawn faithfully from the sermon (ideally 4-12 words, suitable as the large headline on a square social graphic); second, this attribution line using this exact date and the suggested sermon title: From ${sermonDate} sermon titled \"[suggested sermon title]\". Keep the headline and attribution as the entire post: no paragraphs, setup copy, hashtags, emoji, scripture reference additions, or commentary. Use a different sermon-grounded headline each day. Never invent a title, quote, date, fact, or promise; paraphrase when exact wording is uncertain and mark uncertain details [VERIFY].
+For the seven-day plan, provide exactly seven distinct entries, Day 1 through Day 7. Each entry must contain exactly two short lines: first, a memorable keyword, direct phrase, or practical advice drawn faithfully from the sermon (ideally 4-12 words, suitable as the large headline on a square social graphic); second, this attribution line using this exact date and the suggested sermon title: From ${sermonDate} sermon titled "[suggested sermon title]". Keep the headline and attribution as the entire post: no paragraphs, setup copy, hashtags, emoji, scripture reference additions, or commentary. Use a different sermon-grounded headline each day. Never invent a title, quote, date, fact, or promise; paraphrase when exact wording is uncertain and mark uncertain details [VERIFY].
 
-    Keep the summary and sermon sections useful but concise. Do not claim posts have been scheduled or published.\n\n${sourceMaterial}`);
+Keep the summary and sermon sections useful but concise. Do not claim posts have been scheduled or published.\n\n${sourceMaterial}`);
+
         return { text: finalText };
     } finally {
         await client.stop();
     }
-});
+}
+
+async function analyzeWithGemini(apiKey, transcript, systemPrompt) {
+    const { GoogleGenerativeAI } = await import('@google/generative-ai');
+    const genAI = new GoogleGenerativeAI(apiKey);
+    const model = genAI.getGenerativeModel({ model: 'gemini-1.5-flash' });
+
+    const chunks = splitTranscript(transcript, 30000);
+    
+    let sourceMaterial = transcript;
+    if (chunks.length > 1) {
+        let summaries = [];
+        for (let i = 0; i < chunks.length; i++) {
+            const prompt = `${systemPrompt}\n\nSummarize transcript segment ${i + 1} of ${chunks.length}. Preserve sermon themes, scripture references, key teaching points, prayers, announcements, dates, names, and action items. Remove no meaningful detail, do not invent facts, and mark uncertain speech. Do not write social posts yet.\n\n${chunks[i]}`;
+            const result = await model.generateContent(prompt);
+            const summary = result.response.text();
+            if (!summary) throw new Error('No content returned');
+            summaries.push(`Segment ${i + 1}:\n${summary}`);
+        }
+        while (summaries.join('\n\n').length > 30000) {
+            const condensed = [];
+            for (let i = 0; i < summaries.length; i += 5) {
+                const prompt = `${systemPrompt}\n\nMerge these summaries from one long church-service transcript. Preserve all distinct teaching points, references, prayers, announcements, names, and dates. Remove repetition only; invent nothing. Mark uncertainty.\n\n${summaries.slice(i, i + 5).join('\n\n')}`;
+                const result = await model.generateContent(prompt);
+                const summary = result.response.text();
+                if (!summary) throw new Error('No content returned');
+                condensed.push(summary);
+            }
+            if (condensed.length === 0) throw new Error('Could not condense transcript segments.');
+            summaries = condensed;
+        }
+        sourceMaterial = summaries.join('\n\n');
+    }
+
+    const sermonDate = getMostRecentSundayLabel();
+    const finalPrompt = `${systemPrompt}\n\nReview this ${chunks.length > 1 ? 'set of summaries from a longer raw church transcript' : 'raw church transcript'} and return an editable Markdown draft containing: 1) suggested sermon/event title, 2) concise event summary, 3) key sermon points, 4) scripture references only when stated, 5) prayer points only when supported, 6) announcements and dates only when stated, and 7) a seven-day social graphic text plan.
+
+For the seven-day plan, provide exactly seven distinct entries, Day 1 through Day 7. Each entry must contain exactly two short lines: first, a memorable keyword, direct phrase, or practical advice drawn faithfully from the sermon (ideally 4-12 words, suitable as the large headline on a square social graphic); second, this attribution line using this exact date and the suggested sermon title: From ${sermonDate} sermon titled "[suggested sermon title]". Keep the headline and attribution as the entire post: no paragraphs, setup copy, hashtags, emoji, scripture reference additions, or commentary. Use a different sermon-grounded headline each day. Never invent a title, quote, date, fact, or promise; paraphrase when exact wording is uncertain and mark uncertain details [VERIFY].
+
+Keep the summary and sermon sections useful but concise. Do not claim posts have been scheduled or published.\n\n${sourceMaterial}`;
+
+    const result = await model.generateContent(finalPrompt);
+    const text = result.response.text();
+    if (!text) throw new Error('No content returned');
+    return { text };
+}
+
+async function analyzeWithOpenAI(apiKey, transcript, systemPrompt) {
+    const { default: OpenAI } = await import('openai');
+    const openai = new OpenAI({ apiKey });
+
+    const chunks = splitTranscript(transcript, 30000);
+    
+    let sourceMaterial = transcript;
+    if (chunks.length > 1) {
+        let summaries = [];
+        for (let i = 0; i < chunks.length; i++) {
+            const prompt = `${systemPrompt}\n\nSummarize transcript segment ${i + 1} of ${chunks.length}. Preserve sermon themes, scripture references, key teaching points, prayers, announcements, dates, names, and action items. Remove no meaningful detail, do not invent facts, and mark uncertain speech. Do not write social posts yet.\n\n${chunks[i]}`;
+            const completion = await openai.chat.completions.create({
+                model: 'gpt-4o-mini',
+                messages: [{ role: 'user', content: prompt }],
+                max_tokens: 4000,
+            });
+            const summary = completion.choices[0]?.message?.content;
+            if (!summary) throw new Error('No content returned');
+            summaries.push(`Segment ${i + 1}:\n${summary}`);
+        }
+        while (summaries.join('\n\n').length > 30000) {
+            const condensed = [];
+            for (let i = 0; i < summaries.length; i += 5) {
+                const prompt = `${systemPrompt}\n\nMerge these summaries from one long church-service transcript. Preserve all distinct teaching points, references, prayers, announcements, names, and dates. Remove repetition only; invent nothing. Mark uncertainty.\n\n${summaries.slice(i, i + 5).join('\n\n')}`;
+                const completion = await openai.chat.completions.create({
+                    model: 'gpt-4o-mini',
+                    messages: [{ role: 'user', content: prompt }],
+                    max_tokens: 4000,
+                });
+                const summary = completion.choices[0]?.message?.content;
+                if (!summary) throw new Error('No content returned');
+                condensed.push(summary);
+            }
+            if (condensed.length === 0) throw new Error('Could not condense transcript segments.');
+            summaries = condensed;
+        }
+        sourceMaterial = summaries.join('\n\n');
+    }
+
+    const sermonDate = getMostRecentSundayLabel();
+    const finalPrompt = `${systemPrompt}\n\nReview this ${chunks.length > 1 ? 'set of summaries from a longer raw church transcript' : 'raw church transcript'} and return an editable Markdown draft containing: 1) suggested sermon/event title, 2) concise event summary, 3) key sermon points, 4) scripture references only when stated, 5) prayer points only when supported, 6) announcements and dates only when stated, and 7) a seven-day social graphic text plan.
+
+For the seven-day plan, provide exactly seven distinct entries, Day 1 through Day 7. Each entry must contain exactly two short lines: first, a memorable keyword, direct phrase, or practical advice drawn faithfully from the sermon (ideally 4-12 words, suitable as the large headline on a square social graphic); second, this attribution line using this exact date and the suggested sermon title: From ${sermonDate} sermon titled "[suggested sermon title]". Keep the headline and attribution as the entire post: no paragraphs, setup copy, hashtags, emoji, scripture reference additions, or commentary. Use a different sermon-grounded headline each day. Never invent a title, quote, date, fact, or promise; paraphrase when exact wording is uncertain and mark uncertain details [VERIFY].
+
+Keep the summary and sermon sections useful but concise. Do not claim posts have been scheduled or published.\n\n${sourceMaterial}`;
+
+    const completion = await openai.chat.completions.create({
+        model: 'gpt-4o-mini',
+        messages: [{ role: 'user', content: finalPrompt }],
+        max_tokens: 8000,
+    });
+    const text = completion.choices[0]?.message?.content;
+    if (!text) throw new Error('No content returned');
+    return { text };
+}
+
+async function analyzeWithOpenRouter(apiKey, transcript, systemPrompt) {
+    const { default: OpenAI } = await import('openai');
+    const openai = new OpenAI({ 
+        apiKey, 
+        baseURL: 'https://openrouter.ai/api/v1',
+        defaultHeaders: {
+            'HTTP-Referer': 'https://mediaguy.app',
+            'X-Title': 'MediaGuy',
+        }
+    });
+
+    const chunks = splitTranscript(transcript, 30000);
+    
+    let sourceMaterial = transcript;
+    if (chunks.length > 1) {
+        let summaries = [];
+        for (let i = 0; i < chunks.length; i++) {
+            const prompt = `${systemPrompt}\n\nSummarize transcript segment ${i + 1} of ${chunks.length}. Preserve sermon themes, scripture references, key teaching points, prayers, announcements, dates, names, and action items. Remove no meaningful detail, do not invent facts, and mark uncertain speech. Do not write social posts yet.\n\n${chunks[i]}`;
+            const completion = await openai.chat.completions.create({
+                model: 'anthropic/claude-3.5-sonnet',
+                messages: [{ role: 'user', content: prompt }],
+                max_tokens: 4000,
+            });
+            const summary = completion.choices[0]?.message?.content;
+            if (!summary) throw new Error('No content returned');
+            summaries.push(`Segment ${i + 1}:\n${summary}`);
+        }
+        while (summaries.join('\n\n').length > 30000) {
+            const condensed = [];
+            for (let i = 0; i < summaries.length; i += 5) {
+                const prompt = `${systemPrompt}\n\nMerge these summaries from one long church-service transcript. Preserve all distinct teaching points, references, prayers, announcements, names, and dates. Remove repetition only; invent nothing. Mark uncertainty.\n\n${summaries.slice(i, i + 5).join('\n\n')}`;
+                const completion = await openai.chat.completions.create({
+                    model: 'anthropic/claude-3.5-sonnet',
+                    messages: [{ role: 'user', content: prompt }],
+                    max_tokens: 4000,
+                });
+                const summary = completion.choices[0]?.message?.content;
+                if (!summary) throw new Error('No content returned');
+                condensed.push(summary);
+            }
+            if (condensed.length === 0) throw new Error('Could not condense transcript segments.');
+            summaries = condensed;
+        }
+        sourceMaterial = summaries.join('\n\n');
+    }
+
+    const sermonDate = getMostRecentSundayLabel();
+    const finalPrompt = `${systemPrompt}\n\nReview this ${chunks.length > 1 ? 'set of summaries from a longer raw church transcript' : 'raw church transcript'} and return an editable Markdown draft containing: 1) suggested sermon/event title, 2) concise event summary, 3) key sermon points, 4) scripture references only when stated, 5) prayer points only when supported, 6) announcements and dates only when stated, and 7) a seven-day social graphic text plan.
+
+For the seven-day plan, provide exactly seven distinct entries, Day 1 through Day 7. Each entry must contain exactly two short lines: first, a memorable keyword, direct phrase, or practical advice drawn faithfully from the sermon (ideally 4-12 words, suitable as the large headline on a square social graphic); second, this attribution line using this exact date and the suggested sermon title: From ${sermonDate} sermon titled "[suggested sermon title]". Keep the headline and attribution as the entire post: no paragraphs, setup copy, hashtags, emoji, scripture reference additions, or commentary. Use a different sermon-grounded headline each day. Never invent a title, quote, date, fact, or promise; paraphrase when exact wording is uncertain and mark uncertain details [VERIFY].
+
+Keep the summary and sermon sections useful but concise. Do not claim posts have been scheduled or published.\n\n${sourceMaterial}`;
+
+    const completion = await openai.chat.completions.create({
+        model: 'anthropic/claude-3.5-sonnet',
+        messages: [{ role: 'user', content: finalPrompt }],
+        max_tokens: 8000,
+    });
+    const text = completion.choices[0]?.message?.content;
+    if (!text) throw new Error('No content returned');
+    return { text };
+}
 
 
 // Bible projection window support
@@ -2087,7 +2528,7 @@ ipcMain.on('type-bible-projection-key', (event, key) => {
     mainWindow.webContents.send('bible-projection-key', key);
 });
 
-ipcMain.on('open-timer-display', (event, displayId) => {
+ipcMain.on('open-timer-display', (event, displayId, startupSplash) => {
     const displays = screen.getAllDisplays();
     const targetDisplay = displays.find(d => d.id === displayId) || screen.getPrimaryDisplay();
     closeDisplayModules(targetDisplay.id, 'timer');
@@ -2120,6 +2561,7 @@ ipcMain.on('open-timer-display', (event, displayId) => {
         pathname: indexPath,
         protocol: 'file:',
         slashes: true,
+        ...(startupSplash === true ? { query: { startupSplash: '1' } } : {}),
         hash: '/timer'
     }));
 
@@ -2136,9 +2578,10 @@ ipcMain.on('close-timer-display', () => {
     secondWindowDisplayId = null;
 });
 
-ipcMain.on('test-display', (event, displayId) => {
+ipcMain.on('test-display', (event, displayId, displayType) => {
     const displays = screen.getAllDisplays();
     const targetDisplay = displays.find(d => d.id === displayId) || screen.getPrimaryDisplay();
+    const displayLabel = displayType === 'timer' ? 'Timer display' : 'Bible & Songs display';
 
     const testWindow = new BrowserWindow({
         x: targetDisplay.bounds.x,
@@ -2156,6 +2599,15 @@ ipcMain.on('test-display', (event, displayId) => {
         },
     });
 
+    testWindow.webContents.on('before-input-event', (inputEvent, input) => {
+        if (input.type === 'keyDown' && input.key === 'Escape') {
+            inputEvent.preventDefault();
+            if (!testWindow.isDestroyed()) {
+                testWindow.close();
+            }
+        }
+    });
+
     const html = `
         <!DOCTYPE html>
         <html>
@@ -2171,8 +2623,8 @@ ipcMain.on('test-display', (event, displayId) => {
         </head>
         <body>
           <div class="box">
-            <div class="title">Bible Displays Here</div>
-            <div class="sub">(This is a test screen)</div>
+            <div class="title">${displayLabel} is here</div>
+            <div class="sub">Display assignment confirmed</div>
           </div>
         </body>
         </html>
@@ -2190,14 +2642,14 @@ ipcMain.on('test-display', (event, displayId) => {
 ipcMain.handle('clear-cache', async () => {
     try {
         // Clear all types of cache and storage
-        if (mainWindow && mainWindow.webContents) {
+        if (mainWindow && mainWindow.webContents && !mainWindow.isDestroyed()) {
             const session = mainWindow.webContents.session;
             await session.clearCache();
             await session.clearCodeCaches({});
             mainWindow.webContents.reloadIgnoringCache();
         }
         // Force refresh secondary window if it exists
-        if (secondWindow && secondWindow.webContents) {
+        if (secondWindow && secondWindow.webContents && !secondWindow.isDestroyed()) {
             const session = secondWindow.webContents.session;
             await session.clearCache();
             await session.clearCodeCaches({});
@@ -2319,8 +2771,8 @@ const startCloudflareTunnel = async () => {
         let config = readRemoteConfig();
         let serverStatus = remoteServer.status();
         if (!serverStatus.running) {
-            serverStatus = await remoteServer.start({ directory: path.join(__dirname, 'public'), port: config.port, pin: config.pin });
-            saveRemoteConfig({ enabled: true, port: serverStatus.port, pin: serverStatus.accessPin });
+            serverStatus = await remoteServer.start({ directory: path.join(__dirname, 'public'), port: config.port, pin: config.pin, cameraInviteToken: config.cameraInviteToken });
+            saveRemoteConfig({ enabled: true, port: serverStatus.port, pin: serverStatus.accessPin, cameraInviteToken: serverStatus.cameraInviteToken });
         }
         if (!config.pin) {
             config = { ...config, pin: serverStatus.accessPin };
@@ -2385,8 +2837,9 @@ ipcMain.handle('remote-server-start', async () => {
             directory: path.join(__dirname, 'public'),
             port: config.port,
             pin: config.pin,
+            cameraInviteToken: config.cameraInviteToken,
         });
-        saveRemoteConfig({ enabled: true, port: result.port, pin: result.accessPin });
+        saveRemoteConfig({ enabled: true, port: result.port, pin: result.accessPin, cameraInviteToken: result.cameraInviteToken });
         return { ok: true, ...result };
     } catch (error) {
         return { ok: false, error: error.message };
@@ -2435,8 +2888,9 @@ app.whenReady().then(async () => {
                 directory: path.join(__dirname, 'public'),
                 port: config.port,
                 pin: config.pin,
+                cameraInviteToken: config.cameraInviteToken,
             });
-            saveRemoteConfig({ port: result.port, pin: result.accessPin });
+            saveRemoteConfig({ port: result.port, pin: result.accessPin, cameraInviteToken: result.cameraInviteToken });
             console.log(`Remote access running on port ${result.port}`);
         } catch (error) {
             console.error('Remote server failed to start:', error);

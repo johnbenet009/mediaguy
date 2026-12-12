@@ -4,9 +4,13 @@
 
 MediaGuy brings service timing, presentation, remote operation, and camera workflows together for church media teams. It is an actively evolving project: the goal is to grow it into a practical, complete solution for church media operators, with input from the people using it every week.
 
-> **Project status:** The desktop app is the primary application. Song projection is temporarily disabled while the Bible presentation workflow is refined, and Broadcast Overlay has been removed for now. The Android companion now sends video-only camera frames to the desktop mixer; it is still an early implementation.
+> **Project status:** The desktop app is the primary application. Bible presentation, song editing and projection, transcription, reference detection, display backgrounds, and remote camera workflows are available and continue to evolve. The Android companion is an early camera-only implementation; it sends video frames but no audio.
 
 [![MediaGuy timer dashboard](docs/screenshots/timer-dashboard.png)](docs/screenshots/timer-dashboard.png)
+
+| Bible workspace | Song editor and slide previews | Auto Detect | Display & Background |
+|---|---|---|---|
+| [![Bible workspace](docs/screenshots/bible.png)](docs/screenshots/bible.png) | [![Song editor](docs/screenshots/songs.png)](docs/screenshots/songs.png) | [![Auto Detect panel](docs/screenshots/transcribe.png)](docs/screenshots/transcribe.png) | [![Display and background mixer](docs/screenshots/cameras.png)](docs/screenshots/cameras.png) |
 
 ## Features
 
@@ -14,8 +18,8 @@ MediaGuy brings service timing, presentation, remote operation, and camera workf
 
 - **Service timer:** Build and organize a service run of show, group programs into categories, reorder items, and control live countdowns. Includes timer history, attention and alert controls, clock display, and an autopilot queue with configurable transitions.
 - **Projection:** Send the timer and Bible passages to a selected display. Adjust presentation styles and use image, video, webcam, or connected-camera backgrounds where supported.
-- **Bible and song library:** Browse and search the included King James Version (KJV) text and present passages. Save, edit, search, preview, and organize song slides in the library; song projection is temporarily disabled while the Bible presentation workflow is being developed.
-- **Transcription:** Capture live speech through the selected microphone, edit and search the transcript, and download it. Optional AI-assisted content planning can create an editable seven-day social plan and downloadable images; it does not publish content automatically.
+- **Bible, songs, and auto-detect:** Use one unified Bible/Songs workspace with bundled KJV, ESV, NASB, NIV, NKJV, and NLT texts, a lyrics editor with non-overlapping slide previews, saved song libraries, and a slide-out Auto Detect panel. The panel transcribes live speech or scans typed/pasted transcript text for Bible references. Detection is local and does not require an AI token. Optional AI tools can create a reviewed post draft from a transcript.
+- **Shared display settings:** Assign Timer and Bible/Songs to the same or separate screens and control shared backgrounds and presentation styles from Display & Background. Switching workspaces does not replace the assigned background.
 - **Camera mixer:** Connect browser-based or Android phone cameras, preview sources, choose a program feed, send messages to camera operators, and use a camera feed as a timer or Bible background.
 - **Remote operation:** Open the desktop app's remote interface on a phone, tablet, or computer for supported timer, Bible, transcription, and display controls.
 - **Local-first data:** App data and settings are kept on the desktop. MediaGuy does not provide built-in account-based cloud sync.
@@ -116,9 +120,36 @@ preload.js              Renderer-to-Electron API bridge
 remote-server.js        Local HTTP and WebSocket remote server
 public/                 Built frontend served by Electron and remote devices
 vite-core/src/          React and TypeScript desktop interface
+vite-core/src/data/     Bundled Bible reference index and app data
 AndroidApp/             Kotlin and Jetpack Compose camera companion
-docs/                   Project documentation and screenshots
+docs/                   Project documentation, screenshot guide, and screenshots
 ```
+
+### Transcription and Bible-reference detection
+
+Live transcription and Bible detection are related but separate features:
+
+1. **Capture and speech recognition:** The selected microphone is opened through Chromium's media-device APIs. MediaGuy starts continuous Chrome Web Speech recognition in its speech bridge, and receives interim and finalized results. A reconnect loop retries temporary recognition interruptions. The input-level meter and Peak sensitivity slider only affect the displayed meter; they do not amplify or clean the audio.
+2. **Transcript editing and recovery:** Finalized words are added to an editable transcript and saved locally. Operators can correct the text, search it, copy it, or download it. Internet access is required by Chrome's speech-recognition service; recognition quality depends on microphone placement, room noise, and the incoming mixer signal.
+3. **Reference detection:** `vite-core/src/bibleReferenceDetector.js` scans transcript text without calling an AI service. It recognizes canonical Bible book names and aliases, spoken ordinal forms such as “First Corinthians,” numeric and spoken chapter/verse values, verse ranges, and contextual mentions such as “verse 16” after a book and chapter were established. It validates each candidate against the chapter and verse counts of the selected translation, orders matches by their position, and suppresses overlapping results. Detection creates a cue for review; a verse is never projected automatically.
+4. **Translation-aware bounds:** The selected translation is loaded into a reference index before validation. This avoids treating a reference as valid merely because its book name matched. KJV is the default translation; bundled alternatives and imported translations use the same index-building path.
+5. **Optional AI generation:** Transcript analysis and social-post generation are explicit user actions. The chosen provider is used only when requested. An AI provider is not needed to transcribe, detect a Bible reference, or display a verse.
+
+The main implementation points are:
+
+| Area | Files |
+|---|---|
+| Speech bridge | `main.js`, `preload.js`, and `vite-core/src/components/TranscribeTab.tsx` |
+| Reference parsing and translation bounds | `vite-core/src/bibleReferenceDetector.js`, `vite-core/src/components/bibleTranslationStorage.ts` |
+| Reference detection regression tests | `bible-reference-detector.test.cjs` |
+| Bible, song editor, and Auto Detect entry point | `vite-core/src/components/BibleSongsTab.tsx` |
+| Projection and shared display backgrounds | `vite-core/src/components/DisplaySettings.tsx`, `vite-core/src/components/projectionSettings.ts`, and `vite-core/src/components/ProjectionSurface.tsx` |
+
+### Working on transcription or detection
+
+Contributions that improve transcription reliability and reference detection are especially welcome. For detector changes, add focused cases to `bible-reference-detector.test.cjs` for spoken phrasing, aliases, ranges, contextual references, and invalid chapter/verse bounds. Use the actual selected translation's reference index in tests where verse counts matter. Keep detection deterministic and independent of AI so it remains fast, works without provider credentials, and can be reviewed by operators before projection.
+
+For transcription changes, preserve the distinction between interim speech and finalized transcript text, avoid duplicating recognized words during reconnects, and keep the locally saved transcript intact unless the operator clears it. Add regression tests for the exact failure being fixed and verify behavior with the microphone/network conditions relevant to the change. Do not claim a recognition-accuracy improvement from code inspection alone; compare representative audio and document the test conditions.
 
 ## Contributing
 
@@ -127,6 +158,7 @@ Ideas, bug reports, documentation improvements, and code contributions are welco
 - Open an issue to report a problem, suggest an improvement, or request a feature. Include your operating system, app version, steps to reproduce, and what you expected to happen.
 - For a substantial change, open an issue first so we can discuss the approach and make sure it fits the project's direction.
 - Fork the repository, make your change on a branch, and open a pull request with a clear summary and the checks you ran. We review contributions for usefulness, quality, and fit; a pull request may need changes before it can be merged.
+- For frontend changes, run `npm --prefix vite-core run typecheck` and `npm --prefix vite-core run lint`; for detector or server changes, run the focused Node tests or `npm test`. Include updated Help screenshots when a workflow or major screen changes.
 - Developers are encouraged to pull the project, try it, leave a comment, and give it a star if it is useful to them.
 
 Please do not include access PINs, camera invitation links, private network details, personal information, or copyrighted lyrics shared without permission in issues, screenshots, or pull requests.

@@ -6,9 +6,15 @@ import { NextProgramNotification } from './components/NextProgramNotification';
 import { AutoRunDisplay } from './components/AutoRunDisplay';
 import { useRemoteState } from './remote/useRemoteState';
 import { RemoteCameraVideo } from './remote/RemoteCameraVideo';
+import { useProjectionSettings } from './components/projectionSettings';
+import { ProjectionBackground } from './components/ProjectionBackground';
+import { DisplayLaunchSplash } from './components/DisplayLaunchSplash';
+import { useDisplayLaunchSplash } from './components/useDisplayLaunchSplash';
 
 function TimerDisplay() {
     const remote = useRemoteState();
+  const showLaunchSplash = useDisplayLaunchSplash();
+  const [projectionSettings] = useProjectionSettings();
   const [timerState, setTimerState] = useState({
     minutes: 0,
     seconds: 0,
@@ -46,7 +52,6 @@ function TimerDisplay() {
   });
   const [currentTimestamp, setCurrentTimestamp] = useState(Date.now());
   const [handoffFadeUntil, setHandoffFadeUntil] = useState<number | null>(null);
-  const [background, setBackground] = useState({ type: 'default', source: null });
   const [showClock, setShowClock] = useState(false);
   const [currentTime, setCurrentTime] = useState('');
   const [clockScale, setClockScale] = useState(100);
@@ -79,7 +84,6 @@ function TimerDisplay() {
       const storedExtraTime = localStorage.getItem('extraTime');
       const storedAlertState = localStorage.getItem('alertState');
       const storedNextProgram = localStorage.getItem('nextProgram');
-      const storedBackground = localStorage.getItem('background');
       const storedShowClock = localStorage.getItem('showClock');
       const storedCurrentTime = localStorage.getItem('currentTime');
       const storedDisplaySizes = localStorage.getItem('displaySizes');
@@ -90,7 +94,6 @@ function TimerDisplay() {
       if (storedExtraTime) setExtraTime(JSON.parse(storedExtraTime));
       if (storedAlertState) setAlertState(JSON.parse(storedAlertState));
       if (storedNextProgram) setNextProgram(JSON.parse(storedNextProgram));
-      if (storedBackground) setBackground(JSON.parse(storedBackground));
       if (storedShowClock) setShowClock(JSON.parse(storedShowClock));
       if (storedCurrentTime) setCurrentTime(JSON.parse(storedCurrentTime));
       if (storedDisplaySizes) {
@@ -148,9 +151,6 @@ function TimerDisplay() {
           break;
         case 'nextProgram':
           setNextProgram(newValue);
-          break;
-        case 'background':
-          if (newValue) setBackground(newValue);
           break;
         case 'showClock':
           if (newValue !== null) {
@@ -247,10 +247,13 @@ function TimerDisplay() {
 
   // Clock display automatically shows time when showClock is true
   // with consistent 24-hour format
+  const hasTimerContent = timerState.minutes > 0 || timerState.seconds > 0 || timerState.isRunning ||
+    timerState.isPaused || timerState.isAttention || timerState.isComplete || Boolean(timerState.programName?.trim());
 
   return (
     <div className="fixed inset-0 bg-black overflow-hidden">
-      {remote.state.cameraMixer?.overrides.timer && !remote.state.timer?.backgroundCleared && <RemoteCameraVideo conn={remote} enabled className="absolute inset-0 z-0 h-full w-full object-cover" />}
+      {!showLaunchSplash && !remote.state.timer?.backgroundCleared && !remote.state.cameraMixer?.overrides.timer && <ProjectionBackground settings={projectionSettings} className="z-0" />}
+      {!showLaunchSplash && remote.state.cameraMixer?.overrides.timer && !remote.state.timer?.backgroundCleared && <RemoteCameraVideo conn={remote} enabled className="absolute inset-0 z-0 h-full w-full object-cover" />}
       {(autoTimerDisplay.enabled && autoTimerDisplay.deadline && currentTimestamp < autoTimerDisplay.deadline + 900) || (handoffFadeUntil !== null && currentTimestamp < handoffFadeUntil) ? (
         <AutoRunDisplay
           programName={autoTimerDisplay.nextProgramName}
@@ -264,9 +267,10 @@ function TimerDisplay() {
             seconds={timerState.seconds}
             isAttention={timerState.isAttention}
             isComplete={timerState.isComplete}
-            background={background}
             fullscreen={true}
             isRunning={timerState.isRunning}
+            showTime={hasTimerContent}
+            backgroundOpacityOverride={0}
           />
           {showProgramName && timerState.programName && (
             <div 
@@ -342,6 +346,7 @@ function TimerDisplay() {
           />
         </div>
       )}
+      {showLaunchSplash && <DisplayLaunchSplash />}
     </div>
   );
 }

@@ -1,19 +1,30 @@
 import React, { useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
-import { Search, Plus, Save, Trash2, Play, BookOpen, Music, Check, ChevronRight, History, Keyboard, RefreshCw, Settings2, X, Globe, ExternalLink, Loader2, Wifi, WifiOff } from 'lucide-react';
-import { ProjectionSettingsPanel } from './ProjectionSettingsPanel';
-import { useProjectionSettings } from './projectionSettings';
+import { Search, Plus, Save, Trash2, Play, BookOpen, Music, Check, ChevronRight, History, Keyboard, RefreshCw, Settings2, X, Globe, ExternalLink, Loader2, Wifi, WifiOff, Mic, Radio, Eye, Monitor, Volume2 } from 'lucide-react';
+import type { ProjectionSettings } from './projectionSettings';
 import { ProjectionSurface } from './ProjectionSurface';
+import {
+  BUNDLED_BIBLE_TRANSLATIONS,
+  isBundledBibleTranslation,
+  loadBibleTranslation,
+  loadBibleTranslationCatalog,
+  loadBundledBibleTranslation,
+  type BibleTranslationInfo,
+  type BibleVerseRecord,
+} from './bibleTranslationStorage';
+import { TranscribeTab } from './TranscribeTab';
+import { HelpShortcut } from './HowToGuide';
 
-export type Verse = { book: number; book_name: string; chapter: number; verse: number; text: string };
+export type Verse = BibleVerseRecord;
 type BibleBook = { id: number; name: string };
 type BibleMobilePane = 'books' | 'chapters' | 'verses';
 export type SongSlide = { html: string; fontFamily: string; fontSize: number; color: string; bold: boolean; italic: boolean; useGlobalStyle: boolean };
-type SavedSong = { id: string; title: string; lyrics: string; slides?: SongSlide[]; sourceUrl?: string; updatedAt: number };
+type SavedSong = { id: string; title: string; lyrics: string; slides?: SongSlide[]; sourceUrl?: string; themeOverride?: Partial<ProjectionSettings>; updatedAt: number };
 type OnlineResourceType = 'hymns' | 'manuals';
 type OnlineResource = { id: string; title: string; path: string; detail: string; number?: number; isLesson?: boolean };
 type ResourceNetworkStatus = 'checking' | 'online' | 'offline' | 'unavailable';
 type BibleTool = 'browse' | 'search' | 'history';
 type BibleReference = { id: string; label: string; verses: Verse[]; addedAt: number };
+type AutoDetectedBibleReference = { id: number; key: string; book: string; chapter: number; verse: number; label: string; translationName: string; detectedAt: number; occurrences: number };
 type RemoteBibleCommand = { scope?: string; action?: string; bookId?: number; chapter?: number; verse?: number };
 
 const readBibleReferences = (key: string): BibleReference[] => {
@@ -37,6 +48,7 @@ const BIBLE_SECTIONS: Array<{ name: string; color: string; books: string[] }> = 
   { name: 'Revelation', color: 'bg-slate-700', books: ['Revelation'] },
 ];
 
+const CANONICAL_BIBLE_BOOKS: BibleBook[] = BIBLE_SECTIONS.flatMap(section => section.books).map((name, index) => ({ id: index + 1, name }));
 const bookSectionColor = new Map(BIBLE_SECTIONS.flatMap(section => section.books.map(book => [book, section.color] as const)));
 const numberGridColumns = (count: number) => Math.max(1, Math.ceil(Math.sqrt(count * 1.6)));
 
@@ -248,14 +260,17 @@ const parseGetRhemaHymnLyrics = (html: string) => {
 interface BibleSongsTabProps {
   availableDisplays: Array<{ id: number; label: string; isPrimary: boolean }>;
   selectedDisplay: number | null;
-  onDisplayChange: (displayId: number) => void;
   onRefreshDisplays: () => void;
-  projectBible: (verses: Verse[], options?: { referenceOnly?: boolean; description?: string }) => void;
-  projectSong: (title: string, slide: SongSlide) => void;
+  onOpenDisplaySettings: () => void;
+  projectionSettings: ProjectionSettings;
+  projectBible: (verses: Verse[], options?: { referenceOnly?: boolean; description?: string; translationName?: string }) => void;
+  projectSong: (title: string, slide: SongSlide, settings?: Partial<ProjectionSettings>) => void;
   clearProjection: () => void;
-  testDisplay?: () => void;
   isProjecting: boolean;
   onCloseProjection: () => void;
+  isTranscribing?: boolean;
+  autoProjectBible: boolean;
+  onAutoProjectBibleChange: (enabled: boolean) => void;
 }
 
 const bookColors = [
@@ -304,21 +319,27 @@ const bibleSearchWords = (value: string) => value.toLocaleLowerCase().match(/[a-
 export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
   availableDisplays,
   selectedDisplay,
-  onDisplayChange,
   onRefreshDisplays,
+  onOpenDisplaySettings,
+  projectionSettings,
   projectBible,
   projectSong,
   clearProjection,
-  testDisplay,
   isProjecting,
   onCloseProjection,
+  isTranscribing = false,
+  autoProjectBible,
+  onAutoProjectBibleChange,
 }) => {
   const [innerTab, setInnerTab] = useState<'bible' | 'songs'>('bible');
   const [mobileBiblePane, setMobileBiblePane] = useState<BibleMobilePane>('books');
   const [bibleTool, setBibleTool] = useState<BibleTool>('browse');
-  const [projectionSettings, updateProjectionSettings] = useProjectionSettings();
-  const [showBibleSettings, setShowBibleSettings] = useState(false);
   const [showDisplayPicker, setShowDisplayPicker] = useState(false);
+  const [showInternetInfo, setShowInternetInfo] = useState(false);
+  const [showAutoDetectHistory, setShowAutoDetectHistory] = useState(false);
+  const [autoDetectHistory, setAutoDetectHistory] = useState<AutoDetectedBibleReference[]>([]);
+  const [autoDetectHistorySearch, setAutoDetectHistorySearch] = useState('');
+  const autoDetectHistoryIdRef = useRef(0);
   const [practiceMode, setPracticeMode] = useState(false);
 
   // Bible State
@@ -344,14 +365,115 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
   const [searchResults, setSearchResults] = useState<Verse[]>([]);
   const [searchMessage, setSearchMessage] = useState('');
   const pendingReferenceRef = useRef<{ bookId: number; chapter: number; verseNumbers: number[] } | null>(null);
+  const presentDetectedReferenceRef = useRef<(verse: Verse) => void>(() => undefined);
+  const [availableBibleTranslations, setAvailableBibleTranslations] = useState<BibleTranslationInfo[]>(() => [...BUNDLED_BIBLE_TRANSLATIONS]);
+  const [selectedBibleTranslationId, setSelectedBibleTranslationId] = useState(() => localStorage.getItem('stageTimerBibleTranslation') || 'KJV');
+  const selectedBibleTranslationName = availableBibleTranslations.find(translation => translation.id === selectedBibleTranslationId)?.name || selectedBibleTranslationId;
+  const filteredAutoDetectHistory = useMemo(() => {
+    const query = autoDetectHistorySearch.trim().toLocaleLowerCase();
+    return [...autoDetectHistory].reverse().filter(reference => !query
+      || `${reference.label} ${reference.book} ${reference.translationName}`.toLocaleLowerCase().includes(query));
+  }, [autoDetectHistory, autoDetectHistorySearch]);
+  const [bibleLoadError, setBibleLoadError] = useState('');
+  const [showAutoDetectDrawer, setShowAutoDetectDrawer] = useState(false);
+  const [bibleAutoDetectEnabled, setBibleAutoDetectEnabled] = useState(() => localStorage.getItem('stageTimerBibleAutoDetect') !== 'false');
+  const [detectLiveStatus, setDetectLiveStatus] = useState<{ isListening: boolean; inputLevel: number; internetStatus: 'unchecked' | 'checking' | 'online' | 'offline'; status: string }>({
+    isListening: false,
+    inputLevel: 0,
+    internetStatus: 'unchecked',
+    status: 'Ready',
+  });
+  const [peakSensitivity, setPeakSensitivity] = useState(() => {
+    const saved = Number(localStorage.getItem('stageTimerAutoDetectPeakSensitivity'));
+    return Number.isFinite(saved) && saved >= 0.5 && saved <= 3 ? saved : 1;
+  });
+  const updatePeakSensitivity = (value: number) => {
+    const next = Math.min(3, Math.max(0.5, value));
+    setPeakSensitivity(next);
+    localStorage.setItem('stageTimerAutoDetectPeakSensitivity', String(next));
+  };
+  const selectionRef = useRef<{ bookName: string | null; chapter: number | null; verseNumbers: number[] }>({ bookName: null, chapter: null, verseNumbers: [] });
+  selectionRef.current = { bookName: selectedBookName, chapter: selectedChapter, verseNumbers: selectedVerseNumbers };
 
   const externalDisplays = availableDisplays.filter(display => !display.isPrimary);
   const hasValidDisplay = selectedDisplay !== null && externalDisplays.some(display => display.id === selectedDisplay);
+  const selectedDisplayLabel = externalDisplays.find(display => display.id === selectedDisplay)?.label;
   const projectionActive = isProjecting || (practiceMode && presentedVerses.length > 0);
+  const presentedVersesRef = useRef(presentedVerses);
+  presentedVersesRef.current = presentedVerses;
+  const projectionActiveRef = useRef(projectionActive);
+  projectionActiveRef.current = projectionActive;
+  const practiceModeRef = useRef(practiceMode);
+  practiceModeRef.current = practiceMode;
+  const isProjectingRef = useRef(isProjecting);
+  isProjectingRef.current = isProjecting;
+  const projectBibleRef = useRef(projectBible);
+  projectBibleRef.current = projectBible;
 
   useEffect(() => {
     if (availableDisplays.length > 0 && !hasValidDisplay) setShowDisplayPicker(true);
   }, [availableDisplays, hasValidDisplay]);
+
+  useEffect(() => {
+    if (!showAutoDetectDrawer) return;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setShowAutoDetectDrawer(false);
+    };
+    window.addEventListener('keydown', closeOnEscape);
+    return () => window.removeEventListener('keydown', closeOnEscape);
+  }, [showAutoDetectDrawer]);
+
+  useEffect(() => {
+    if (!showInternetInfo) return;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setShowInternetInfo(false);
+    };
+    window.addEventListener('keydown', closeOnEscape);
+    return () => window.removeEventListener('keydown', closeOnEscape);
+  }, [showInternetInfo]);
+
+  useEffect(() => {
+    const handleBibleSuggestion = (event: Event) => {
+      const reference = (event as CustomEvent<unknown>).detail;
+      if (!reference || typeof reference !== 'object') return;
+      const detected = reference as { book?: unknown; chapter?: unknown; verse?: unknown; label?: unknown };
+      if (typeof detected.book !== 'string' || typeof detected.chapter !== 'number' || !Number.isInteger(detected.chapter)
+        || typeof detected.verse !== 'number' || !Number.isInteger(detected.verse)) return;
+      const chapter = detected.chapter;
+      const verse = detected.verse;
+      const key = `${normalizeBookQuery(detected.book)}:${chapter}:${verse}`;
+      const entry: AutoDetectedBibleReference = {
+        id: ++autoDetectHistoryIdRef.current,
+        key,
+        book: detected.book,
+        chapter,
+        verse,
+        label: typeof detected.label === 'string' ? detected.label : `${detected.book} ${chapter}:${verse}`,
+        translationName: selectedBibleTranslationName,
+        detectedAt: Date.now(),
+        occurrences: 1,
+      };
+      setAutoDetectHistory(previous => {
+        const existing = previous.find(reference => reference.key === key);
+        if (!existing) return [...previous, entry];
+        return [
+          ...previous.filter(reference => reference.key !== key),
+          { ...existing, translationName: entry.translationName, detectedAt: entry.detectedAt, occurrences: existing.occurrences + 1 },
+        ];
+      });
+    };
+    window.addEventListener('stage-timer-bible-suggestion', handleBibleSuggestion);
+    return () => window.removeEventListener('stage-timer-bible-suggestion', handleBibleSuggestion);
+  }, [selectedBibleTranslationName]);
+
+  useEffect(() => {
+    if (!showAutoDetectHistory) return;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setShowAutoDetectHistory(false);
+    };
+    window.addEventListener('keydown', closeOnEscape);
+    return () => window.removeEventListener('keydown', closeOnEscape);
+  }, [showAutoDetectHistory]);
 
   // Songs State
   const [savedSongs, setSavedSongs] = useState<SavedSong[]>(readSongLibrary);
@@ -363,6 +485,25 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
     const slides = legacySlides(localStorage.getItem('songEditorSlides') || '');
     return slides.length ? slides : [{ ...DEFAULT_SONG_SLIDE }];
   });
+  const [songThemeOverride, setSongThemeOverride] = useState<Partial<ProjectionSettings> | null>(() => initialSavedSong?.themeOverride || null);
+  const [songEditorCollapsed, setSongEditorCollapsed] = useState(false);
+  const [showSongThemePanel, setShowSongThemePanel] = useState(false);
+  const [songContextMenu, setSongContextMenu] = useState<{ song: SavedSong; x: number; y: number } | null>(null);
+  const [previewedSongSlideIndex, setPreviewedSongSlideIndex] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (!songContextMenu) return;
+    const closeMenu = () => setSongContextMenu(null);
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') closeMenu();
+    };
+    window.addEventListener('mousedown', closeMenu);
+    window.addEventListener('keydown', closeOnEscape);
+    return () => {
+      window.removeEventListener('mousedown', closeMenu);
+      window.removeEventListener('keydown', closeOnEscape);
+    };
+  }, [songContextMenu]);
   const slideEditorRef = useRef<HTMLDivElement>(null);
   const songSelectionRef = useRef<Range | null>(null);
   const [songSearch, setSongSearch] = useState('');
@@ -386,6 +527,10 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
   const [selectedManualResource, setSelectedManualResource] = useState<OnlineResource | null>(null);
   const onlineResourceRequest = useRef(0);
   const [liveSong, setLiveSong] = useState<{ title: string; slide: number } | null>(null);
+  const effectiveProjectionSettings = useMemo(
+    () => songThemeOverride ? { ...projectionSettings, ...songThemeOverride } : projectionSettings,
+    [projectionSettings, songThemeOverride],
+  );
   const [editorSyncKey, setEditorSyncKey] = useState(0);
   const currentSongSlide = songSlides[activeSlide] || DEFAULT_SONG_SLIDE;
   const songDocumentHtml = songSlides.map((slide, index) => `<div data-song-stanza="${index}">${slide.html || '<br>'}</div>${index < songSlides.length - 1 ? '<div><br></div>' : ''}`).join('');
@@ -440,37 +585,76 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
     return () => window.clearTimeout(timeout);
   }, [showOnlineResources, onlineResourceType, onlineResourceSearch]);
 
-  // Load Bible Data
   useEffect(() => {
+    let active = true;
+    void loadBibleTranslationCatalog().then(catalog => {
+      if (active) setAvailableBibleTranslations([
+        ...BUNDLED_BIBLE_TRANSLATIONS,
+        ...catalog.filter(item => !isBundledBibleTranslation(item.id)),
+      ]);
+    }).catch(error => {
+      if (active) setBibleLoadError(error instanceof Error ? error.message : 'Could not load imported Bible translations.');
+    });
+    return () => { active = false; };
+  }, []);
+
+  // Load the selected Bible translation
+  useEffect(() => {
+    let active = true;
     const loadBible = async () => {
-      const paths = ['kjv.json', 'vite-core/public/kjv.json'];
-      for (const p of paths) {
-        try {
-          const res = await fetch(p);
-          if (!res.ok) continue;
-          const text = await res.text();
-          if (text.trimStart().startsWith('<')) continue;
-          const data = JSON.parse(text);
-          const list: Verse[] = Array.isArray(data) ? data : data?.verses ?? [];
-          if (list.length > 0) {
-            setAllVerses(list);
-            const bMap = new Map<number, string>();
-            list.forEach(v => { if (!bMap.has(v.book)) bMap.set(v.book, v.book_name); });
-            const sorted = Array.from(bMap.entries()).sort((a, b) => a[0] - b[0]).map(([id, name]) => ({ id, name }));
-            setBooks(sorted);
-            if (sorted.length > 0) {
-              setSelectedBookId(sorted[0].id);
-              setSelectedBookName(sorted[0].name);
-            }
-            break;
-          }
-        } catch {
-          continue;
+      try {
+        let list: Verse[];
+        if (isBundledBibleTranslation(selectedBibleTranslationId)) {
+          const stored = await loadBundledBibleTranslation(selectedBibleTranslationId, CANONICAL_BIBLE_BOOKS);
+          list = stored.verses;
+        } else {
+          const stored = await loadBibleTranslation(selectedBibleTranslationId);
+          if (!stored) throw new Error('The selected Bible translation is unavailable in this browser.');
+          list = stored.verses;
         }
+        if (list.length === 0) throw new Error('The selected Bible translation contains no verses.');
+        const bookMap = new Map<number, string>();
+        list.forEach(verse => { if (!bookMap.has(verse.book)) bookMap.set(verse.book, verse.book_name); });
+        const sortedBooks = Array.from(bookMap.entries()).sort((left, right) => left[0] - right[0]).map(([id, name]) => ({ id, name }));
+        const previousSelection = selectionRef.current;
+        const selectedBook = sortedBooks.find(book => book.name === previousSelection.bookName) || sortedBooks[0];
+        if (!selectedBook) throw new Error('The selected Bible translation contains no recognized books.');
+        const bookVerses = list.filter(verse => verse.book === selectedBook.id);
+        const chapters = [...new Set(bookVerses.map(verse => verse.chapter))].sort((left, right) => left - right);
+        const chapter = previousSelection.chapter && chapters.includes(previousSelection.chapter) ? previousSelection.chapter : chapters[0];
+        const chapterVerses = bookVerses.filter(verse => verse.chapter === chapter);
+        const selectedVerses = previousSelection.verseNumbers.filter(number => chapterVerses.some(verse => verse.verse === number));
+        const verseNumbers = selectedVerses.length ? selectedVerses : chapterVerses.slice(0, 1).map(verse => verse.verse);
+
+        if (!active) return;
+        pendingReferenceRef.current = { bookId: selectedBook.id, chapter, verseNumbers };
+        setAllVerses(list);
+        setBooks(sortedBooks);
+        setSelectedBookId(selectedBook.id);
+        setSelectedBookName(selectedBook.name);
+        setSelectedChapter(chapter);
+        setSelectedVerseNumbers(verseNumbers);
+        const activeVerses = presentedVersesRef.current;
+        if (projectionActiveRef.current && activeVerses.length > 0) {
+          const translatedVerses = activeVerses
+            .map(verse => list.find(item => item.book === verse.book && item.chapter === verse.chapter && item.verse === verse.verse))
+            .filter((verse): verse is Verse => Boolean(verse));
+          if (translatedVerses.length > 0) {
+            setPresentedVerses(translatedVerses);
+            const translationName = availableBibleTranslations.find(item => item.id === selectedBibleTranslationId)?.name || selectedBibleTranslationId;
+            if (!practiceModeRef.current && isProjectingRef.current) {
+              projectBibleRef.current(translatedVerses, { translationName });
+            }
+          }
+        }
+        setBibleLoadError('');
+      } catch (error) {
+        if (active) setBibleLoadError(error instanceof Error ? error.message : 'Could not load the selected Bible translation.');
       }
     };
-    loadBible();
-  }, []);
+    void loadBible();
+    return () => { active = false; };
+  }, [availableBibleTranslations, selectedBibleTranslationId]);
 
   const chapters = useMemo(() => {
     if (selectedBookId === null) return [];
@@ -600,7 +784,7 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
   useEffect(() => {
     const selectReference = (value: unknown) => {
       if (allVerses.length === 0 || books.length === 0 || !value || typeof value !== 'object') return;
-      const reference = value as { book?: unknown; chapter?: unknown; verse?: unknown };
+      const reference = value as { book?: unknown; chapter?: unknown; verse?: unknown; autoProject?: unknown };
       if (typeof reference.book !== 'string' || typeof reference.chapter !== 'number' || typeof reference.verse !== 'number') return;
       const bookName = reference.book.toLowerCase();
       const book = books.find(item => item.name.toLowerCase() === bookName);
@@ -616,6 +800,7 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
       setQuickLookupOpen(false);
       setQuickLookupStage('book');
       setQuickLookupQuery('');
+      if (reference.autoProject === true) presentDetectedReferenceRef.current(verse);
     };
     const handleReferenceRequest = (event: Event) => selectReference((event as CustomEvent<unknown>).detail);
     window.addEventListener('stage-timer-bible-reference-request', handleReferenceRequest);
@@ -641,8 +826,9 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
     setBibleHistory(previous => [entry, ...previous.filter(item => item.label !== entry.label)].slice(0, 100));
   };
 
-  const presentVerses = (verses = currentSelectedVerses) => {
-    if (verses.length === 0 || (selectedDisplay === null && !practiceMode)) return;
+  const presentVerses = (verses = currentSelectedVerses, forceLive = false) => {
+    if (verses.length === 0 || (forceLive ? !hasValidDisplay : !hasValidDisplay && !practiceMode)) return;
+    if (forceLive) setPracticeMode(false);
     const first = verses[0];
     const firstIndex = allVerses.findIndex(verse => verse.book === first.book && verse.chapter === first.chapter && verse.verse === first.verse);
     const sequence = firstIndex >= 0 ? [allVerses[firstIndex]] : [first];
@@ -654,7 +840,32 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
     setMobileBiblePane('verses');
     setPresentedVerses(sequence);
     rememberPresentation(sequence);
-    projectBible(sequence);
+    if (forceLive || !practiceMode) projectBible(sequence, { translationName: selectedBibleTranslationName });
+  };
+  presentDetectedReferenceRef.current = verse => presentVerses([verse], true);
+
+  const closePracticePreview = () => {
+    setPresentedVerses([]);
+    setPracticeMode(false);
+  };
+
+  const sendPracticePreviewToDisplay = () => {
+    if (!hasValidDisplay || presentedVerses.length === 0) return;
+    setPracticeMode(false);
+    projectBible(presentedVerses, { translationName: selectedBibleTranslationName });
+  };
+
+  const jumpToDetectedReference = (reference: AutoDetectedBibleReference) => {
+    setShowAutoDetectHistory(false);
+    setShowAutoDetectDrawer(false);
+    setInnerTab('bible');
+    setBibleTool('browse');
+    setBookFilter('');
+    setPresentedVerses([]);
+    setPracticeMode(false);
+    window.dispatchEvent(new CustomEvent('stage-timer-bible-reference-request', {
+      detail: { book: reference.book, chapter: reference.chapter, verse: reference.verse },
+    }));
   };
 
   const stepPresentedVerse = (direction: -1 | 1) => {
@@ -672,7 +883,7 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
     setSelectedVerseNumbers([nextVerse.verse]);
     setMobileBiblePane('verses');
     setPresentedVerses(nextVerses);
-    projectBible(nextVerses);
+    if (!practiceMode) projectBible(nextVerses, { translationName: selectedBibleTranslationName });
     rememberPresentation(nextVerses);
   };
 
@@ -700,8 +911,9 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
       if (!selected) return;
       const sequence = [selected];
       setPresentedVerses(sequence);
+      setPracticeMode(false);
       rememberPresentation(sequence);
-      projectBible(sequence);
+      projectBible(sequence, { translationName: selectedBibleTranslationName });
       return;
     }
     if (command.action === 'hide') {
@@ -752,6 +964,13 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
       if (projectionActive) bibleKeyboardActionsRef.current.stepPresentedVerse(direction);
     });
   }, [innerTab, projectionActive]);
+
+  useEffect(() => {
+    if (innerTab !== 'songs') return;
+    return window.electronAPI?.onBibleProjectionNavigate?.(direction => {
+      songKeyboardActionsRef.current(direction);
+    });
+  }, [innerTab]);
 
   // When the projection window is focused, it intercepts all keyboard input.
   // This listener receives forwarded keypresses from the projection window and
@@ -893,6 +1112,7 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
       }
       if (event.key === 'Escape' && practiceMode && presentedVerses.length > 0) {
         setPresentedVerses([]);
+        setPracticeMode(false);
         return;
       }
       if (event.key === 'Escape' && isProjecting) {
@@ -949,6 +1169,12 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
     );
   };
 
+  const selectBibleTranslation = (id: string) => {
+    setSelectedBibleTranslationId(id);
+    localStorage.setItem('stageTimerBibleTranslation', id);
+    window.dispatchEvent(new CustomEvent('stage-timer-bible-translation-changed', { detail: { id } }));
+  };
+
   const filteredBooks = books.filter(b => b.name.toLowerCase().includes(bookFilter.toLowerCase()));
   const filteredSongs = savedSongs
     .filter(song => `${song.title} ${song.lyrics}`.toLowerCase().includes(songSearch.trim().toLowerCase()))
@@ -960,12 +1186,25 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
       setSongSaveMessage('Add a song title before saving.');
       return;
     }
+    if (!songSlides.some(slide => songHtmlToText(slide.html).trim())) {
+      setSongSaveMessage('Add lyrics before saving.');
+      return;
+    }
     const id = selectedSongId || `song-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    const song = { id, title, lyrics: songSlides.map(slide => songHtmlToText(slide.html).trim()).join('\n\n'), slides: songSlides, sourceUrl: songSourceUrl || undefined, updatedAt: Date.now() };
+    const song = {
+      id,
+      title,
+      lyrics: songSlides.map(slide => songHtmlToText(slide.html).trim()).join('\n\n'),
+      slides: songSlides,
+      sourceUrl: songSourceUrl || undefined,
+      themeOverride: songThemeOverride || undefined,
+      updatedAt: Date.now(),
+    };
     setSavedSongs(previous => previous.some(item => item.id === id)
       ? previous.map(item => item.id === id ? song : item)
       : [song, ...previous]);
     setSelectedSongId(id);
+    setSongEditorCollapsed(true);
     setSongSaveMessage(`Saved "${title}".`);
   };
 
@@ -974,6 +1213,8 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
     setSongTitle('');
     setSongSourceUrl('');
     setSongSlides([{ ...DEFAULT_SONG_SLIDE }]);
+    setSongThemeOverride(null);
+    setSongEditorCollapsed(false);
     setActiveSlide(0);
     setEditorSyncKey(key => key + 1);
     setSongSaveMessage('');
@@ -984,6 +1225,8 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
     setSongTitle(song.title);
     setSongSourceUrl(song.sourceUrl || '');
     setSongSlides(savedSongSlides(song));
+    setSongThemeOverride(song.themeOverride || null);
+    setSongEditorCollapsed(true);
     setActiveSlide(0);
     setEditorSyncKey(key => key + 1);
     setSongSaveMessage('');
@@ -1079,6 +1322,8 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
       setSongTitle(hymn.title || resource.title);
       setSongSourceUrl(`https://getrhema.net${resource.path}`);
       setSongSlides(legacySlides(hymn.lyrics));
+      setSongThemeOverride(null);
+      setSongEditorCollapsed(false);
       setSelectedSongId(null);
       setActiveSlide(0);
       setEditorSyncKey(key => key + 1);
@@ -1102,12 +1347,33 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
     const title = songTitle.trim();
     const slide = songSlides[index];
     if (!title || !slide || !songHtmlToText(slide.html).trim() || !hasValidDisplay) return;
-    projectSong(title, slide);
+    projectSong(title, slide, songThemeOverride || undefined);
     setActiveSlide(index);
     setLiveSong({ title, slide: index });
   };
 
   const presentActiveSongSlide = () => presentSongSlide(activeSlide);
+
+  const previewSongSlide = (index: number) => {
+    const slide = songSlides[index];
+    if (!slide || !songHtmlToText(slide.html).trim()) return;
+    setPreviewedSongSlideIndex(index);
+  };
+
+  const previewActiveSongSlide = () => previewSongSlide(activeSlide);
+
+  const stepLiveSong = (direction: -1 | 1) => {
+    if (!liveSong) return;
+    const nextIndex = liveSong.slide + direction;
+    const slide = songSlides[nextIndex];
+    if (!slide || !songHtmlToText(slide.html).trim()) return;
+    projectSong(liveSong.title, slide, songThemeOverride || undefined);
+    setActiveSlide(nextIndex);
+    setLiveSong({ title: liveSong.title, slide: nextIndex });
+  };
+
+  const songKeyboardActionsRef = useRef<(direction: -1 | 1) => void>(() => undefined);
+  songKeyboardActionsRef.current = stepLiveSong;
 
   const clearSongOutput = () => {
     clearProjection();
@@ -1121,16 +1387,18 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
       if (target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(target.tagName))) return;
       if (event.key === 'ArrowLeft' && songSlides.length > 0) {
         event.preventDefault();
-        setActiveSlide(index => Math.max(0, index - 1));
+        if (liveSong) songKeyboardActionsRef.current(-1);
+        else setActiveSlide(index => Math.max(0, index - 1));
       } else if (event.key === 'ArrowRight' && songSlides.length > 0) {
         event.preventDefault();
-        setActiveSlide(index => Math.min(songSlides.length - 1, index + 1));
+        if (liveSong) songKeyboardActionsRef.current(1);
+        else setActiveSlide(index => Math.min(songSlides.length - 1, index + 1));
       } else if ((event.key === 'Enter' || event.key === ' ') && !event.repeat) {
         event.preventDefault();
         const title = songTitle.trim();
         const slide = songSlides[activeSlide];
         if (title && slide && songHtmlToText(slide.html).trim() && hasValidDisplay) {
-          projectSong(title, slide);
+          projectSong(title, slide, songThemeOverride || undefined);
           setLiveSong({ title, slide: activeSlide });
         }
       } else if (event.key === 'Escape' && isProjecting) {
@@ -1141,20 +1409,186 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
     };
     window.addEventListener('keydown', handleSongKeys);
     return () => window.removeEventListener('keydown', handleSongKeys);
-  }, [innerTab, songSlides, activeSlide, songTitle, hasValidDisplay, isProjecting, projectSong, clearProjection]);
+  }, [innerTab, songSlides, activeSlide, songTitle, hasValidDisplay, isProjecting, projectSong, clearProjection, liveSong, songThemeOverride]);
 
   return (
     <div className="flex flex-col h-full min-h-0 bg-gray-900 text-white">
-      {innerTab === 'songs' && (
-        <div className="flex min-h-10 items-center gap-2 border-b border-gray-700 bg-gray-900 px-2 py-1">
-          <button type="button" onClick={() => setInnerTab('bible')} className="inline-flex min-h-8 items-center gap-1.5 rounded px-3 text-xs font-bold text-gray-400 hover:bg-gray-800 hover:text-white"><BookOpen size={14} /> Bible</button>
-          <span className="ml-auto inline-flex min-h-8 items-center gap-1.5 rounded bg-gray-700 px-3 text-xs font-bold text-white"><Music size={14} /> Songs</span>
-          <select value={hasValidDisplay ? selectedDisplay ?? '' : ''} onChange={event => onDisplayChange(Number(event.target.value))} aria-label="Projection display" className="min-h-8 max-w-40 rounded border border-gray-700 bg-gray-900 px-2 text-[10px] font-bold text-gray-200">
-            <option value="" disabled>{externalDisplays.length ? 'Choose screen' : window.electronAPI?.getDisplays ? 'No external screen' : 'Desktop app required'}</option>
-            {externalDisplays.map(display => <option key={display.id} value={display.id}>{display.label}</option>)}
-          </select>
-          <button type="button" onClick={onRefreshDisplays} title="Refresh displays" aria-label="Refresh displays" className="inline-flex h-8 w-8 items-center justify-center rounded bg-gray-800 text-gray-300 hover:bg-gray-700"><RefreshCw size={14} /></button>
-          {testDisplay && <button type="button" onClick={testDisplay} disabled={!hasValidDisplay} title="Test selected display" aria-label="Test selected display" className="inline-flex h-8 items-center gap-1 rounded bg-gray-800 px-2 text-[10px] font-semibold text-gray-300 hover:bg-gray-700 disabled:opacity-40"><Play size={12} /> Test</button>}
+      <header className="flex shrink-0 flex-wrap items-center gap-2 border-b border-gray-700 bg-[#111827] px-2 py-2" aria-label="Bible and songs workspace">
+        <div className="flex shrink-0 rounded border border-gray-700 bg-gray-950 p-0.5">
+          <button type="button" onClick={() => setInnerTab('bible')} aria-label="Bible workspace tab" aria-pressed={innerTab === 'bible'} className={`inline-flex h-8 items-center gap-1.5 rounded px-3 text-xs font-bold ${innerTab === 'bible' ? 'bg-cyan-700 text-white' : 'text-gray-400 hover:text-white'}`}><BookOpen size={14} /> Bible</button>
+          <button type="button" onClick={() => setInnerTab('songs')} aria-label="Songs workspace tab" aria-pressed={innerTab === 'songs'} className={`inline-flex h-8 items-center gap-1.5 rounded px-3 text-xs font-bold ${innerTab === 'songs' ? 'bg-cyan-700 text-white' : 'text-gray-400 hover:text-white'}`}><Music size={14} /> Songs</button>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setShowAutoDetectDrawer(true)}
+          aria-label="Open Auto Detect and transcription panel"
+          aria-expanded={showAutoDetectDrawer}
+          aria-pressed={bibleAutoDetectEnabled}
+          className={`group inline-flex h-9 items-center gap-2 rounded px-3 text-xs font-bold transition-colors ${isTranscribing || detectLiveStatus.isListening ? 'bg-emerald-700 text-white shadow-[0_0_0_1px_rgba(52,211,153,.35)]' : bibleAutoDetectEnabled ? 'bg-slate-800 text-slate-200 hover:bg-slate-700' : 'bg-slate-900 text-slate-500 hover:text-slate-300'}`}
+        >
+          {isTranscribing || detectLiveStatus.isListening ? <Radio size={14} className="animate-pulse" /> : <Mic size={14} />}
+          <span>{isTranscribing || detectLiveStatus.isListening ? 'Auto detect live' : bibleAutoDetectEnabled ? 'Auto detect' : 'Auto detect off'}</span>
+          <span className="flex h-4 w-10 items-end gap-px overflow-hidden rounded-sm bg-black/30 px-1 py-0.5" aria-hidden="true">
+            {Array.from({ length: 8 }, (_, index) => <span key={index} className={`flex-1 rounded-sm transition-all ${index < Math.round(detectLiveStatus.inputLevel * 8) ? 'bg-emerald-300' : 'bg-slate-600'}`} style={{ height: `${35 + index * 7}%` }} />)}
+          </span>
+        </button>
+
+        {(isTranscribing || detectLiveStatus.isListening) && (
+          <label className="inline-flex h-8 items-center gap-1.5 rounded border border-emerald-800/70 bg-emerald-950/50 px-2 text-[10px] font-semibold text-emerald-100" title="Adjust the peak input sensitivity shown by the microphone meter">
+            <Volume2 size={12} /> Peak
+            <input type="range" min="0.5" max="3" step="0.1" value={peakSensitivity} onChange={event => updatePeakSensitivity(Number(event.target.value))} className="w-16 accent-emerald-400" aria-label="Peak microphone sensitivity" />
+            <span className="w-7 text-right font-mono">{peakSensitivity.toFixed(1)}x</span>
+          </label>
+        )}
+
+        <button type="button" onClick={() => setShowInternetInfo(true)} aria-haspopup="dialog" aria-label="Internet connection information" className={`inline-flex h-8 items-center gap-1.5 rounded px-2 text-[10px] font-semibold ${detectLiveStatus.internetStatus === 'offline' ? 'bg-rose-950/60 text-rose-200' : detectLiveStatus.internetStatus === 'online' ? 'bg-emerald-950/60 text-emerald-200' : 'bg-slate-800 text-slate-400'} hover:ring-1 hover:ring-white/20`} title="Click for internet connection information">
+          {detectLiveStatus.internetStatus === 'offline' ? <WifiOff size={12} /> : <Wifi size={12} />}
+          {detectLiveStatus.internetStatus === 'offline' ? 'Offline' : detectLiveStatus.internetStatus === 'online' ? 'Internet' : detectLiveStatus.internetStatus === 'checking' ? 'Checking' : 'Not checked'}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setShowAutoDetectHistory(true)}
+          aria-haspopup="dialog"
+          aria-label={`Auto detect history, ${autoDetectHistory.length} detected references this session`}
+          className="inline-flex h-8 items-center gap-1.5 rounded bg-slate-800 px-2 text-[10px] font-semibold text-slate-200 hover:bg-slate-700"
+          title="Review Bible references detected during this session"
+        >
+          <History size={12} /> Auto detect history
+          <span className="rounded-full bg-slate-950/70 px-1.5 py-0.5 text-[9px] font-bold text-cyan-200">{autoDetectHistory.length}</span>
+        </button>
+
+        {bibleAutoDetectEnabled && (isTranscribing || detectLiveStatus.isListening) && (
+          <button
+            type="button"
+            aria-pressed={autoProjectBible}
+            aria-label={autoProjectBible ? 'Disable Auto Project' : 'Enable Auto Project'}
+            title={autoProjectBible ? 'Auto Project is on; click to turn it off' : 'Auto Project is off; click to turn it on'}
+            onClick={() => onAutoProjectBibleChange(!autoProjectBible)}
+            className={`inline-flex h-8 items-center gap-1.5 rounded border px-2.5 text-[10px] font-bold transition-colors ${autoProjectBible ? 'border-emerald-500/70 bg-emerald-950 text-emerald-100 shadow-[0_0_10px_rgba(16,185,129,.25)]' : 'border-slate-700 bg-slate-800 text-slate-300 hover:border-slate-500 hover:bg-slate-700'}`}
+          >
+            <span className={`h-1.5 w-1.5 rounded-full ${autoProjectBible ? 'animate-pulse bg-emerald-300' : 'bg-slate-500'}`} />
+            <span>Auto Project</span>
+            <span className={`rounded px-1 py-0.5 text-[8px] uppercase tracking-wide ${autoProjectBible ? 'bg-emerald-500/20 text-emerald-200' : 'bg-slate-700 text-slate-400'}`}>
+              {autoProjectBible ? 'On' : 'Off'}
+            </span>
+          </button>
+        )}
+
+        <div className="ml-auto flex shrink-0 items-center gap-2">
+          <button type="button" onClick={onOpenDisplaySettings} title="Open shared display and background settings" aria-label="Display and background settings" className="inline-flex h-8 max-w-44 items-center gap-1.5 truncate rounded bg-gray-800 px-2.5 text-[10px] font-semibold text-gray-200 hover:bg-gray-700"><Monitor size={13} className="shrink-0" />{selectedDisplayLabel || 'Choose display'}</button>
+          {innerTab === 'songs' && (
+            <button type="button" onClick={() => setShowSongThemePanel(open => !open)} aria-expanded={showSongThemePanel} className={`inline-flex h-8 items-center gap-1.5 rounded px-2.5 text-[10px] font-semibold ${songThemeOverride ? 'bg-violet-800 text-violet-100' : 'bg-gray-800 text-gray-200 hover:bg-gray-700'}`}>
+              <Settings2 size={13} /> {songThemeOverride ? 'Custom song theme' : 'General theme'}
+            </button>
+          )}
+          <button type="button" onClick={onOpenDisplaySettings} title="Shared display and background settings" aria-label="Display and background settings" className="inline-flex h-8 items-center gap-1.5 rounded bg-cyan-900/70 px-2.5 text-[10px] font-semibold text-cyan-100 hover:bg-cyan-800"><Settings2 size={13} /> Display settings</button>
+          <HelpShortcut section={innerTab === 'songs' ? 'songs' : 'bible'} label={innerTab === 'songs' ? 'Songs help' : 'Bible help'} />
+        </div>
+      </header>
+      {innerTab === 'songs' && showSongThemePanel && (
+        <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-violet-900/60 bg-violet-950/30 px-3 py-2">
+          <span className="text-[10px] font-bold uppercase text-violet-200">Song theme</span>
+          <button type="button" onClick={() => setSongThemeOverride(null)} aria-pressed={!songThemeOverride} className={`h-8 rounded px-3 text-[10px] font-bold ${!songThemeOverride ? 'bg-violet-700 text-white' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'}`}>Use general theme</button>
+          <button type="button" onClick={() => setSongThemeOverride(previous => ({
+            backgroundType: 'color',
+            bgColor: previous?.bgColor || projectionSettings.bgColor,
+            textColor: previous?.textColor || projectionSettings.textColor,
+          }))} aria-pressed={Boolean(songThemeOverride)} className={`h-8 rounded px-3 text-[10px] font-bold ${songThemeOverride ? 'bg-violet-700 text-white' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'}`}>Custom theme</button>
+          {songThemeOverride && (
+            <>
+              <label className="flex h-8 items-center gap-1.5 rounded border border-violet-800/60 bg-slate-950 px-2 text-[10px] text-violet-100">Background <input type="color" value={songThemeOverride.bgColor || '#000000'} onChange={event => setSongThemeOverride(previous => ({ ...previous, backgroundType: 'color', bgColor: event.target.value }))} className="h-5 w-5 border-0 bg-transparent p-0" /></label>
+              <label className="flex h-8 items-center gap-1.5 rounded border border-violet-800/60 bg-slate-950 px-2 text-[10px] text-violet-100">Text <input type="color" value={songThemeOverride.textColor || '#ffffff'} onChange={event => setSongThemeOverride(previous => ({ ...previous, textColor: event.target.value }))} className="h-5 w-5 border-0 bg-transparent p-0" /></label>
+              <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded border border-violet-800/60 bg-slate-950 px-2 text-[10px] text-violet-100">Background image <input type="file" accept="image/*" onChange={event => {
+                const file = event.currentTarget.files?.[0];
+                if (!file) return;
+                const reader = new FileReader();
+                reader.onload = () => setSongThemeOverride(previous => ({ ...previous, backgroundType: 'image', bgImage: String(reader.result || '') }));
+                reader.readAsDataURL(file);
+              }} className="max-w-36 text-[9px]" /></label>
+            </>
+          )}
+        </div>
+      )}
+      {bibleLoadError && <p role="alert" className="shrink-0 border-b border-rose-700/40 bg-rose-950/40 px-3 py-2 text-xs text-rose-200">{bibleLoadError}</p>}
+
+      {showInternetInfo && (
+        <div className="fixed inset-0 z-[140] flex items-center justify-center bg-black/70 p-4" onMouseDown={event => { if (event.target === event.currentTarget) setShowInternetInfo(false); }}>
+          <section role="dialog" aria-modal="true" aria-labelledby="internet-info-title" className="w-full max-w-md border border-slate-700 bg-slate-950 text-slate-100 shadow-2xl">
+            <header className="flex items-center justify-between border-b border-slate-800 px-4 py-3">
+              <div className="flex items-center gap-2"><Wifi size={17} className="text-cyan-300" /><h2 id="internet-info-title" className="text-sm font-bold">Internet connection</h2></div>
+              <button type="button" onClick={() => setShowInternetInfo(false)} aria-label="Close internet information" className="grid h-8 w-8 place-items-center text-slate-400 hover:bg-slate-800 hover:text-white"><X size={15} /></button>
+            </header>
+            <div className="space-y-3 p-4 text-xs leading-relaxed text-slate-300">
+              <p><strong className="text-slate-100">Why it matters:</strong> live speech recognition uses Google’s speech service and needs an internet connection. Browsing online hymns and manuals also needs internet.</p>
+              <p>Your downloaded Bible translations and saved songs remain available offline.</p>
+              <p role="status" aria-live="polite" className={`rounded border px-3 py-2 ${detectLiveStatus.internetStatus === 'online' ? 'border-emerald-800 bg-emerald-950/40 text-emerald-200' : detectLiveStatus.internetStatus === 'offline' ? 'border-rose-800 bg-rose-950/40 text-rose-200' : 'border-slate-700 bg-slate-900 text-slate-300'}`}>
+                {detectLiveStatus.internetStatus === 'checking'
+                  ? 'Internet: Checking…'
+                  : detectLiveStatus.internetStatus === 'unchecked'
+                    ? 'Internet: Not checked yet'
+                    : detectLiveStatus.internetStatus === 'online' ? 'Internet: Available' : 'Internet: Unavailable'}
+              </p>
+              <div className="flex justify-end gap-2 pt-1">
+                <button type="button" onClick={() => setShowInternetInfo(false)} className="h-9 rounded border border-slate-700 px-3 text-xs font-semibold text-slate-300 hover:bg-slate-800">Close</button>
+                <button type="button" disabled={detectLiveStatus.internetStatus === 'checking'} onClick={() => {
+                  setDetectLiveStatus(previous => ({ ...previous, internetStatus: 'checking', status: 'Checking internet connection…' }));
+                  window.dispatchEvent(new Event('stage-timer-check-internet'));
+                }} className="inline-flex h-9 items-center gap-1.5 rounded bg-cyan-700 px-3 text-xs font-bold text-white hover:bg-cyan-600 disabled:cursor-wait disabled:opacity-50">
+                  {detectLiveStatus.internetStatus === 'checking' ? <Loader2 size={13} className="animate-spin" /> : <RefreshCw size={13} />}
+                  {detectLiveStatus.internetStatus === 'checking' ? 'Checking…' : 'Check again'}
+                </button>
+              </div>
+            </div>
+          </section>
+        </div>
+      )}
+
+      {showAutoDetectHistory && (
+        <div className="fixed inset-0 z-[140] flex items-center justify-center bg-black/70 p-4" role="presentation" onMouseDown={event => { if (event.target === event.currentTarget) setShowAutoDetectHistory(false); }}>
+          <section role="dialog" aria-modal="true" aria-labelledby="auto-detect-history-title" className="flex max-h-[85vh] w-full max-w-xl flex-col border border-slate-700 bg-slate-950 text-slate-100 shadow-2xl">
+            <header className="flex items-center justify-between gap-3 border-b border-slate-800 px-4 py-3">
+              <div>
+                <h2 id="auto-detect-history-title" className="text-sm font-bold">Auto detect history</h2>
+                <p className="mt-0.5 text-[10px] text-slate-400">{autoDetectHistory.length} unique reference{autoDetectHistory.length === 1 ? '' : 's'} detected this session</p>
+              </div>
+              <button type="button" onClick={() => setShowAutoDetectHistory(false)} aria-label="Close auto detect history" className="grid h-8 w-8 place-items-center text-slate-400 hover:bg-slate-800 hover:text-white"><X size={15} /></button>
+            </header>
+            {autoDetectHistory.length === 0 ? (
+              <p className="p-5 text-sm text-slate-400">Detected Bible references will appear here, whether or not you choose to display them.</p>
+            ) : (
+              <>
+                <label className="mx-3 mt-3 flex h-9 shrink-0 items-center gap-2 border border-slate-700 bg-slate-900 px-2.5 text-slate-400">
+                  <Search size={14} className="shrink-0" />
+                  <input value={autoDetectHistorySearch} onChange={event => setAutoDetectHistorySearch(event.target.value)} aria-label="Search auto detect history" placeholder="Search detected passages…" className="min-w-0 flex-1 bg-transparent text-xs text-white outline-none placeholder:text-slate-500" />
+                  {autoDetectHistorySearch && <button type="button" onClick={() => setAutoDetectHistorySearch('')} aria-label="Clear history search" className="text-slate-400 hover:text-white"><X size={13} /></button>}
+                </label>
+                <div className="min-h-0 flex-1 overflow-y-auto p-3">
+                  {filteredAutoDetectHistory.length === 0 ? (
+                    <p className="py-8 text-center text-xs text-slate-400">No detected references match that search.</p>
+                  ) : (
+                    <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2 md:grid-cols-3">
+                      {filteredAutoDetectHistory.map(reference => (
+                        <li key={reference.id}>
+                          <button type="button" onClick={() => jumpToDetectedReference(reference)} className="w-full min-w-0 rounded border border-slate-800 bg-slate-900/70 p-2.5 text-left hover:border-cyan-700 hover:bg-slate-900">
+                            <span className="flex items-center justify-between gap-2">
+                              <span className="min-w-0 truncate text-xs font-semibold text-white">{reference.label}</span>
+                              {reference.occurrences > 1 && <span className="shrink-0 rounded bg-cyan-950 px-1.5 py-0.5 text-[9px] font-bold text-cyan-200">x{reference.occurrences}</span>}
+                            </span>
+                            <span className="mt-1 flex items-center justify-between gap-2 text-[9px] text-slate-500">
+                              <span className="truncate">{reference.translationName}</span>
+                              <time className="shrink-0">{new Date(reference.detectedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}</time>
+                            </span>
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </>
+            )}
+          </section>
         </div>
       )}
 
@@ -1171,16 +1605,10 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
                 <Icon size={14} /> {label}
               </button>
             ))}
-            <button type="button" onClick={() => setShowBibleSettings(true)} title="Bible projection settings" aria-label="Bible projection settings" className="inline-flex min-h-8 shrink-0 items-center justify-center gap-1.5 rounded bg-gray-800 px-2.5 text-xs font-semibold text-gray-200 hover:bg-gray-700"><Settings2 size={14} /> Settings</button>
-            <button type="button" onClick={() => setInnerTab('songs')} className="ml-auto inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded px-2.5 text-xs font-bold text-gray-400 hover:bg-gray-800 hover:text-white"><Music size={14} /> Songs</button>
             <span className="ml-auto hidden items-center gap-1 whitespace-nowrap px-2 text-[10px] text-gray-500 xl:inline-flex"><Keyboard size={12} /> Type to jump</span>
-            <select value={hasValidDisplay ? selectedDisplay ?? '' : ''} onChange={event => onDisplayChange(Number(event.target.value))} aria-label="Projection display" className="min-h-8 max-w-36 shrink-0 rounded border border-gray-700 bg-gray-900 px-2 text-[10px] font-bold text-gray-200">
-              <option value="" disabled>{externalDisplays.length ? 'Choose screen' : window.electronAPI?.getDisplays ? 'No external screen' : 'Desktop app required'}</option>
-              {externalDisplays.map(display => <option key={display.id} value={display.id}>{display.label}</option>)}
+            <select aria-label="Bible version" value={selectedBibleTranslationId} onChange={event => selectBibleTranslation(event.target.value)} className="ml-auto h-8 max-w-40 shrink-0 rounded border border-gray-700 bg-gray-950 px-2 text-[10px] font-bold text-gray-200">
+              {availableBibleTranslations.map(translation => <option key={translation.id} value={translation.id}>{translation.name}</option>)}
             </select>
-            <button type="button" onClick={onRefreshDisplays} disabled={!window.electronAPI?.getDisplays} title="Refresh display list" aria-label="Refresh display list" className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded bg-gray-800 text-gray-300 hover:bg-gray-700 disabled:opacity-40"><RefreshCw size={13} /></button>
-            {testDisplay && <button type="button" onClick={testDisplay} disabled={selectedDisplay === null || !window.electronAPI?.testDisplay} title="Test selected display" aria-label="Test selected display" className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded bg-gray-800 text-gray-300 hover:bg-gray-700 disabled:opacity-40"><Play size={13} /></button>}
-            <span className="shrink-0 px-1 text-[10px] font-bold text-gray-400">KJV</span>
           </nav>
 
           {quickLookupOpen && (
@@ -1228,22 +1656,17 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
             </div>
           )}
 
-          {showBibleSettings && (
-            <div className="fixed inset-0 z-[70] bg-black/55 backdrop-blur-[2px]" onMouseDown={event => { if (event.target === event.currentTarget) setShowBibleSettings(false); }}>
-              <ProjectionSettingsPanel settings={projectionSettings} onChange={updateProjectionSettings} onClose={() => setShowBibleSettings(false)} />
-            </div>
-          )}
-
           {showDisplayPicker && (
             <div className="fixed inset-0 z-[80] flex items-center justify-center bg-black/70 p-4">
               <section role="dialog" aria-modal="true" aria-labelledby="bible-display-picker-title" className="w-full max-w-md border border-gray-700 bg-gray-900 p-5 text-white shadow-2xl">
                 <h2 id="bible-display-picker-title" className="text-lg font-bold">Choose Bible projection screen</h2>
                 <p className="mt-2 text-sm text-gray-300">Send passages to a secondary display, or continue in practice mode and preview them on this screen.</p>
-                {externalDisplays.length ? (
-                  <div className="mt-4 grid gap-2">{externalDisplays.map(display => <button key={display.id} type="button" onClick={() => { setPracticeMode(false); onDisplayChange(display.id); setShowDisplayPicker(false); }} className="min-h-12 rounded border border-gray-700 bg-gray-800 px-3 text-left text-sm font-semibold hover:border-blue-500 hover:bg-gray-700">{display.label}</button>)}</div>
-                ) : <p role="status" className="mt-4 rounded border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-amber-200">No secondary screen detected. You can still explore and practice without connecting one.</p>}
-                <div className="mt-4 flex gap-2">
-                  <button type="button" onClick={onRefreshDisplays} className="min-h-10 flex-1 rounded bg-blue-600 px-3 text-sm font-bold hover:bg-blue-500"><RefreshCw className="mr-2 inline" size={14} />Refresh screens</button>
+                <p role="status" className="mt-4 rounded border border-gray-700 bg-gray-950 p-3 text-sm text-gray-300">
+                  {hasValidDisplay ? 'Your Bible/Songs screen is ready.' : externalDisplays.length ? 'Choose the Bible/Songs screen in Display & Background settings.' : 'No secondary screen detected. You can still explore and practice without connecting one.'}
+                </p>
+                <div className="mt-4 flex flex-col gap-2 sm:flex-row">
+                  <button type="button" onClick={onRefreshDisplays} className="min-h-10 flex-1 rounded border border-gray-700 px-3 text-sm font-bold text-gray-200 hover:bg-gray-800"><RefreshCw className="mr-2 inline" size={14} />Detect screens</button>
+                  <button type="button" onClick={() => { setShowDisplayPicker(false); onOpenDisplaySettings(); }} className="min-h-10 flex-1 rounded bg-blue-600 px-3 text-sm font-bold hover:bg-blue-500">Display settings</button>
                   <button type="button" onClick={() => { setPracticeMode(true); setShowDisplayPicker(false); }} className="min-h-10 flex-1 rounded bg-emerald-700 px-3 text-sm font-bold hover:bg-emerald-600">Continue</button>
                   {hasValidDisplay && <button type="button" onClick={() => setShowDisplayPicker(false)} className="min-h-10 rounded border border-gray-700 px-4 text-sm font-semibold text-gray-300 hover:bg-gray-800">Close</button>}
                 </div>
@@ -1513,12 +1936,11 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
                 {filteredSongs.map(song => {
                   const slideCount = song.lyrics.split(/\n\s*\n/).map(slide => slide.trim()).filter(Boolean).length;
                   return (
-                    <div key={song.id} className={`group flex min-w-44 shrink-0 items-center border-l-2 ${selectedSongId === song.id ? 'border-cyan-400 bg-gray-800' : 'border-transparent hover:bg-gray-800/70'}`}>
+                    <div key={song.id} onContextMenu={event => { event.preventDefault(); setSongContextMenu({ song, x: event.clientX, y: event.clientY }); }} className={`group flex min-w-44 shrink-0 items-center border-l-2 ${selectedSongId === song.id ? 'border-cyan-400 bg-gray-800' : 'border-transparent hover:bg-gray-800/70'}`}>
                       <button type="button" onClick={() => openSong(song)} aria-pressed={selectedSongId === song.id} className="min-h-14 min-w-0 flex-1 px-3 py-2 text-left">
                         <span className="block truncate text-xs font-semibold text-gray-100">{song.title}</span>
                         <span className="mt-1 block truncate text-[10px] text-gray-500">{song.lyrics.split(/\s+/).slice(0, 9).join(' ') || 'No lyrics'} · {slideCount} slides</span>
                       </button>
-                      <button type="button" onClick={() => deleteSong(song)} title={`Delete ${song.title}`} aria-label={`Delete ${song.title}`} className="mr-1 rounded p-1.5 text-gray-500 opacity-60 hover:bg-red-950 hover:text-red-300 group-hover:opacity-100"><Trash2 size={13} /></button>
                     </div>
                   );
                 })}
@@ -1530,26 +1952,27 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
               <header className="flex min-h-12 flex-wrap items-center gap-2 border-b border-gray-800 bg-gray-900 px-3 py-2">
                 <input value={songTitle} onChange={event => { setSongTitle(event.target.value); setSongSaveMessage(''); }} placeholder="Untitled song" aria-label="Song title" className="h-9 min-w-36 flex-1 border-b border-gray-700 bg-transparent px-1 text-sm font-bold text-white outline-none placeholder:text-gray-500 focus:border-cyan-400 sm:max-w-sm" />
                 <span className="hidden text-[11px] text-gray-500 sm:inline">{songSlides.length} slides</span>
+                {songEditorCollapsed && <button type="button" onClick={() => setSongEditorCollapsed(false)} className="inline-flex h-9 items-center gap-1.5 rounded border border-gray-700 px-3 text-xs font-semibold text-gray-200 hover:bg-gray-800"><Settings2 size={13} /> Edit lyrics</button>}
                 {songSourceUrl && <button type="button" onClick={() => { if (window.electronAPI?.openExternalUrl) window.electronAPI.openExternalUrl(songSourceUrl); else window.open(songSourceUrl, '_blank', 'noopener,noreferrer'); }} title="Open song source" aria-label="Open song source" className="inline-flex h-8 w-8 items-center justify-center rounded text-gray-400 hover:bg-gray-800 hover:text-white"><ExternalLink size={14} /></button>}
-                <button type="button" onClick={saveSong} className="inline-flex h-9 items-center gap-1.5 rounded bg-blue-600 px-3 text-xs font-bold text-white hover:bg-blue-500"><Save size={14} /> Save</button>
+                <button type="button" onClick={saveSong} aria-label="Save song" className="inline-flex h-9 items-center gap-1.5 rounded bg-blue-600 px-3 text-xs font-bold text-white hover:bg-blue-500"><Save size={14} /> Save</button>
                 {songSaveMessage && <span role="status" className="basis-full text-[11px] text-emerald-300 sm:basis-auto">{songSaveMessage}</span>}
               </header>
 
-              <div className="grid min-h-0 grid-cols-[minmax(18rem,0.8fr)_minmax(0,1.2fr)] overflow-hidden">
-                <section className="flex min-h-0 flex-col border-r border-gray-800" aria-label="Full song lyrics editor">
+              <div className={`grid min-h-0 overflow-hidden ${songEditorCollapsed ? 'grid-cols-[minmax(0,1fr)]' : 'grid-cols-[minmax(18rem,0.8fr)_minmax(0,1.2fr)]'}`}>
+                {!songEditorCollapsed && <section className="flex min-h-0 flex-col border-r border-gray-800" aria-label="Full song lyrics editor">
                   <div className="flex shrink-0 items-center justify-between border-b border-gray-800 px-3 py-2"><div><h3 className="text-xs font-bold text-white">Lyrics</h3><p className="mt-0.5 text-[10px] text-gray-500">Blank lines divide slides · {songSlides.length} total</p></div><div className="flex items-center gap-1"><button type="button" onMouseDown={event => event.preventDefault()} onClick={() => applyRichFormat('bold')} title="Bold selected text" aria-label="Bold selected text" className="h-7 w-8 rounded bg-gray-800 text-sm font-black text-white hover:bg-gray-700">B</button><button type="button" onMouseDown={event => event.preventDefault()} onClick={() => applyRichFormat('italic')} title="Italic selected text" aria-label="Italic selected text" className="h-7 w-8 rounded bg-gray-800 text-sm italic text-white hover:bg-gray-700">I</button><button type="button" onMouseDown={event => event.preventDefault()} onClick={() => applyRichFormat('underline')} title="Underline selected text" aria-label="Underline selected text" className="h-7 w-8 rounded bg-gray-800 text-sm text-white underline hover:bg-gray-700">U</button><label className="flex h-7 items-center gap-1 rounded bg-gray-800 px-1.5 text-[10px] text-gray-300"><span>A</span><input type="color" defaultValue="#ffffff" onChange={event => applyRichFormat('foreColor', event.target.value)} aria-label="Color selected text" className="h-5 w-5 cursor-pointer border-0 bg-transparent p-0" /></label></div></div>
-                  <ProjectionSurface settings={projectionSettings} songText={songDocumentHtml} songStyle={currentSongSlide} editableSong songEditorRef={slideEditorRef} songEditorSyncKey={`${selectedSongId || 'draft'}:${editorSyncKey}`} songPlaceholder="Type or paste the whole song here. Leave a blank line between stanzas to create slides." onSongHtmlChange={handleSlideInput} onSongSelectionChange={rememberSongSelection} className="song-document-surface online-resource-scrollbar h-full w-full min-h-0 flex-1" />
-                </section>
+                  <ProjectionSurface settings={effectiveProjectionSettings} songText={songDocumentHtml} songStyle={currentSongSlide} editableSong songEditorRef={slideEditorRef} songEditorSyncKey={`${selectedSongId || 'draft'}:${editorSyncKey}`} songPlaceholder="Type or paste the whole song here. Leave a blank line between stanzas to create slides." onSongHtmlChange={handleSlideInput} onSongSelectionChange={rememberSongSelection} className="song-document-surface online-resource-scrollbar h-full w-full min-h-0 flex-1" />
+                </section>}
 
                 <section className="flex min-h-0 flex-col bg-gray-950" aria-label="All song slide previews">
                   <div className="flex shrink-0 items-center justify-between border-b border-gray-800 px-3 py-2"><div><h3 className="text-xs font-bold text-white">Slide previews</h3><p className="mt-0.5 text-[10px] text-gray-500">Select any preview to jump to that stanza</p></div><div className="flex items-center gap-2"><span className="text-[10px] text-gray-500">{songSlides.length} total</span><button type="button" onClick={addSongSlide} title="Add empty slide" aria-label="Add empty slide" className="inline-flex h-7 w-7 items-center justify-center rounded bg-gray-800 text-gray-200 hover:bg-gray-700"><Plus size={14} /></button></div></div>
                   <div className="online-resource-scrollbar grid min-h-0 flex-1 content-start grid-cols-[repeat(auto-fill,minmax(min(100%,220px),1fr))] items-start gap-2 overflow-y-auto p-2" role="list" aria-label="Slides">
                     {songSlides.map((slide, index) => <div key={index} className={`group relative flex flex-col overflow-hidden border ${activeSlide === index ? 'border-cyan-400 ring-1 ring-cyan-400/50' : 'border-gray-700 hover:border-gray-500'}`}>
-                      <button type="button" onClick={() => jumpToStanza(index)} aria-label={`Select slide ${index + 1}`} aria-pressed={activeSlide === index} className="block w-full text-left"><div className="aspect-video w-full overflow-hidden"><ProjectionSurface settings={projectionSettings} songText={slide.html || 'Empty slide'} songStyle={slide} className="h-full w-full" /></div><span className="flex h-6 items-center justify-between bg-gray-900 px-2 text-[10px] text-gray-300"><span>Slide {String(index + 1).padStart(2, '0')}</span>{liveSong?.title === songTitle && liveSong.slide === index && isProjecting && <span className="font-bold text-emerald-300">LIVE</span>}</span></button>
+                      <button type="button" onClick={() => jumpToStanza(index)} onDoubleClick={() => previewSongSlide(index)} aria-label={`Select slide ${index + 1}`} aria-pressed={activeSlide === index} className="block w-full text-left"><div className="aspect-video w-full overflow-hidden"><ProjectionSurface settings={effectiveProjectionSettings} songText={slide.html || 'Empty slide'} songStyle={slide} className="h-full w-full" /></div><span className="flex h-6 items-center justify-between bg-gray-900 px-2 text-[10px] text-gray-300"><span>Slide {String(index + 1).padStart(2, '0')}</span>{liveSong?.title === songTitle && liveSong.slide === index && isProjecting && <span className="font-bold text-emerald-300">LIVE</span>}</span></button>
                       <button type="button" onClick={() => presentSongSlide(index)} disabled={!hasValidDisplay || !songTitle.trim() || !songHtmlToText(slide.html).trim()} title={`Present slide ${index + 1}`} aria-label={`Present slide ${index + 1}`} className="absolute right-2 top-2 inline-flex h-7 w-7 items-center justify-center rounded bg-emerald-700 text-white opacity-0 shadow transition-opacity hover:bg-emerald-600 focus:opacity-100 group-hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-40"><Play size={13} /></button>
                     </div>)}
                   </div>
-                  <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-gray-800 bg-gray-900 px-3 py-2"><span className="mr-auto text-[10px] font-bold uppercase text-gray-500">{isProjecting && liveSong ? `LIVE · ${liveSong.title} · ${liveSong.slide + 1}` : hasValidDisplay ? 'Output ready' : 'Connect a display'}</span><span className="text-[10px] text-gray-500">Slide {activeSlide + 1} style</span><button type="button" onClick={() => updateSongSlide(activeSlide,{bold:!currentSongSlide.bold})} aria-label="Toggle slide bold" aria-pressed={currentSongSlide.bold} className={`h-8 w-8 rounded text-sm font-black ${currentSongSlide.bold?'bg-cyan-800 text-white':'bg-gray-800 text-gray-300'}`}>B</button><button type="button" onClick={() => updateSongSlide(activeSlide,{italic:!currentSongSlide.italic})} aria-label="Toggle slide italic" aria-pressed={currentSongSlide.italic} className={`h-8 w-8 rounded text-sm italic ${currentSongSlide.italic?'bg-cyan-800 text-white':'bg-gray-800 text-gray-300'}`}>I</button><label className="flex h-8 items-center gap-1 text-[10px] text-gray-400"><span>Color</span><input type="color" value={currentSongSlide.color} onChange={event=>updateSongSlide(activeSlide,{color:event.target.value})} aria-label="Slide text color" className="h-6 w-7 cursor-pointer border-0 bg-transparent p-0" /></label><select value={currentSongSlide.fontFamily} onChange={event => updateSongSlide(activeSlide, { fontFamily: event.target.value })} aria-label="Slide font" className="h-8 max-w-36 rounded border border-gray-700 bg-gray-950 px-2 text-[10px] text-gray-200">{SONG_FONTS.map(font => <option key={font} value={font}>{font}</option>)}</select><select value={currentSongSlide.fontSize} onChange={event => updateSongSlide(activeSlide, { fontSize: Number(event.target.value) })} aria-label="Slide font size" className="h-8 w-16 rounded border border-gray-700 bg-gray-950 px-1 text-[10px] text-gray-200">{[24,28,32,36,40,44,48,52,56,60,64].map(size => <option key={size} value={size}>{size}px</option>)}</select><label className="flex h-8 items-center gap-1 text-[10px] text-gray-400"><input type="checkbox" checked={currentSongSlide.useGlobalStyle} onChange={event => updateSongSlide(activeSlide,{useGlobalStyle:event.target.checked})} className="accent-cyan-500" /> Global output</label><button type="button" onClick={presentActiveSongSlide} disabled={!hasValidDisplay || !songTitle.trim() || !songHtmlToText(currentSongSlide.html).trim()} className="inline-flex h-8 items-center gap-1.5 rounded bg-emerald-700 px-3 text-xs font-bold text-white hover:bg-emerald-600 disabled:opacity-40"><Play size={13} /> Present selected</button><button type="button" onClick={clearSongOutput} disabled={!isProjecting} className="inline-flex h-8 items-center gap-1 rounded border border-gray-700 px-2 text-xs font-bold text-gray-200 hover:bg-gray-800 disabled:opacity-40"><X size={13} /> Clear</button></div>
+                  <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-gray-800 bg-gray-900 px-3 py-2"><span className="mr-auto text-[10px] font-bold uppercase text-gray-500">{isProjecting && liveSong ? `LIVE · ${liveSong.title} · ${liveSong.slide + 1}` : hasValidDisplay ? 'Output ready' : 'Connect a display'}</span><span className="text-[10px] text-gray-500">Slide {activeSlide + 1} style</span><button type="button" onClick={() => updateSongSlide(activeSlide,{bold:!currentSongSlide.bold})} aria-label="Toggle slide bold" aria-pressed={currentSongSlide.bold} className={`h-8 w-8 rounded text-sm font-black ${currentSongSlide.bold?'bg-cyan-800 text-white':'bg-gray-800 text-gray-300'}`}>B</button><button type="button" onClick={() => updateSongSlide(activeSlide,{italic:!currentSongSlide.italic})} aria-label="Toggle slide italic" aria-pressed={currentSongSlide.italic} className={`h-8 w-8 rounded text-sm italic ${currentSongSlide.italic?'bg-cyan-800 text-white':'bg-gray-800 text-gray-300'}`}>I</button><label className="flex h-8 items-center gap-1 text-[10px] text-gray-400"><span>Color</span><input type="color" value={currentSongSlide.color} onChange={event=>updateSongSlide(activeSlide,{color:event.target.value})} aria-label="Slide text color" className="h-6 w-7 cursor-pointer border-0 bg-transparent p-0" /></label><select value={currentSongSlide.fontFamily} onChange={event => updateSongSlide(activeSlide, { fontFamily: event.target.value })} aria-label="Slide font" className="h-8 max-w-36 rounded border border-gray-700 bg-gray-950 px-2 text-[10px] text-gray-200">{SONG_FONTS.map(font => <option key={font} value={font}>{font}</option>)}</select><select value={currentSongSlide.fontSize} onChange={event => updateSongSlide(activeSlide, { fontSize: Number(event.target.value) })} aria-label="Slide font size" className="h-8 w-16 rounded border border-gray-700 bg-gray-950 px-1 text-[10px] text-gray-200">{[24,28,32,36,40,44,48,52,56,60,64].map(size => <option key={size} value={size}>{size}px</option>)}</select><label className="flex h-8 items-center gap-1 text-[10px] text-gray-400"><input type="checkbox" checked={currentSongSlide.useGlobalStyle} onChange={event => updateSongSlide(activeSlide,{useGlobalStyle:event.target.checked})} className="accent-cyan-500" /> Global output</label><button type="button" onClick={previewActiveSongSlide} disabled={!songHtmlToText(currentSongSlide.html).trim()} className="inline-flex h-8 items-center gap-1.5 rounded border border-gray-700 px-3 text-xs font-bold text-gray-200 hover:bg-gray-800 disabled:opacity-40"><Eye size={13} /> Preview</button><button type="button" onClick={presentActiveSongSlide} disabled={!hasValidDisplay || !songTitle.trim() || !songHtmlToText(currentSongSlide.html).trim()} className="inline-flex h-8 items-center gap-1.5 rounded bg-emerald-700 px-3 text-xs font-bold text-white hover:bg-emerald-600 disabled:opacity-40"><Play size={13} /> Present selected</button><button type="button" onClick={clearSongOutput} disabled={!isProjecting} className="inline-flex h-8 items-center gap-1 rounded border border-gray-700 px-2 text-xs font-bold text-gray-200 hover:bg-gray-800 disabled:opacity-40"><X size={13} /> Clear</button></div>
                 </section>
               </div>
             </main>
@@ -1609,7 +2032,56 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
 
         </div>
       )}
-      {practiceMode && presentedVerses.length > 0 && <div className="fixed inset-0 z-[100] bg-black" role="dialog" aria-modal="true" aria-label="Bible projection practice preview"><ProjectionSurface settings={projectionSettings} verses={presentedVerses} className="h-full w-full" /><div className="absolute right-4 top-4 flex items-center gap-3 bg-black/75 px-3 py-2 text-white"><span className="text-xs font-semibold text-emerald-200">Practice preview · not sent to a display</span><button type="button" onClick={() => setPresentedVerses([])} className="min-h-9 border border-white/30 px-3 text-xs font-bold hover:bg-white/10">Close preview</button></div></div>}
+      <div className={showAutoDetectDrawer ? 'fixed inset-0 z-[120] bg-black/65 backdrop-blur-sm' : 'hidden'} role={showAutoDetectDrawer ? 'presentation' : undefined} aria-hidden={!showAutoDetectDrawer} onMouseDown={event => { if (event.target === event.currentTarget) setShowAutoDetectDrawer(false); }}>
+        <aside className="auto-detect-drawer-panel absolute inset-y-0 right-0 flex w-[min(42rem,calc(100vw-1rem))] flex-col border-l border-slate-700 bg-[#090d13] shadow-2xl shadow-black" role={showAutoDetectDrawer ? 'dialog' : undefined} aria-modal={showAutoDetectDrawer ? true : undefined} aria-label="Auto detect and transcription panel">
+          <TranscribeTab
+            embedded
+            meterGain={peakSensitivity}
+            onMeterGainChange={updatePeakSensitivity}
+            onClose={() => setShowAutoDetectDrawer(false)}
+            bibleAutoDetectEnabled={bibleAutoDetectEnabled}
+            onBibleAutoDetectChange={enabled => {
+              setBibleAutoDetectEnabled(enabled);
+              localStorage.setItem('stageTimerBibleAutoDetect', String(enabled));
+            }}
+            onLiveStatusChange={setDetectLiveStatus}
+          />
+        </aside>
+      </div>
+
+      {songContextMenu && (
+        <div
+          className="fixed z-[150] min-w-36 overflow-hidden rounded border border-slate-700 bg-slate-950 py-1 shadow-2xl"
+          style={{ left: Math.min(songContextMenu.x, window.innerWidth - 170), top: Math.min(songContextMenu.y, window.innerHeight - 90) }}
+          onMouseDown={event => event.stopPropagation()}
+          role="menu"
+        >
+          <button type="button" role="menuitem" onClick={() => {
+            openSong(songContextMenu.song);
+            setSongEditorCollapsed(false);
+            setSongContextMenu(null);
+          }} className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-semibold text-slate-200 hover:bg-slate-800"><Settings2 size={13} /> Edit lyrics</button>
+          <button type="button" role="menuitem" onClick={() => {
+            const song = songContextMenu.song;
+            setSongContextMenu(null);
+            deleteSong(song);
+          }} className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-semibold text-red-300 hover:bg-red-950"><Trash2 size={13} /> Delete song</button>
+        </div>
+      )}
+
+      {previewedSongSlideIndex !== null && songSlides[previewedSongSlideIndex] && (
+        <div className="fixed inset-0 z-[140] bg-black" role="dialog" aria-modal="true" aria-label="Song slide preview">
+          <ProjectionSurface settings={effectiveProjectionSettings} songText={songSlides[previewedSongSlideIndex].html} songStyle={songSlides[previewedSongSlideIndex]} className="h-full w-full" />
+          <div className="absolute left-1/2 top-4 flex -translate-x-1/2 items-center gap-2 rounded border border-white/20 bg-black/75 px-2 py-1.5 text-white shadow-xl">
+            <button type="button" onClick={() => setPreviewedSongSlideIndex(index => index === null ? null : Math.max(0, index - 1))} disabled={previewedSongSlideIndex === 0} className="h-9 rounded border border-white/20 px-3 text-xs font-bold hover:bg-white/10 disabled:opacity-30">Previous</button>
+            <span className="min-w-24 text-center text-xs font-semibold text-slate-200">Slide {previewedSongSlideIndex + 1} of {songSlides.length}</span>
+            <button type="button" onClick={() => setPreviewedSongSlideIndex(index => index === null ? null : Math.min(songSlides.length - 1, index + 1))} disabled={previewedSongSlideIndex >= songSlides.length - 1} className="h-9 rounded border border-white/20 px-3 text-xs font-bold hover:bg-white/10 disabled:opacity-30">Next</button>
+            <button type="button" onClick={() => setPreviewedSongSlideIndex(null)} className="h-9 rounded bg-red-700 px-3 text-xs font-bold hover:bg-red-600">Close preview</button>
+          </div>
+        </div>
+      )}
+
+      {practiceMode && presentedVerses.length > 0 && <div className="fixed inset-0 z-[100] bg-black" role="dialog" aria-modal="true" aria-label="Bible projection practice preview"><ProjectionSurface settings={projectionSettings} verses={presentedVerses} className="h-full w-full" /><div className="absolute right-4 top-4 flex items-center gap-3 bg-black/75 px-3 py-2 text-white"><span className="text-xs font-semibold text-emerald-200">Practice preview · not sent to a display</span>{hasValidDisplay && <button type="button" onClick={sendPracticePreviewToDisplay} className="min-h-9 border border-emerald-500/60 bg-emerald-800 px-3 text-xs font-bold hover:bg-emerald-700">Send to display</button>}<button type="button" onClick={closePracticePreview} className="min-h-9 border border-white/30 px-3 text-xs font-bold hover:bg-white/10">Close preview</button></div></div>}
     </div>
   );
 };

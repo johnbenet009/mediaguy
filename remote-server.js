@@ -176,11 +176,13 @@ const listenOnPort = (preferredPort) => new Promise((resolve, reject) => {
     tryListen(preferredPort);
 });
 
-const start = async ({ directory, port = 9174, pin = '' } = {}) => {
+const start = async ({ directory, port = 9174, pin = '', cameraInviteToken: savedCameraInviteToken = '' } = {}) => {
     if (server) return status();
     publicDir = directory;
     accessPin = typeof pin === 'string' && pin.trim() ? pin.trim() : String(crypto.randomInt(10000000, 100000000));
-    cameraInviteToken = crypto.randomBytes(24).toString('base64url');
+    cameraInviteToken = typeof savedCameraInviteToken === 'string' && /^[A-Za-z0-9_-]{32,}$/.test(savedCameraInviteToken)
+        ? savedCameraInviteToken
+        : crypto.randomBytes(24).toString('base64url');
     failedPinAttempts.clear();
     server = http.createServer(handleRequest);
     activePort = await listenOnPort(Number(port) || 9174);
