@@ -6,7 +6,7 @@ MediaGuy brings service timing, presentation, remote operation, and camera workf
 
 > **Project status:** The desktop app is the primary application. Bible presentation, song editing and projection, transcription, reference detection, display backgrounds, and remote camera workflows are available and continue to evolve. The Android companion is an early camera-only implementation; it sends video frames but no audio.
 >
-> **Current desktop version:** 1.0.3
+> **Current desktop version:** 1.0.4
 
 [![MediaGuy timer dashboard](docs/screenshots/timer-dashboard.png)](docs/screenshots/timer-dashboard.png)
 

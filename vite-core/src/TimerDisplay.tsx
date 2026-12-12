@@ -252,8 +252,8 @@ function TimerDisplay() {
 
   return (
     <div className="fixed inset-0 bg-black overflow-hidden">
-      {!showLaunchSplash && !remote.state.timer?.backgroundCleared && !remote.state.cameraMixer?.overrides.timer && <ProjectionBackground settings={projectionSettings} className="z-0" />}
-      {!showLaunchSplash && remote.state.cameraMixer?.overrides.timer && !remote.state.timer?.backgroundCleared && <RemoteCameraVideo conn={remote} enabled className="absolute inset-0 z-0 h-full w-full object-cover" />}
+      {!showLaunchSplash && !remote.state.timer?.backgroundCleared && <ProjectionBackground settings={projectionSettings} className="z-0" />}
+      {!showLaunchSplash && !remote.state.timer?.backgroundCleared && <RemoteCameraVideo conn={remote} enabled className="absolute inset-0 z-0 h-full w-full object-cover" />}
       {(autoTimerDisplay.enabled && autoTimerDisplay.deadline && currentTimestamp < autoTimerDisplay.deadline + 900) || (handoffFadeUntil !== null && currentTimestamp < handoffFadeUntil) ? (
         <AutoRunDisplay
           programName={autoTimerDisplay.nextProgramName}

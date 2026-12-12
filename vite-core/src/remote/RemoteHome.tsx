@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Timer, Mic, BookOpen, MonitorPlay, SlidersHorizontal, ArrowLeft, Smartphone, Monitor, ChevronRight, Radio } from 'lucide-react';
+import { Timer, Mic, BookOpen, Music, MonitorPlay, SlidersHorizontal, ArrowLeft, Smartphone, Monitor, ChevronRight, Radio } from 'lucide-react';
 import { useRemoteState } from './useRemoteState';
 import { ConnectionBadge, PinGate } from './RemoteShell';
 
@@ -94,6 +94,14 @@ export default function RemoteHome() {
 								title="Bible"
 								desc="Choose a book, chapter and verse, then show or hide it."
 								accent="amber"
+							/>
+							<ChoiceCard
+								active={false}
+								onClick={() => navigate('/remote/songs/control')}
+								icon={<Music className="w-6 h-6" />}
+								title="Songs"
+								desc="Create, edit and project songs from this device."
+								accent="emerald"
 							/>
 							<button type="button" onClick={() => navigate('/remote/cameras')} className="flex min-h-24 items-center gap-4 border border-cyan-700/50 bg-cyan-950/30 p-4 text-left hover:bg-cyan-950/60 sm:col-span-3">
 								<Radio className="h-6 w-6 text-cyan-300" /><span className="flex-1"><span className="block font-semibold">Remote Cameras</span><span className="mt-1 block text-xs text-slate-400">Connect this device as a video source for the mixer.</span></span><ChevronRight className="h-5 w-5 text-cyan-300" />

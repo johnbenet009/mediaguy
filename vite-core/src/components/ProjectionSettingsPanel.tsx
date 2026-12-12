@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { X, Settings2, RotateCcw, Image as ImageIcon, Bold, Italic, Video, Camera, Palette, RefreshCw } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { X, Settings2, RotateCcw, Bold, Italic } from 'lucide-react';
 import { DEFAULT_PROJECTION_SETTINGS, type ProjectionSettings } from './projectionSettings';
 
 interface Props {
@@ -9,68 +9,17 @@ interface Props {
   embedded?: boolean;
 }
 
-const QUICK_THEMES = [
-  { name: 'Dark', bg: '#000000', text: '#ffffff' },
-  { name: 'Light', bg: '#ffffff', text: '#000000' },
-  { name: 'Blue', bg: '#1e3a8a', text: '#ffffff' },
-  { name: 'Warm', bg: '#292524', text: '#fef3c7' },
-];
-
 export const ProjectionSettingsPanel: React.FC<Props> = ({ settings, onChange, onClose, embedded = false }) => {
-  const fileRef = useRef<HTMLInputElement>(null);
-  const videoRef = useRef<HTMLInputElement>(null);
-  const [imgError, setImgError] = useState('');
-  const [videoError, setVideoError] = useState('');
-  const [cameras, setCameras] = useState<MediaDeviceInfo[]>([]);
-  const [cameraError, setCameraError] = useState('');
   const [systemFonts, setSystemFonts] = useState<string[]>([]);
 
-  const refreshCameras = async () => {
-    try {
-      const devices = await navigator.mediaDevices?.enumerateDevices() || [];
-      setCameras(devices.filter(device => device.kind === 'videoinput'));
-      setCameraError('');
-    } catch {
-      setCameraError('Camera list is unavailable.');
-    }
-  };
-
   useEffect(() => {
-    void refreshCameras();
-    const mediaDevices = navigator.mediaDevices;
-    mediaDevices?.addEventListener?.('devicechange', refreshCameras);
     const queryFonts = (window as Window & { queryLocalFonts?: () => Promise<Array<{ family: string }>> }).queryLocalFonts;
     if (queryFonts) {
       void queryFonts.call(window).then(fonts => {
         setSystemFonts([...new Set(fonts.map(font => font.family))].sort((a, b) => a.localeCompare(b)));
       }).catch(() => undefined);
     }
-    return () => mediaDevices?.removeEventListener?.('devicechange', refreshCameras);
   }, []);
-
-  const onImage = (file: File | undefined) => {
-    if (!file) return;
-    if (file.size > 2.5 * 1024 * 1024) {
-      setImgError('Image is too large to store in browser settings (max 2.5 MB).');
-      return;
-    }
-    setImgError('');
-    const reader = new FileReader();
-    reader.onload = () => onChange({ backgroundType: 'image', bgImage: String(reader.result) });
-    reader.readAsDataURL(file);
-  };
-
-  const onVideo = (file: File | undefined) => {
-    if (!file) return;
-    if (file.size > 2.5 * 1024 * 1024) {
-      setVideoError('Video is too large to store in browser settings (max 2.5 MB).');
-      return;
-    }
-    setVideoError('');
-    const reader = new FileReader();
-    reader.onload = () => onChange({ backgroundType: 'video', bgVideo: String(reader.result), bgImage: '' });
-    reader.readAsDataURL(file);
-  };
 
   const label = 'text-[11px] font-bold uppercase tracking-widest text-gray-400 mb-1.5';
   const selectCls = 'w-full bg-gray-800 border border-gray-600 rounded-lg px-2.5 py-2 text-xs text-white focus:outline-none focus:border-blue-500';
@@ -99,21 +48,7 @@ export const ProjectionSettingsPanel: React.FC<Props> = ({ settings, onChange, o
       </div>
 
       <div className="flex-1 overflow-y-auto custom-scrollbar p-4 space-y-5">
-        <div>
-          <div className={label}>Quick themes</div>
-          <div className="grid grid-cols-4 gap-2">
-            {QUICK_THEMES.map(t => (
-              <button
-                key={t.name}
-                onClick={() => onChange({ backgroundType: 'color', bgColor: t.bg, textColor: t.text, bgImage: '', bgVideo: '' })}
-                className={`rounded-lg border-2 py-2 text-[10px] font-bold transition-all ${settings.bgColor === t.bg && settings.textColor === t.text && !settings.bgImage ? 'border-blue-400 ring-2 ring-blue-400/30' : 'border-gray-600 hover:border-gray-400'}`}
-                style={{ backgroundColor: t.bg, color: t.text }}
-              >
-                {t.name}
-              </button>
-            ))}
-          </div>
-        </div>
+        <p className="text-[11px] leading-relaxed text-gray-500">Display backgrounds are controlled by the live Program feed in Display &amp; Background.</p>
 
         <div>
           <div className={label}>Font</div>
@@ -176,96 +111,13 @@ export const ProjectionSettingsPanel: React.FC<Props> = ({ settings, onChange, o
           </>}
         </div>
 
-        <div className="grid grid-cols-2 gap-3">
-          <div>
-            <div className={label}>Text color</div>
-            <div className="flex items-center gap-2">
-              <input type="color" value={settings.textColor} onChange={e => onChange({ textColor: e.target.value })} className="w-9 h-9 rounded-lg cursor-pointer bg-transparent border border-gray-600" />
-              <span className="text-[10px] font-mono text-gray-400">{settings.textColor}</span>
-            </div>
-          </div>
-          <div>
-            <div className={label}>Background</div>
-            <div className="flex items-center gap-2">
-              <input type="color" value={settings.bgColor} onChange={e => onChange({ bgColor: e.target.value })} className="w-9 h-9 rounded-lg cursor-pointer bg-transparent border border-gray-600" />
-              <span className="text-[10px] font-mono text-gray-400">{settings.bgColor}</span>
-            </div>
-          </div>
-        </div>
-
         <div>
-          <div className={label}>Projection background</div>
-          <div className="grid grid-cols-4 gap-1.5">
-            {([
-              ['color', Palette, 'Color'],
-              ['image', ImageIcon, 'Image'],
-              ['video', Video, 'Video'],
-              ['camera', Camera, 'Camera'],
-            ] as const).map(([type, Icon, title]) => (
-              <button key={type} type="button" onClick={() => {
-                onChange({ backgroundType: type });
-                if (type === 'image' && !settings.bgImage) fileRef.current?.click();
-                if (type === 'video' && !settings.bgVideo) videoRef.current?.click();
-              }} aria-pressed={settings.backgroundType === type} title={title} className={`flex min-h-9 items-center justify-center gap-1 rounded border text-[10px] font-semibold ${settings.backgroundType === type ? 'border-blue-400 bg-blue-500/20 text-blue-200' : 'border-gray-700 bg-gray-800 text-gray-400 hover:text-white'}`}><Icon size={13} />{title}</button>
-            ))}
+          <div className={label}>Text color</div>
+          <div className="flex items-center gap-2">
+            <input type="color" value={settings.textColor} onChange={e => onChange({ textColor: e.target.value })} className="w-9 h-9 rounded-lg cursor-pointer bg-transparent border border-gray-600" />
+            <span className="text-[10px] font-mono text-gray-400">{settings.textColor}</span>
           </div>
         </div>
-
-        {settings.backgroundType === 'color' && <p className="-mt-3 text-[11px] text-gray-500">Choose a background color above.</p>}
-
-        {settings.backgroundType === 'image' && <div>
-          <div className={label}>Background image</div>
-          <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={e => onImage(e.target.files?.[0])} />
-          {settings.bgImage ? (
-            <div className="space-y-2">
-              <div className="relative rounded-lg overflow-hidden border border-gray-600">
-                <img src={settings.bgImage} alt="Background" className="w-full h-20 object-cover" />
-                <div className="absolute inset-0 bg-black" style={{ opacity: settings.bgDim / 100 }} />
-              </div>
-              <div className="flex gap-2">
-                <button onClick={() => fileRef.current?.click()} className="flex-1 py-1.5 rounded-lg bg-gray-700 hover:bg-gray-600 text-xs text-white font-semibold">Replace</button>
-                <button onClick={() => onChange({ bgImage: '', backgroundType: 'color' })} className="flex-1 py-1.5 rounded-lg bg-gray-700 hover:bg-red-900 text-xs text-red-300 font-semibold">Remove</button>
-              </div>
-            </div>
-          ) : (
-            <button onClick={() => fileRef.current?.click()} className="w-full flex items-center justify-center gap-2 py-2.5 rounded-lg border border-dashed border-gray-500 hover:border-blue-400 hover:bg-gray-800 text-gray-300 text-xs font-semibold transition-colors">
-              <ImageIcon size={14} /> Upload image
-            </button>
-          )}
-          {imgError && <p className="text-[11px] text-red-400 mt-1">{imgError}</p>}
-        </div>}
-
-        {settings.backgroundType === 'video' && <div>
-          <div className={label}>Background video</div>
-          <input ref={videoRef} type="file" accept="video/mp4,video/webm,video/ogg" className="hidden" onChange={event => onVideo(event.target.files?.[0])} />
-          {settings.bgVideo ? <div className="space-y-2">
-            <video src={settings.bgVideo} muted loop autoPlay playsInline className="h-24 w-full border border-gray-700 object-cover" />
-            <div className="flex gap-2">
-              <button type="button" onClick={() => videoRef.current?.click()} className="flex-1 rounded bg-gray-700 py-1.5 text-xs font-semibold text-white hover:bg-gray-600">Replace</button>
-              <button type="button" onClick={() => onChange({ bgVideo: '', backgroundType: 'color' })} className="flex-1 rounded bg-gray-700 py-1.5 text-xs font-semibold text-red-300 hover:bg-red-900">Remove</button>
-            </div>
-          </div> : <button type="button" onClick={() => videoRef.current?.click()} className="flex w-full items-center justify-center gap-2 rounded border border-dashed border-gray-500 py-2.5 text-xs font-semibold text-gray-300 hover:border-blue-400 hover:bg-gray-800"><Video size={14} /> Upload video (MP4/WebM)</button>}
-          {videoError && <p className="mt-1 text-[11px] text-red-400">{videoError}</p>}
-        </div>}
-
-        {settings.backgroundType === 'camera' && <div>
-          <div className={label}>Live camera background</div>
-          <select value={settings.cameraDeviceId} onChange={event => onChange({ cameraDeviceId: event.target.value })} className={selectCls}>
-            <option value="">Default camera</option>
-            {cameras.map((camera, index) => <option key={camera.deviceId} value={camera.deviceId}>{camera.label || `Camera ${index + 1}`}</option>)}
-          </select>
-          <button type="button" onClick={() => void refreshCameras()} className="mt-2 inline-flex min-h-9 items-center gap-2 rounded border border-gray-700 bg-gray-800 px-3 text-xs font-semibold text-gray-200 hover:bg-gray-700"><RefreshCw size={13} /> Refresh cameras</button>
-          <div className="mt-2 grid grid-cols-2 gap-2">
-            {([['cameraFlipHorizontal', 'Flip left / right'], ['cameraFlipVertical', 'Flip up / down']] as const).map(([key, text]) => <button key={key} type="button" aria-pressed={settings[key]} onClick={() => onChange({ [key]: !settings[key] })} className={`min-h-9 rounded border px-2 text-xs font-semibold ${settings[key] ? 'border-blue-500 bg-blue-600/20 text-blue-200' : 'border-gray-700 bg-gray-800 text-gray-300 hover:bg-gray-700'}`}>{text}</button>)}
-          </div>
-          {cameraError && <p className="mt-1 text-[11px] text-red-400">{cameraError}</p>}
-          <p className="mt-1 text-[11px] text-gray-500">Camera permission may be requested when the projection opens.</p>
-        </div>}
-
-        {settings.backgroundType !== 'color' && <div>
-          <div className="mb-1.5 flex items-center justify-between text-[11px] font-bold uppercase tracking-widest text-gray-400"><span>Background dimming</span><span>{settings.bgDim}%</span></div>
-          <input type="range" min={0} max={90} value={settings.bgDim} onChange={event => onChange({ bgDim: Number(event.target.value) })} className="w-full accent-blue-500" />
-        </div>}
 
         <div className="grid grid-cols-2 gap-3">
           <div>

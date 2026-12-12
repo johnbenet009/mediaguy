@@ -15,6 +15,17 @@ export interface RemoteCommand {
   scope?: string;
   action?: string;
   id?: string;
+  songId?: string;
+  requestId?: string;
+  title?: string;
+  lyrics?: string;
+  fontFamily?: string;
+  fontSize?: number;
+  color?: string;
+  bold?: boolean;
+  italic?: boolean;
+  slideIndex?: number;
+  projectSlideIndex?: number;
   bookId?: number;
   chapter?: number;
   verse?: number;
@@ -29,6 +40,16 @@ export interface RemoteCommand {
   mode?: string;
   message?: string;
   show?: boolean;
+}
+
+export interface SongSlide {
+  html: string;
+  fontFamily: string;
+  fontSize: number;
+  color: string;
+  bold: boolean;
+  italic: boolean;
+  useGlobalStyle: boolean;
 }
 
 export interface TimerState {

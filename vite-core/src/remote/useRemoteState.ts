@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { SongSlide } from '../types';
 
 export interface RemoteTimerState {
 	minutes: number;
@@ -43,6 +44,9 @@ export interface RemoteState {
 		presented: string;
 		isShowing: boolean;
 	};
+	songs?: Array<{ id: string; title: string; lyrics: string; slides?: SongSlide[]; sourceUrl?: string; updatedAt: number }>;
+	songProjection?: { songId: string; title: string; slideIndex: number; isShowing: boolean };
+	songCommandResult?: { requestId: string; ok: boolean; message: string };
 	cameraMixer?: {
 		cameras: Array<{ id: string; label: string }>;
 		programId: string | null;
@@ -57,7 +61,6 @@ export interface RemoteState {
 		cameraTransforms?: Record<string, { rotation: 0 | 90 | 180 | 270; flipX: boolean; flipY: boolean }>;
 		pipSources?: Array<{ id: string; transformKey?: string; sourceType: 'remote' | 'device' | 'color' | 'image' | 'video'; cameraId?: string; deviceId?: string; mediaId?: string; color?: string; x: number; y: number; width: number; height: number }>;
 		audioMuted: boolean;
-		overrides: { timer: boolean; bible: boolean };
 	};
 	cameraFrame?: { cameraId: string; frame: string } | null;
 	cameraFrames?: Record<string, string>;

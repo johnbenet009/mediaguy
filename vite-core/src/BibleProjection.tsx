@@ -41,8 +41,6 @@ export default function BibleProjection() {
   const showLaunchSplash = useDisplayLaunchSplash();
   const [settings] = useProjectionSettings();
   const remote = useRemoteState();
-  const cameraOverride = remote.state.cameraMixer?.overrides.bible;
-  const cameraOverlay = cameraOverride ? <RemoteCameraVideo conn={remote} enabled className="absolute inset-0 z-0 h-full w-full object-cover" /> : null;
 
   useEffect(() => {
     const loadProjection = (stored: string | null) => {
@@ -107,18 +105,29 @@ export default function BibleProjection() {
 
   if (!data) {
     return (
-      <div className="fixed inset-0 flex items-center justify-center" style={{ backgroundColor: settings.bgColor, color: settings.textColor }}>
-        <p>Loading Bible...</p>
+      <div className="fixed inset-0 overflow-hidden" style={{ backgroundColor: settings.bgColor, color: settings.textColor }}>
+        <RemoteCameraVideo conn={remote} enabled className="absolute inset-0 z-0 h-full w-full object-cover" />
+        <p className="absolute inset-0 z-10 flex items-center justify-center">Loading Bible...</p>
       </div>
     );
   }
 
-  const effectiveSettings = data.themeOverride ? { ...settings, ...data.themeOverride } : settings;
+  const effectiveSettings = {
+    ...settings,
+    ...(data.themeOverride || {}),
+    backgroundType: 'mixer' as const,
+    bgColor: settings.bgColor,
+    bgImage: '',
+    bgVideo: '',
+    cameraDeviceId: '',
+    bgDim: 0,
+  };
+  const liveFeedBackground = <RemoteCameraVideo conn={remote} enabled className="absolute inset-0 z-0 h-full w-full object-cover" />;
 
   return (
     <div className="fixed inset-0">
       {data.description && <div className="absolute left-0 right-0 top-[5%] z-10 text-center text-[3cqh] font-semibold" style={{ color: effectiveSettings.textColor }}>{data.description}</div>}
-      <ProjectionSurface settings={effectiveSettings} verses={data.verses} songText={data.songText} songStyle={data.songStyle} referenceOnly={data.referenceOnly} translationName={data.translationName} backgroundOverlay={cameraOverlay} className="h-full w-full" />
+      <ProjectionSurface settings={effectiveSettings} verses={data.verses} songText={data.songText} songStyle={data.songStyle} referenceOnly={data.referenceOnly} translationName={data.translationName} backgroundOverlay={liveFeedBackground} className="h-full w-full" />
     </div>
   );
 }

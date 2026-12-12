@@ -13,11 +13,12 @@ import {
 } from './bibleTranslationStorage';
 import { TranscribeTab } from './TranscribeTab';
 import { HelpShortcut } from './HowToGuide';
+import type { SongSlide } from '../types';
 
 export type Verse = BibleVerseRecord;
 type BibleBook = { id: number; name: string };
 type BibleMobilePane = 'books' | 'chapters' | 'verses';
-export type SongSlide = { html: string; fontFamily: string; fontSize: number; color: string; bold: boolean; italic: boolean; useGlobalStyle: boolean };
+export type { SongSlide } from '../types';
 type SavedSong = { id: string; title: string; lyrics: string; slides?: SongSlide[]; sourceUrl?: string; themeOverride?: Partial<ProjectionSettings>; updatedAt: number };
 type OnlineResourceType = 'hymns' | 'manuals';
 type OnlineResource = { id: string; title: string; path: string; detail: string; number?: number; isLesson?: boolean };
@@ -26,6 +27,10 @@ type BibleTool = 'browse' | 'search' | 'history';
 type BibleReference = { id: string; label: string; verses: Verse[]; addedAt: number };
 type AutoDetectedBibleReference = { id: number; key: string; book: string; chapter: number; verse: number; label: string; translationName: string; detectedAt: number; occurrences: number };
 type RemoteBibleCommand = { scope?: string; action?: string; bookId?: number; chapter?: number; verse?: number };
+type RemoteSongLibraryDetail = { library: SavedSong[]; updatedSong?: SavedSong; deletedSongId?: string };
+
+const songTextTheme = (theme?: Partial<ProjectionSettings> | null): Partial<ProjectionSettings> | null =>
+  typeof theme?.textColor === 'string' ? { textColor: theme.textColor } : null;
 
 const readBibleReferences = (key: string): BibleReference[] => {
   try {
@@ -245,16 +250,16 @@ const parseGetRhemaResources = (html: string, type: OnlineResourceType): OnlineR
 const parseGetRhemaHymnLyrics = (html: string) => {
   const document = new DOMParser().parseFromString(html, 'text/html');
   const title = document.querySelector('main h1')?.textContent?.trim() || '';
-  const verses = Array.from(document.querySelectorAll('main h2'))
-    .filter(heading => /^VERSE\s+\d+/i.test(heading.textContent?.trim() || ''))
+  const sections = Array.from(document.querySelectorAll('main h2, main h3'))
+    .filter(heading => /^(?:VERSE\s+\d+|CHORUS(?:\s+\d+)?|REFRAIN(?:\s+\d+)?)\s*:?\s*$/i.test(heading.textContent?.trim() || ''))
     .map(heading => {
       let next = heading.nextElementSibling;
       while (next && next.tagName !== 'P' && next.tagName !== 'DIV') next = next.nextElementSibling;
-      const verseText = next instanceof HTMLElement ? next.innerText : next?.textContent || '';
-      return verseText.replace(/\s*\n\s*/g, '\n').trim();
+      const sectionText = next instanceof HTMLElement ? next.innerText : next?.textContent || '';
+      return sectionText.replace(/\s*\n\s*/g, '\n').trim();
     })
     .filter(Boolean);
-  return { title, lyrics: verses.join('\n\n') };
+  return { title, lyrics: sections.join('\n\n') };
 };
 
 interface BibleSongsTabProps {
@@ -485,7 +490,7 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
     const slides = legacySlides(localStorage.getItem('songEditorSlides') || '');
     return slides.length ? slides : [{ ...DEFAULT_SONG_SLIDE }];
   });
-  const [songThemeOverride, setSongThemeOverride] = useState<Partial<ProjectionSettings> | null>(() => initialSavedSong?.themeOverride || null);
+  const [songThemeOverride, setSongThemeOverride] = useState<Partial<ProjectionSettings> | null>(() => songTextTheme(initialSavedSong?.themeOverride));
   const [songEditorCollapsed, setSongEditorCollapsed] = useState(false);
   const [showSongThemePanel, setShowSongThemePanel] = useState(false);
   const [songContextMenu, setSongContextMenu] = useState<{ song: SavedSong; x: number; y: number } | null>(null);
@@ -528,7 +533,16 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
   const onlineResourceRequest = useRef(0);
   const [liveSong, setLiveSong] = useState<{ title: string; slide: number } | null>(null);
   const effectiveProjectionSettings = useMemo(
-    () => songThemeOverride ? { ...projectionSettings, ...songThemeOverride } : projectionSettings,
+    () => ({
+      ...projectionSettings,
+      ...(songThemeOverride || {}),
+      backgroundType: 'mixer' as const,
+      bgColor: projectionSettings.bgColor,
+      bgImage: '',
+      bgVideo: '',
+      cameraDeviceId: '',
+      bgDim: 0,
+    }),
     [projectionSettings, songThemeOverride],
   );
   const [editorSyncKey, setEditorSyncKey] = useState(0);
@@ -1140,6 +1154,16 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
   // Song effects
   useEffect(() => {
     localStorage.setItem('bibleSongsLibrary', JSON.stringify(savedSongs));
+    window.electronAPI?.remotePublish?.({
+      songs: savedSongs.map(song => ({
+        id: song.id,
+        title: song.title,
+        lyrics: song.lyrics,
+        slides: song.slides?.map(slide => ({ ...slide, html: sanitizeSongHtml(slide.html) })),
+        sourceUrl: song.sourceUrl,
+        updatedAt: song.updatedAt,
+      })),
+    });
   }, [savedSongs]);
 
   useEffect(() => {
@@ -1197,7 +1221,7 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
       lyrics: songSlides.map(slide => songHtmlToText(slide.html).trim()).join('\n\n'),
       slides: songSlides,
       sourceUrl: songSourceUrl || undefined,
-      themeOverride: songThemeOverride || undefined,
+      themeOverride: songTextTheme(songThemeOverride) || undefined,
       updatedAt: Date.now(),
     };
     setSavedSongs(previous => previous.some(item => item.id === id)
@@ -1225,7 +1249,7 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
     setSongTitle(song.title);
     setSongSourceUrl(song.sourceUrl || '');
     setSongSlides(savedSongSlides(song));
-    setSongThemeOverride(song.themeOverride || null);
+    setSongThemeOverride(songTextTheme(song.themeOverride));
     setSongEditorCollapsed(true);
     setActiveSlide(0);
     setEditorSyncKey(key => key + 1);
@@ -1238,6 +1262,36 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
     if (selectedSongId === song.id) startNewSong();
     setSongSaveMessage(`Deleted "${song.title}".`);
   };
+
+  useEffect(() => {
+    const handleRemoteSongLibraryUpdate = (event: Event) => {
+      const detail = (event as CustomEvent<RemoteSongLibraryDetail>).detail;
+      if (!Array.isArray(detail?.library)) return;
+      const library = detail.library.filter(song =>
+        song && typeof song.id === 'string' && typeof song.title === 'string' && typeof song.lyrics === 'string');
+      setSavedSongs(library);
+      if (detail.updatedSong?.id === selectedSongId) {
+        setSongTitle(detail.updatedSong.title);
+        setSongSourceUrl(detail.updatedSong.sourceUrl || '');
+        setSongSlides(savedSongSlides(detail.updatedSong));
+        setSongThemeOverride(songTextTheme(detail.updatedSong.themeOverride));
+        setEditorSyncKey(key => key + 1);
+        setSongSaveMessage(`Updated "${detail.updatedSong.title}" from the remote device.`);
+      } else if (detail.deletedSongId && detail.deletedSongId === selectedSongId) {
+        setSelectedSongId(null);
+        setSongTitle('');
+        setSongSourceUrl('');
+        setSongSlides([{ ...DEFAULT_SONG_SLIDE }]);
+        setSongThemeOverride(null);
+        setSongEditorCollapsed(false);
+        setActiveSlide(0);
+        setEditorSyncKey(key => key + 1);
+        setSongSaveMessage('');
+      }
+    };
+    window.addEventListener('mediaguy:remote-song-library-updated', handleRemoteSongLibraryUpdate);
+    return () => window.removeEventListener('mediaguy:remote-song-library-updated', handleRemoteSongLibraryUpdate);
+  }, [selectedSongId]);
 
   const updateSongSlide = (index: number, patch: Partial<SongSlide>) => {
     setSongSlides(previous => previous.map((slide, slideIndex) => slideIndex === index ? { ...slide, ...patch } : slide));
@@ -1318,7 +1372,7 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
     try {
       const html = await getRhemaResourceHtml('hymns', '', resource.path);
       const hymn = parseGetRhemaHymnLyrics(html);
-      if (!hymn.lyrics) throw new Error('No verse text was found on the hymn page. Open the source page to review it.');
+      if (!hymn.lyrics) throw new Error('No verse, chorus, or refrain text was found on the hymn page. Open the source page to review it.');
       setSongTitle(hymn.title || resource.title);
       setSongSourceUrl(`https://getrhema.net${resource.path}`);
       setSongSlides(legacySlides(hymn.lyrics));
@@ -1480,7 +1534,7 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
           <button type="button" onClick={onOpenDisplaySettings} title="Open shared display and background settings" aria-label="Display and background settings" className="inline-flex h-8 max-w-44 items-center gap-1.5 truncate rounded bg-gray-800 px-2.5 text-[10px] font-semibold text-gray-200 hover:bg-gray-700"><Monitor size={13} className="shrink-0" />{selectedDisplayLabel || 'Choose display'}</button>
           {innerTab === 'songs' && (
             <button type="button" onClick={() => setShowSongThemePanel(open => !open)} aria-expanded={showSongThemePanel} className={`inline-flex h-8 items-center gap-1.5 rounded px-2.5 text-[10px] font-semibold ${songThemeOverride ? 'bg-violet-800 text-violet-100' : 'bg-gray-800 text-gray-200 hover:bg-gray-700'}`}>
-              <Settings2 size={13} /> {songThemeOverride ? 'Custom song theme' : 'General theme'}
+                <Settings2 size={13} /> {songThemeOverride ? 'Custom song text' : 'General text style'}
             </button>
           )}
           <button type="button" onClick={onOpenDisplaySettings} title="Shared display and background settings" aria-label="Display and background settings" className="inline-flex h-8 items-center gap-1.5 rounded bg-cyan-900/70 px-2.5 text-[10px] font-semibold text-cyan-100 hover:bg-cyan-800"><Settings2 size={13} /> Display settings</button>
@@ -1489,25 +1543,11 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
       </header>
       {innerTab === 'songs' && showSongThemePanel && (
         <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-violet-900/60 bg-violet-950/30 px-3 py-2">
-          <span className="text-[10px] font-bold uppercase text-violet-200">Song theme</span>
+          <span className="text-[10px] font-bold uppercase text-violet-200">Song text style</span>
           <button type="button" onClick={() => setSongThemeOverride(null)} aria-pressed={!songThemeOverride} className={`h-8 rounded px-3 text-[10px] font-bold ${!songThemeOverride ? 'bg-violet-700 text-white' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'}`}>Use general theme</button>
-          <button type="button" onClick={() => setSongThemeOverride(previous => ({
-            backgroundType: 'color',
-            bgColor: previous?.bgColor || projectionSettings.bgColor,
-            textColor: previous?.textColor || projectionSettings.textColor,
-          }))} aria-pressed={Boolean(songThemeOverride)} className={`h-8 rounded px-3 text-[10px] font-bold ${songThemeOverride ? 'bg-violet-700 text-white' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'}`}>Custom theme</button>
+          <button type="button" onClick={() => setSongThemeOverride(previous => songTextTheme(previous) || { textColor: projectionSettings.textColor })} aria-pressed={Boolean(songThemeOverride)} className={`h-8 rounded px-3 text-[10px] font-bold ${songThemeOverride ? 'bg-violet-700 text-white' : 'bg-slate-800 text-slate-300 hover:bg-slate-700'}`}>Custom text color</button>
           {songThemeOverride && (
-            <>
-              <label className="flex h-8 items-center gap-1.5 rounded border border-violet-800/60 bg-slate-950 px-2 text-[10px] text-violet-100">Background <input type="color" value={songThemeOverride.bgColor || '#000000'} onChange={event => setSongThemeOverride(previous => ({ ...previous, backgroundType: 'color', bgColor: event.target.value }))} className="h-5 w-5 border-0 bg-transparent p-0" /></label>
-              <label className="flex h-8 items-center gap-1.5 rounded border border-violet-800/60 bg-slate-950 px-2 text-[10px] text-violet-100">Text <input type="color" value={songThemeOverride.textColor || '#ffffff'} onChange={event => setSongThemeOverride(previous => ({ ...previous, textColor: event.target.value }))} className="h-5 w-5 border-0 bg-transparent p-0" /></label>
-              <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded border border-violet-800/60 bg-slate-950 px-2 text-[10px] text-violet-100">Background image <input type="file" accept="image/*" onChange={event => {
-                const file = event.currentTarget.files?.[0];
-                if (!file) return;
-                const reader = new FileReader();
-                reader.onload = () => setSongThemeOverride(previous => ({ ...previous, backgroundType: 'image', bgImage: String(reader.result || '') }));
-                reader.readAsDataURL(file);
-              }} className="max-w-36 text-[9px]" /></label>
-            </>
+            <label className="flex h-8 items-center gap-1.5 rounded border border-violet-800/60 bg-slate-950 px-2 text-[10px] text-violet-100">Text color <input type="color" value={songThemeOverride.textColor || '#ffffff'} onChange={event => setSongThemeOverride({ textColor: event.target.value })} className="h-5 w-5 border-0 bg-transparent p-0" /></label>
           )}
         </div>
       )}

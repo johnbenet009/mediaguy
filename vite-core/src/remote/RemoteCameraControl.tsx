@@ -53,6 +53,13 @@ export default function RemoteCameraControl() {
 		registeredRef.current = true;
 	}, [stream, conn.connected, conn.auth.ok, validCameraInvite, cameraName, cameraKey, sendSignal]);
 
+	useEffect(() => {
+		if (!stream || !conn.connected || !conn.auth.ok || !validCameraInvite || !registeredRef.current) return;
+		const label = cameraName.trim() || `Phone camera ${cameraKey.slice(-4)}`;
+		const heartbeat = window.setInterval(() => sendSignal('host', { type: 'register', label, cameraKey }), 4000);
+		return () => window.clearInterval(heartbeat);
+	}, [stream, conn.connected, conn.auth.ok, validCameraInvite, cameraName, cameraKey, sendSignal]);
+
 	useEffect(() => onSignal(async ({ from, payload }) => {
 		if (from === 'host' && payload.type === 'camera-message' && typeof payload.id === 'string' && typeof payload.text === 'string') {
 			setIncomingMessage({ id: payload.id, text: payload.text });

@@ -159,8 +159,8 @@ const guideSections: GuideSection[] = [
       {
         title: 'Preview, style, and present slides',
         summary: 'Review slides before sending them to the screen.',
-        steps: ['Select a slide preview to move the editor to its stanza. Use Preview to open a full-screen review, or Present selected to send it live.', 'Use Previous/Next or the arrow keys to move through a song that is already live. Escape clears the output.', 'Choose General theme to follow Display & Background, or choose Custom song theme to set a song-specific background.', 'Use slide controls to adjust font, size, colour, weight, and whether the global output style is used.'],
-        note: 'Song overrides are saved with the song. Any style property not overridden continues to use the shared display settings.',
+        steps: ['Select a slide preview to move the editor to its stanza. Use Preview to open a full-screen review, or Present selected to send it live.', 'Use Previous/Next or the arrow keys to move through a song that is already live. Escape clears the output.', 'Choose General text style to follow Display & Background, or set a song-specific text color. Backgrounds always follow the live Program feed.', 'Use slide controls to adjust font, size, colour, weight, and whether the global output style is used.'],
+        note: 'Song text-color overrides are saved with the song. Display backgrounds are shared and controlled only by the Program feed.',
       },
       {
         title: 'Use online song resources',
@@ -187,7 +187,7 @@ const guideSections: GuideSection[] = [
       {
         title: 'Manage sources and the live mix',
         summary: 'Preview sources before sending them live. The central buttons open shared display settings and camera connection options.',
-        steps: ['Local cameras appear as available sources but do not start live on launch. Select Preview to check a camera, then choose Take live to put it on the assigned output.', 'Drag source boxes to reorder them. Use the camera controls to rotate or flip left/right and up/down.', 'Add image sources individually. Add videos to a playlist; use its controls for mute, volume, repeat, and Fit, Fill, or Boxed sizing.', 'Choose a transition to preview it. It is applied to the live output only when you take a source live.', 'Add sources to the PiP draft, position them in Preview, then choose Take PiP live.', 'Use Display settings to assign Timer and Bible/Songs screens and set shared projection styles. Switching workspaces does not change the assigned background.', 'Use Connection settings to select Local Wi-Fi or Online phone-camera access and manage device permissions.'],
+        steps: ['Local cameras appear as available sources but do not start live on launch. Select Preview to check a camera, then choose Take live to set the camera mixer source.', 'Drag source boxes to reorder them. Use the camera controls to rotate or flip left/right and up/down.', 'Add image sources individually. Add videos to a playlist; use its controls for mute, volume, repeat, and Fit, Fill, or Boxed sizing.', 'Choose a transition to preview it. It is applied to the live output only when you take a source live.', 'Add sources to the PiP draft, position them in Preview, then choose Take PiP live.', 'Timer and Bible/Songs displays always use the current Program feed from this Background tab: color, camera, phone camera, or media. Changing the Program source updates the displays immediately. Display settings control text and projection styling, not the background source.', 'The mixer saves its Program source and restores it when the app launches. A local camera may need permission; a phone camera returns when that phone reconnects.', 'Use Connection settings to select Local Wi-Fi or Online phone-camera access and manage device permissions.'],
       },
     ],
   },
@@ -246,7 +246,7 @@ export function HowToGuide({
   variant = 'modal',
   initialSection = 'start',
   updateStatus = { status: 'unsupported', message: 'Update checks are available in installed builds.' },
-  appVersion = '1.0.3',
+  appVersion = '1.0.4',
   onCheckForUpdates,
   onDownloadUpdate,
   onInstallUpdate,

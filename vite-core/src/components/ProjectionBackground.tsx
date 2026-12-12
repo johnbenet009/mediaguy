@@ -37,11 +37,11 @@ export function ProjectionBackground({ settings, className = '' }: ProjectionBac
   }, [settings.backgroundType, settings.cameraDeviceId]);
 
   return (
-    <div className={`absolute inset-0 overflow-hidden ${className}`} style={{ backgroundColor: settings.bgColor }}>
+    <div className={`absolute inset-0 overflow-hidden ${className}`} style={{ backgroundColor: settings.backgroundType === 'transparent' ? 'transparent' : settings.bgColor }}>
       {settings.backgroundType === 'image' && settings.bgImage && <img src={settings.bgImage} alt="" className="absolute inset-0 h-full w-full object-cover" />}
       {settings.backgroundType === 'video' && settings.bgVideo && <video src={settings.bgVideo} autoPlay muted loop playsInline className="absolute inset-0 h-full w-full object-cover" />}
       {settings.backgroundType === 'camera' && <video ref={videoRef} autoPlay muted playsInline className="absolute inset-0 h-full w-full object-cover" style={{ transform: `scale(${settings.cameraFlipHorizontal ? -1 : 1}, ${settings.cameraFlipVertical ? -1 : 1})` }} />}
-      {settings.backgroundType !== 'color' && <div className="absolute inset-0 bg-black" style={{ opacity: settings.bgDim / 100 }} />}
+      {['image', 'video', 'camera'].includes(settings.backgroundType) && <div className="absolute inset-0 bg-black" style={{ opacity: settings.bgDim / 100 }} />}
     </div>
   );
 }

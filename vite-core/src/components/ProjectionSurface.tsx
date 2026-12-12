@@ -123,7 +123,7 @@ export const ProjectionSurface: React.FC<ProjectionSurfaceProps> = ({
   const paddingBottom = settings.showReference && reference && !referenceIsTop ? refBarClearance : '4%';
 
   return (
-    <div className={`relative isolate overflow-hidden ${className}`} style={{ backgroundColor: settings.bgColor, containerType: 'size' }}>
+    <div className={`relative isolate overflow-hidden ${className}`} style={{ backgroundColor: settings.backgroundType === 'transparent' ? 'transparent' : settings.bgColor, containerType: 'size' }}>
       <ProjectionBackground settings={settings} className="z-0" />
       {backgroundOverlay}
       {settings.showReference && reference && !songText && !editableSong && (

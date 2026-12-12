@@ -2,7 +2,7 @@
 
 interface Window {
 	electronAPI?: {
-		clearCache?: () => Promise<void>;
+		clearCache?: () => Promise<{ success: boolean; error?: string }>;
 		getAppVersion?: () => Promise<string>;
 		getAppUpdateStatus?: () => Promise<AppUpdateStatus>;
 		checkForAppUpdates?: () => Promise<AppUpdateStatus>;

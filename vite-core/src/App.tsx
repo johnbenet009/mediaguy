@@ -23,9 +23,53 @@ import { ProjectionBackground } from './components/ProjectionBackground';
 
 type TimerHistoryEntry = { id: string; programName: string; duration: number; timestamp: number };
 type TranscribeBibleSuggestion = { id: number; book: string; chapter: number; verse: number; label: string; countdown: number };
+type StoredSong = { id: string; title: string; lyrics: string; slides?: SongSlide[]; sourceUrl?: string; themeOverride?: Partial<ProjectionSettings>; updatedAt: number };
+
+const SONG_FONTS = ['Arial', 'Arial Black', 'Calibri', 'Cambria', 'Comic Sans MS', 'Consolas', 'Courier New', 'Georgia', 'Impact', 'Tahoma', 'Times New Roman', 'Trebuchet MS', 'Verdana'];
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null;
+
+const isSongSlide = (value: unknown): value is SongSlide =>
+  isRecord(value) && typeof value.html === 'string' && typeof value.fontFamily === 'string' &&
+  typeof value.fontSize === 'number' && typeof value.color === 'string' &&
+  typeof value.bold === 'boolean' && typeof value.italic === 'boolean' &&
+  typeof value.useGlobalStyle === 'boolean';
+
+const readStoredSongs = (): StoredSong[] => {
+  try {
+    const parsed: unknown = JSON.parse(localStorage.getItem('bibleSongsLibrary') || '[]');
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter((song): song is Record<string, unknown> & { id: string; title: string; lyrics: string } =>
+      isRecord(song) && typeof song.id === 'string' && typeof song.title === 'string' && typeof song.lyrics === 'string')
+      .map(song => ({
+        id: song.id,
+        title: song.title,
+        lyrics: song.lyrics,
+        slides: Array.isArray(song.slides) ? song.slides.filter(isSongSlide) : undefined,
+        sourceUrl: typeof song.sourceUrl === 'string' ? song.sourceUrl : undefined,
+        themeOverride: isRecord(song.themeOverride) && typeof song.themeOverride.textColor === 'string'
+          ? { textColor: song.themeOverride.textColor }
+          : undefined,
+        updatedAt: typeof song.updatedAt === 'number' ? song.updatedAt : 0,
+      }));
+  } catch (error) {
+    console.error('Failed to read the song library for remote control:', error);
+    return [];
+  }
+};
+
+const escapeSongText = (text: string) => text
+  .replace(/&/g, '&amp;')
+  .replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;')
+  .replace(/\r?\n/g, '<br>');
+
+const makeRemoteSongSlides = (lyrics: string, style: Omit<SongSlide, 'html'>): SongSlide[] =>
+  lyrics.split(/\r?\n\s*\r?\n/)
+    .map(stanza => stanza.trim())
+    .filter(Boolean)
+    .map(stanza => ({ ...style, html: escapeSongText(stanza) }));
 
 const isProgram = (value: unknown): value is Program =>
   isRecord(value) && typeof value.id === 'string' && typeof value.name === 'string' &&
@@ -41,7 +85,7 @@ const isTimerHistoryEntry = (value: unknown): value is TimerHistoryEntry =>
 
 function App() {
   const [showSplash, setShowSplash] = useState(true);
-  const [appVersion, setAppVersion] = useState('1.0.3');
+  const [appVersion, setAppVersion] = useState('1.0.4');
   const [appUpdate, setAppUpdate] = useState<AppUpdateStatus>({ status: 'idle' });
   const [dismissedUpdateKey, setDismissedUpdateKey] = useState('');
   const [isTranscribing, setIsTranscribing] = useState(false);
@@ -215,14 +259,14 @@ function App() {
   const timerBackgroundSourceRef = useRef<string>((() => {
     try {
       const mixer = JSON.parse(localStorage.getItem('remoteCameraMixer') || '{}');
-      return `${mixer.programSourceType || 'color'}:${mixer.programMediaId || mixer.programId || mixer.localDeviceId || ''}:${mixer.programRevision || 0}:${mixer.solidColor || ''}:${Boolean(mixer.overrides?.timer)}`;
+      return `${mixer.programSourceType || 'color'}:${mixer.programMediaId || mixer.programId || mixer.localDeviceId || ''}:${mixer.programRevision || 0}:${mixer.solidColor || ''}`;
     } catch { return ''; }
   })());
 
   useEffect(() => {
     const handleMixerChange = (event: Event) => {
-      const mixer = (event as CustomEvent<{ programSourceType?: string; programMediaId?: string | null; programId?: string | null; localDeviceId?: string | null; programRevision?: number; solidColor?: string; overrides?: { timer?: boolean } }>).detail;
-      const sourceKey = `${mixer.programSourceType || 'color'}:${mixer.programMediaId || mixer.programId || mixer.localDeviceId || ''}:${mixer.programRevision || 0}:${mixer.solidColor || ''}:${Boolean(mixer.overrides?.timer)}`;
+      const mixer = (event as CustomEvent<{ programSourceType?: string; programMediaId?: string | null; programId?: string | null; localDeviceId?: string | null; programRevision?: number; solidColor?: string }>).detail;
+      const sourceKey = `${mixer.programSourceType || 'color'}:${mixer.programMediaId || mixer.programId || mixer.localDeviceId || ''}:${mixer.programRevision || 0}:${mixer.solidColor || ''}`;
       if (sourceKey !== timerBackgroundSourceRef.current) {
         timerBackgroundSourceRef.current = sourceKey;
         setTimerBackgroundCleared(false);
@@ -1226,11 +1270,18 @@ function App() {
     }
   };
 
-  const clearCacheAndRefresh = () => {
-    // Clear all localStorage data
-    localStorage.clear();
-    // Refresh the page
-    window.location.reload();
+  const clearCacheAndRefresh = async () => {
+    try {
+      const result = await window.electronAPI?.clearCache?.();
+      if (!result) {
+        window.alert('Cache clearing is unavailable in this app session.');
+      } else if (!result.success) {
+        window.alert(`Unable to clear the app cache: ${result.error || 'Unknown error'}`);
+      }
+    } catch (error) {
+      console.error('Failed to clear the app cache:', error);
+      window.alert('Unable to clear the app cache. See the app log for details.');
+    }
   };
 
   const handleProgramEdit = (program: Program) => {
@@ -1311,6 +1362,141 @@ function App() {
   const remoteCommandHandlerRef = useRef<(command: RemoteCommand) => void>(() => undefined);
   remoteCommandHandlerRef.current = (command) => {
     if (!command) return;
+    if (command.scope === 'songs') {
+      const requestId = typeof command.requestId === 'string' && command.requestId.length <= 128 ? command.requestId : '';
+      const reply = (ok: boolean, message: string) => {
+        if (requestId) window.electronAPI?.remotePublish?.({ songCommandResult: { requestId, ok, message } });
+      };
+      const remoteSongs = (library: StoredSong[]) => library.map(song => ({
+        id: song.id,
+        title: song.title,
+        lyrics: song.lyrics,
+        slides: song.slides?.length ? song.slides : makeRemoteSongSlides(song.lyrics, {
+          fontFamily: 'Arial', fontSize: 44, color: '#ffffff', bold: true, italic: false, useGlobalStyle: false,
+        }),
+        sourceUrl: song.sourceUrl,
+        updatedAt: song.updatedAt,
+      }));
+      const publishLibrary = (library: StoredSong[]) => {
+        window.electronAPI?.remotePublish?.({ songs: remoteSongs(library) });
+      };
+      const persistLibrary = (library: StoredSong[], detail: { updatedSong?: StoredSong; deletedSongId?: string }) => {
+        try {
+          localStorage.setItem('bibleSongsLibrary', JSON.stringify(library));
+          window.dispatchEvent(new CustomEvent('mediaguy:remote-song-library-updated', { detail: { library, ...detail } }));
+          publishLibrary(library);
+          return true;
+        } catch (error) {
+          console.error('Failed to save the remote song library:', error);
+          reply(false, 'The main computer could not save this song. Check its available storage and try again.');
+          return false;
+        }
+      };
+      const projectSong = (song: StoredSong, slideIndex: number) => {
+        const slides = song.slides?.length ? song.slides : makeRemoteSongSlides(song.lyrics, {
+          fontFamily: 'Arial', fontSize: 44, color: '#ffffff', bold: true, italic: false, useGlobalStyle: false,
+        });
+        const slide = slides[slideIndex];
+        const targetIsExternal = availableDisplays.some(display => display.id === selectedBibleDisplay && !display.isPrimary);
+        if (!slide?.html.trim() || selectedBibleDisplay === null || !targetIsExternal || !window.electronAPI?.openBibleProjection) return false;
+        projectSongSlide(song.title, slide, song.themeOverride);
+        window.electronAPI?.remotePublish?.({
+          songProjection: { songId: song.id, title: song.title, slideIndex, isShowing: true },
+        });
+        return true;
+      };
+
+      if (command.action === 'list') {
+        publishLibrary(readStoredSongs());
+        return;
+      }
+      if (command.action === 'save') {
+        const title = typeof command.title === 'string' ? command.title.trim() : '';
+        const lyrics = typeof command.lyrics === 'string' ? command.lyrics : '';
+        const stanzas = lyrics.split(/\r?\n\s*\r?\n/).map(stanza => stanza.trim()).filter(Boolean);
+        if (!title || !stanzas.length || title.length > 160 || lyrics.length > 80000 || stanzas.length > 100) {
+          reply(false, 'Could not save: add a title and lyrics, with no more than 160 title characters, 80,000 lyric characters, or 100 stanzas.');
+          return;
+        }
+        const fontFamily = typeof command.fontFamily === 'string' && SONG_FONTS.includes(command.fontFamily) ? command.fontFamily : 'Arial';
+        const requestedFontSize = Number(command.fontSize);
+        const style = {
+          fontFamily,
+          fontSize: Number.isFinite(requestedFontSize) ? Math.min(128, Math.max(18, Math.round(requestedFontSize))) : 44,
+          color: typeof command.color === 'string' && /^#[0-9a-f]{6}$/i.test(command.color) ? command.color : '#ffffff',
+          bold: typeof command.bold === 'boolean' ? command.bold : true,
+          italic: typeof command.italic === 'boolean' ? command.italic : false,
+          useGlobalStyle: false,
+        };
+        const songId = typeof command.songId === 'string' && command.songId.trim().length > 0 && command.songId.length <= 128
+          ? command.songId
+          : `song-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+        const library = readStoredSongs();
+        const existing = library.find(song => song.id === songId);
+        const song: StoredSong = {
+          ...existing,
+          id: songId,
+          title,
+          lyrics,
+          slides: makeRemoteSongSlides(lyrics, style),
+          sourceUrl: existing?.sourceUrl,
+          themeOverride: existing?.themeOverride,
+          updatedAt: Date.now(),
+        };
+        const nextLibrary = existing
+          ? library.map(item => item.id === songId ? song : item)
+          : [song, ...library];
+        if (!persistLibrary(nextLibrary, { updatedSong: song })) return;
+
+        if (command.projectSlideIndex !== undefined) {
+          const slideIndex = Number(command.projectSlideIndex);
+          if (!Number.isInteger(slideIndex) || slideIndex < 0) {
+            reply(false, 'Song saved, but the requested stanza number was invalid.');
+            return;
+          }
+          if (!projectSong(song, slideIndex)) {
+            reply(false, `Song saved, but stanza ${slideIndex + 1} could not be projected. Select an external display on the main computer.`);
+            return;
+          }
+          reply(true, `Saved "${title}" and projected stanza ${slideIndex + 1}.`);
+          return;
+        }
+        reply(true, `Saved "${title}" to the song library.`);
+        return;
+      }
+      if (command.action === 'delete') {
+        const songId = typeof command.songId === 'string' ? command.songId : '';
+        const library = readStoredSongs();
+        const song = library.find(item => item.id === songId);
+        if (!song) {
+          reply(false, 'That song was not found in the library.');
+          return;
+        }
+        if (persistLibrary(library.filter(item => item.id !== songId), { deletedSongId: songId })) {
+          reply(true, `Deleted "${song.title}" from the song library.`);
+        }
+        return;
+      }
+      if (command.action === 'project') {
+        const song = readStoredSongs().find(item => item.id === command.songId);
+        const slideIndex = Number(command.slideIndex);
+        if (!song || !Number.isInteger(slideIndex) || !projectSong(song, slideIndex)) {
+          reply(false, 'Could not project that stanza. Check the song and external display selection.');
+          return;
+        }
+        reply(true, `Projected stanza ${slideIndex + 1} of "${song.title}".`);
+        return;
+      }
+      if (command.action === 'hide') {
+        clearProjectionContent();
+        window.electronAPI?.remotePublish?.({
+          songProjection: { songId: '', title: '', slideIndex: 0, isShowing: false },
+        });
+        reply(true, 'Projection cleared.');
+        return;
+      }
+      return;
+    }
     if (command.scope === 'bible') {
       if (command.action === 'select') {
         localStorage.setItem('remoteBibleSelection', JSON.stringify({ bookId: command.bookId, chapter: command.chapter, verse: command.verse }));

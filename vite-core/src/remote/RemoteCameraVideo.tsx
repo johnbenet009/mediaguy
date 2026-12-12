@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { RemoteConnection } from './useRemoteState';
 import { MediaSourceVideo } from '../components/MediaSourceVideo';
+import { DEFAULT_DISPLAY_BACKGROUND_COLOR } from '../components/projectionSettings';
 
 const transitionNames: Record<string, string> = {
 	fade: 'cameraFadeIn', dissolve: 'cameraDissolveIn',
@@ -19,7 +20,7 @@ export function RemoteCameraVideo({ conn, enabled, className = '' }: { conn: Rem
 		const programRevision = conn.state.cameraMixer?.programRevision || 0;
 	const programSourceType = conn.state.cameraMixer?.programSourceType || 'remote';
 	const localDeviceId = conn.state.cameraMixer?.localDeviceId;
-	const solidColor = conn.state.cameraMixer?.solidColor || '#102A43';
+	const solidColor = conn.state.cameraMixer?.solidColor || DEFAULT_DISPLAY_BACKGROUND_COLOR;
 	const transition = conn.state.cameraMixer?.transition || 'cut';
 	const cameraTransforms = conn.state.cameraMixer?.cameraTransforms || {};
 	const pipSources = conn.state.cameraMixer?.pipSources || [];
@@ -31,6 +32,7 @@ export function RemoteCameraVideo({ conn, enabled, className = '' }: { conn: Rem
 	const relayedFrame = cameraFrame && cameraFrame.cameraId === cameraId
 		? `data:image/jpeg;base64,${cameraFrame.frame}`
 		: '';
+	const programRelayFrame = programSourceType === 'remote' && cameraId ? cameraFrames[`program:${cameraId}`] || '' : '';
 	const audioMuted = conn.state.cameraMixer?.audioMuted ?? true;
 	const audioRef = useRef<HTMLAudioElement>(null);
 	const outputVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -99,6 +101,9 @@ export function RemoteCameraVideo({ conn, enabled, className = '' }: { conn: Rem
 			const nextStream = event.streams[0] || receivedStream;
 			if (!event.streams[0] && !nextStream.getTracks().includes(event.track)) nextStream.addTrack(event.track);
 			setStream(nextStream);
+		};
+		peer.onconnectionstatechange = () => {
+			if (alive && ['failed', 'disconnected', 'closed'].includes(peer.connectionState)) setStream(null);
 		};
 		peer.onicecandidate = event => {
 			if (event.candidate) sendSignal(cameraId, { type: 'candidate', candidate: event.candidate.toJSON() });
@@ -197,6 +202,10 @@ export function RemoteCameraVideo({ conn, enabled, className = '' }: { conn: Rem
 			<video autoPlay muted playsInline ref={element => { outputVideoRef.current = element; if (element && element.srcObject !== deviceStream) element.srcObject = deviceStream; }} style={transformStyle} className="absolute inset-0 h-full w-full object-cover" />
 		) : relayedFrame || frameSrc ? (
 			<img ref={outputImageRef} src={relayedFrame || frameSrc} alt="Camera Stream" style={transformStyle} className="absolute inset-0 h-full w-full object-cover" />
+		) : stream?.getVideoTracks().some(track => track.readyState === 'live') ? (
+			<video autoPlay muted playsInline ref={element => { outputVideoRef.current = element; if (element && element.srcObject !== stream) element.srcObject = stream; }} style={transformStyle} className="absolute inset-0 h-full w-full object-cover" />
+		) : programRelayFrame ? (
+			<img ref={outputImageRef} src={programRelayFrame} alt="Program camera feed" style={transformStyle} className="absolute inset-0 h-full w-full object-cover" />
 		) : (
 			<video autoPlay muted playsInline ref={element => { outputVideoRef.current = element; if (element && element.srcObject !== stream) element.srcObject = stream; }} style={transformStyle} className="absolute inset-0 h-full w-full object-cover" />
 		)}

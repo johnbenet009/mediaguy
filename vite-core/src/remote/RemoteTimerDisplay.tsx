@@ -24,9 +24,12 @@ export default function RemoteTimerDisplay() {
 	return (
 		<PinGate conn={conn}>
 			<div className="fixed inset-0 overflow-hidden select-none">
-				{conn.state.cameraMixer?.overrides.timer && !conn.state.timer?.backgroundCleared
-					? <RemoteCameraVideo conn={conn} enabled className="absolute inset-0 h-full w-full object-cover" />
-					: conn.state.timer?.backgroundCleared ? <div className="absolute inset-0 bg-black" /> : <BackgroundLayer bg={bg} />}
+				{conn.state.timer?.backgroundCleared
+					? <div className="absolute inset-0 bg-black" />
+					: <>
+						<BackgroundLayer bg={bg} />
+						<RemoteCameraVideo conn={conn} enabled className="absolute inset-0 h-full w-full object-cover" />
+					</>}
 				<TimerFeed conn={conn} showCooldownInfo={showCooldownInfo} />
 				<DisplayChrome
 					connected={conn.connected}

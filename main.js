@@ -1486,7 +1486,8 @@ function openTimerWindow(display) {
         webPreferences: {
             nodeIntegration: false,
             contextIsolation: true,
-            backgroundThrottling: false
+            backgroundThrottling: false,
+            preload: path.join(__dirname, 'preload.js')
         },
         icon: path.join(__dirname, 'public', 'icon.ico'),
     });
@@ -1500,8 +1501,11 @@ function openTimerWindow(display) {
         hash: '/timer'
     }));
 
-    secondWindow.on('closed', () => {
+    const timerWindow = secondWindow;
+    timerWindow.on('closed', () => {
+        if (secondWindow !== timerWindow) return;
         secondWindow = null;
+        secondWindowDisplayId = null;
     });
 }
 
@@ -2494,7 +2498,8 @@ ipcMain.on('open-bible-projection', (event, displayId) => {
         frame: false,
         skipTaskbar: true,
         title: 'Bible Projection',
-        backgroundColor: '#000000',
+        transparent: true,
+        backgroundColor: '#00000000',
         webPreferences: {
             nodeIntegration: false,
             contextIsolation: true,
@@ -2514,7 +2519,9 @@ ipcMain.on('open-bible-projection', (event, displayId) => {
 
     bibleWindowDisplayId = targetDisplay.id;
 
-    bibleWindow.on('closed', () => {
+    const projectionWindow = bibleWindow;
+    projectionWindow.on('closed', () => {
+        if (bibleWindow !== projectionWindow) return;
         bibleWindow = null;
         bibleWindowDisplayId = null;
         if (mainWindow && !mainWindow.isDestroyed()) {
@@ -2565,7 +2572,8 @@ ipcMain.on('open-timer-display', (event, displayId, startupSplash) => {
         webPreferences: {
             nodeIntegration: false,
             contextIsolation: true,
-            backgroundThrottling: false
+            backgroundThrottling: false,
+            preload: path.join(__dirname, 'preload.js')
         },
         icon: path.join(__dirname, 'public', 'icon.ico'),
     });
@@ -2579,7 +2587,9 @@ ipcMain.on('open-timer-display', (event, displayId, startupSplash) => {
         hash: '/timer'
     }));
 
-    secondWindow.on('closed', () => {
+    const timerWindow = secondWindow;
+    timerWindow.on('closed', () => {
+        if (secondWindow !== timerWindow) return;
         secondWindow = null;
         secondWindowDisplayId = null;
     });
@@ -2655,19 +2665,20 @@ ipcMain.on('test-display', (event, displayId, displayType) => {
 
 ipcMain.handle('clear-cache', async () => {
     try {
-        // Clear all types of cache and storage
-        if (mainWindow && mainWindow.webContents && !mainWindow.isDestroyed()) {
-            const session = mainWindow.webContents.session;
-            await session.clearCache();
-            await session.clearCodeCaches({});
-            mainWindow.webContents.reloadIgnoringCache();
-        }
-        // Force refresh secondary window if it exists
-        if (secondWindow && secondWindow.webContents && !secondWindow.isDestroyed()) {
-            const session = secondWindow.webContents.session;
-            await session.clearCache();
-            await session.clearCodeCaches({});
-            secondWindow.webContents.reloadIgnoringCache();
+        const appSession = mainWindow && !mainWindow.isDestroyed()
+            ? mainWindow.webContents.session
+            : session.defaultSession;
+        await appSession.clearCache();
+        await appSession.clearCodeCaches({});
+
+        const windowsToRefresh = new Set([
+            mainWindow,
+            secondWindow,
+            bibleWindow,
+            ...timerWindows.values(),
+        ]);
+        for (const window of windowsToRefresh) {
+            if (window && !window.isDestroyed()) window.webContents.reloadIgnoringCache();
         }
         return { success: true };
     } catch (error) {

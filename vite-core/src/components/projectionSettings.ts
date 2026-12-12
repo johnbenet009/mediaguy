@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 
 export interface ProjectionSettings {
-  backgroundType: 'color' | 'image' | 'video' | 'camera';
+  backgroundType: 'color' | 'image' | 'video' | 'camera' | 'mixer' | 'transparent';
   fontFamily: string;
   fontScale: number;
   bold: boolean;
@@ -35,8 +35,10 @@ export interface ProjectionSettings {
   lineSpacing: number;
 }
 
+export const DEFAULT_DISPLAY_BACKGROUND_COLOR = '#1D4ED8';
+
 export const DEFAULT_PROJECTION_SETTINGS: ProjectionSettings = {
-  backgroundType: 'color',
+  backgroundType: 'mixer',
   fontFamily: 'sans',
   fontScale: 100,
   bold: true,
@@ -44,7 +46,7 @@ export const DEFAULT_PROJECTION_SETTINGS: ProjectionSettings = {
   uppercase: false,
   lowercase: false,
   textColor: '#ffffff',
-  bgColor: '#000000',
+  bgColor: DEFAULT_DISPLAY_BACKGROUND_COLOR,
   bgImage: '',
   bgVideo: '',
   cameraDeviceId: '',
@@ -71,25 +73,42 @@ export const DEFAULT_PROJECTION_SETTINGS: ProjectionSettings = {
 };
 
 export const PROJECTION_SETTINGS_KEY = 'bibleScreenSettings';
+const PROJECTION_BACKGROUND_SOURCE_MIGRATION_KEY = 'projectionBackgroundSourceMigrated';
+const PROJECTION_BACKGROUND_COLOR_MIGRATION_KEY = 'projectionBackgroundColorMigrated';
 
 export function loadProjectionSettings(): ProjectionSettings {
+  const shouldMigrateBackgroundSource = localStorage.getItem(PROJECTION_BACKGROUND_SOURCE_MIGRATION_KEY) !== 'true';
+  const shouldMigrateBackgroundColor = localStorage.getItem(PROJECTION_BACKGROUND_COLOR_MIGRATION_KEY) !== 'true';
   try {
     const raw = localStorage.getItem(PROJECTION_SETTINGS_KEY);
     if (raw) {
       const saved = JSON.parse(raw);
-      return {
+      const settings = {
         ...DEFAULT_PROJECTION_SETTINGS,
         ...saved,
-        backgroundType: saved.backgroundType || (saved.bgImage ? 'image' : 'color'),
+        bgColor: shouldMigrateBackgroundColor && saved.bgColor === '#000000'
+          ? DEFAULT_DISPLAY_BACKGROUND_COLOR
+          : saved.bgColor || DEFAULT_PROJECTION_SETTINGS.bgColor,
+        backgroundType: 'mixer' as const,
       };
+      if (shouldMigrateBackgroundSource || shouldMigrateBackgroundColor || saved.backgroundType !== 'mixer') {
+        localStorage.setItem(PROJECTION_SETTINGS_KEY, JSON.stringify(settings));
+      }
+      localStorage.setItem(PROJECTION_BACKGROUND_SOURCE_MIGRATION_KEY, 'true');
+      localStorage.setItem(PROJECTION_BACKGROUND_COLOR_MIGRATION_KEY, 'true');
+      return settings;
     }
   } catch { /* corrupt settings */ }
+  localStorage.setItem(PROJECTION_BACKGROUND_SOURCE_MIGRATION_KEY, 'true');
+  localStorage.setItem(PROJECTION_BACKGROUND_COLOR_MIGRATION_KEY, 'true');
   return DEFAULT_PROJECTION_SETTINGS;
 }
 
 export function saveProjectionSettings(settings: ProjectionSettings) {
-  localStorage.setItem(PROJECTION_SETTINGS_KEY, JSON.stringify(settings));
-  window.dispatchEvent(new StorageEvent('storage', { key: PROJECTION_SETTINGS_KEY, newValue: JSON.stringify(settings) }));
+  const sharedSettings = { ...settings, backgroundType: 'mixer' as const };
+  const serialized = JSON.stringify(sharedSettings);
+  localStorage.setItem(PROJECTION_SETTINGS_KEY, serialized);
+  window.dispatchEvent(new StorageEvent('storage', { key: PROJECTION_SETTINGS_KEY, newValue: serialized }));
 }
 
 export function useProjectionSettings(): [ProjectionSettings, (patch: Partial<ProjectionSettings>) => void] {
@@ -105,7 +124,7 @@ export function useProjectionSettings(): [ProjectionSettings, (patch: Partial<Pr
 
   const update = (patch: Partial<ProjectionSettings>) => {
     setSettings(prev => {
-      const next = { ...prev, ...patch };
+      const next = { ...prev, ...patch, backgroundType: 'mixer' as const };
       saveProjectionSettings(next);
       return next;
     });
