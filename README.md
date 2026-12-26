@@ -164,6 +164,8 @@ For transcription changes, preserve the distinction between interim speech and f
 
 ## Contributing
 
+I took the Bible UI/UX inspiration from @holyrics, thank you guys.
+
 Ideas, bug reports, documentation improvements, and code contributions are welcome. **Our mission is to make MediaGuy a more complete, dependable toolkit for church media teams**, and the people running services are an important part of deciding what to build next.
 
 - Open an issue to report a problem, suggest an improvement, or request a feature. Include your operating system, app version, steps to reproduce, and what you expected to happen.
