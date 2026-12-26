@@ -1794,7 +1794,6 @@ function setupMenu() {
                         if (mainWindow && mainWindow.webContents && !mainWindow.isDestroyed()) {
                             const session = mainWindow.webContents.session;
                             await session.clearCache();
-                            await session.clearStorageData();
                             await session.clearCodeCaches({});
                             mainWindow.webContents.reloadIgnoringCache();
                         }
@@ -1802,7 +1801,6 @@ function setupMenu() {
                         if (secondWindow && secondWindow.webContents && !secondWindow.isDestroyed()) {
                             const session = secondWindow.webContents.session;
                             await session.clearCache();
-                            await session.clearStorageData();
                             await session.clearCodeCaches({});
                             secondWindow.webContents.reloadIgnoringCache();
                         }
@@ -1811,7 +1809,6 @@ function setupMenu() {
                             if (window && window.webContents && !window.isDestroyed()) {
                                 const session = window.webContents.session;
                                 await session.clearCache();
-                                await session.clearStorageData();
                                 await session.clearCodeCaches({});
                                 window.webContents.reloadIgnoringCache();
                             }
@@ -2450,7 +2447,14 @@ ipcMain.handle('delete-prompt-template', (event, id) => {
 // --- Settings Export/Import ---
 ipcMain.handle('export-settings', async () => {
     try {
-        const allSettings = await dbGetAll();
+        const allSettings = {};
+        if (db) {
+            const rows = db.prepare('SELECT key, value FROM settings').all();
+            for (const row of rows) {
+                try { allSettings[row.key] = JSON.parse(row.value); }
+                catch { allSettings[row.key] = row.value; }
+            }
+        }
         const promptTemplates = readPromptTemplates();
         const providerKeys = {
             copilot: readGitHubModelsToken() ? '***configured***' : null,
@@ -2473,10 +2477,14 @@ ipcMain.handle('export-settings', async () => {
 ipcMain.handle('import-settings', async (event, data) => {
     if (!data || typeof data !== 'object') return { ok: false, error: 'Invalid import data.' };
     try {
-        if (data.settings) {
-            for (const [key, value] of Object.entries(data.settings)) {
-                await dbSet(key, value);
-            }
+        if (data.settings && typeof data.settings === 'object' && db) {
+            const insert = db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)');
+            const tx = db.transaction((entries) => {
+                for (const [key, value] of entries) {
+                    insert.run(key, typeof value === 'string' ? value : JSON.stringify(value));
+                }
+            });
+            tx(Object.entries(data.settings));
         }
         if (data.promptTemplates) {
             writePromptTemplates(data.promptTemplates);

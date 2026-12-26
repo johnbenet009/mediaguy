@@ -50,6 +50,7 @@ export function ExportImportManager({
     try {
       const payload = await window.electronAPI?.exportSettings?.();
       if (!payload) throw new Error('Workspace backup is unavailable in this session.');
+      if (payload.ok === false) throw new Error(payload.error || 'Workspace backup could not be exported.');
       const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
       downloadBlob(blob, `mediaguy-workspace-backup-${new Date().toISOString().slice(0, 10)}.json`);
       setBackupMessage('Workspace backup exported. Keep it with your service media backups.');
