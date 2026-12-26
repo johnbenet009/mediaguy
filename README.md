@@ -8,15 +8,17 @@ MediaGuy brings service timing, presentation, remote operation, and camera workf
 >
 > **Current desktop version:** 1.0.3
 
-[![MediaGuy timer dashboard](docs/screenshots/timer-dashboard.png)](docs/screenshots/timer-dashboard.png)
+<img width="1916" height="1036" alt="image" src="https://github.com/user-attachments/assets/35defdb6-9b5b-47aa-864b-994266201c46" />
 
-| Bible workspace | Song editor and slide previews | Auto Detect | Display & Background |
-|---|---|---|---|
-| <img width="1919" height="1033" alt="image" src="https://github.com/user-attachments/assets/5bef41ac-1a11-4707-a9f9-cf827f58985f" />
- | <img width="1919" height="1035" alt="image" src="https://github.com/user-attachments/assets/9762bf8f-3358-4e92-8d50-d08ac6311599" />
- |<img width="1919" height="1035" alt="image" src="https://github.com/user-attachments/assets/6c4d0d49-ef25-411d-bc0a-b9b4ca7ee0e9" />
- | <img width="1912" height="1024" alt="image" src="https://github.com/user-attachments/assets/9ce964f6-883f-40d0-b975-82e1d486dfd5" />
- |
+
+
+<img width="1919" height="1033" alt="image" src="https://github.com/user-attachments/assets/5bef41ac-1a11-4707-a9f9-cf827f58985f" />
+<img width="1919" height="1035" alt="image" src="https://github.com/user-attachments/assets/9762bf8f-3358-4e92-8d50-d08ac6311599" />
+<img width="1919" height="1035" alt="image" src="https://github.com/user-attachments/assets/6c4d0d49-ef25-411d-bc0a-b9b4ca7ee0e9" />
+<img width="1912" height="1024" alt="image" src="https://github.com/user-attachments/assets/9ce964f6-883f-40d0-b975-82e1d486dfd5" />
+<img width="1909" height="1029" alt="image" src="https://github.com/user-attachments/assets/d82f9b36-276c-4dd8-8101-a62f728d2871" />
+
+
 
 Auto Detect also offers an optional, cancellable Auto Project cue while transcription is live:
 
