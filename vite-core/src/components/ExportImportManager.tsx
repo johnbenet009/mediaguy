@@ -11,6 +11,13 @@ interface ExportImportManagerProps {
   onImportCategories: (categories: Category[]) => void;
 }
 
+const workspaceKeys = ['programs', 'categories', 'displaySizes', 'churchLogo','mediaguy.branding.v1', 'splashImage', 'remoteCameraMixer', 'mediaguy.captures', 'mediaguy.newsTickerDraft', 'mediaguy.newsTickerPresets', 'stageTimerBibleTranslation', 'mediaguy.outputStyles', 'mediaguy.serviceCues', 'mediaguy.transcriptHistory', 'stageTimerTranscript', 'stageTimerTranscriptUpdatedAt', 'bibleSongsLibrary', 'bibleScreenSettings', 'mediaguy.projectionThemes', 'mediaguy.performance', 'projectionTheme', 'textCase', 'use12HourFormat', 'appNavigationOrder', 'autoTimerCooldownSec', 'stageTimerAutoProjectBible', 'stageTimerBibleAutoDetect', 'customVocabulary', 'showTimestamps', 'highContrast', 'fontScale', 'geminiModel', 'openaiModel', 'openrouterModel'];
+
+const readWorkspacePreferences = () => Object.fromEntries(workspaceKeys.flatMap(key => {
+  const value = localStorage.getItem(key);
+  return value === null ? [] : [[key, value]];
+}));
+
 const downloadBlob = (blob: Blob, fileName: string) => {
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
@@ -49,9 +56,8 @@ export function ExportImportManager({
     setBackupMessage(null);
     try {
       const payload = await window.electronAPI?.exportSettings?.();
-      if (!payload) throw new Error('Workspace backup is unavailable in this session.');
-      if (payload.ok === false) throw new Error(payload.error || 'Workspace backup could not be exported.');
-      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+      if (!payload || !payload.settings) throw new Error('Workspace backup is unavailable in this session.');
+      const blob = new Blob([JSON.stringify({ ...payload, version: 2, preferences: readWorkspacePreferences() }, null, 2)], { type: 'application/json' });
       downloadBlob(blob, `mediaguy-workspace-backup-${new Date().toISOString().slice(0, 10)}.json`);
       setBackupMessage('Workspace backup exported. Keep it with your service media backups.');
     } catch (error) {
@@ -68,9 +74,29 @@ export function ExportImportManager({
     setImportError(null);
     setBackupMessage(null);
     try {
-      const parsed: unknown = JSON.parse(await file.text());
+      if (file.size > 50 * 1024 * 1024) throw new Error('Backup exceeds the 50 MB limit.');
+      const parsed = JSON.parse(await file.text());
+      if (!parsed || ![1, 2].includes(parsed.version) || !parsed.settings || typeof parsed.settings !== 'object') throw new Error('Invalid workspace backup.');
+      if (!window.confirm('Restore these settings? Export your current workspace first. Media files and imported Bible translations are not included.')) return;
+      const original = readWorkspacePreferences();
+      const updates = workspaceKeys.flatMap(key => typeof parsed.preferences?.[key] === 'string' ? [[key, parsed.preferences[key] as string]] : []);
+      try {
+        for (const [key, value] of updates) localStorage.setItem(key, value);
+      } catch {
+        for (const [key] of updates) {
+          if (original[key] === undefined) localStorage.removeItem(key);
+          else localStorage.setItem(key, original[key]);
+        }
+        throw new Error('Not enough local storage to restore preferences.');
+      }
       const result = await window.electronAPI?.importSettings?.(parsed as Parameters<NonNullable<typeof window.electronAPI.importSettings>>[0]);
-      if (!result?.ok) throw new Error(result?.error || 'Workspace backup could not be imported.');
+      if (!result?.ok) {
+        for (const [key] of updates) {
+          if (original[key] === undefined) localStorage.removeItem(key);
+          else localStorage.setItem(key, original[key]);
+        }
+        throw new Error(result?.error || 'Workspace backup could not be imported.');
+      }
       setBackupMessage('Workspace backup imported. Reloading app data...');
       setTimeout(() => window.location.reload(), 700);
     } catch (error) {
@@ -79,6 +105,43 @@ export function ExportImportManager({
       setIsImporting(false);
       event.target.value = '';
     }
+  };
+
+  const exportPortable = async () => {
+    setIsExporting(true); setImportError(null); setBackupMessage(null);
+    try {
+      const payload = await window.electronAPI?.exportSettings?.();
+      if (!payload?.settings) throw new Error('Workspace backup unavailable.');
+      const result = await window.electronAPI?.portableWorkspaceExport?.({ ...payload, preferences: readWorkspacePreferences() });
+      if (result?.cancelled) return;
+      if (!result?.ok) throw new Error(result?.error || 'Portable export failed.');
+      setBackupMessage(`Backup saved in ${result.path}. Keep the whole folder together.`);
+    } catch (error) { setImportError(String(error)); }
+    finally { setIsExporting(false); }
+  };
+  const importPortable = async () => {
+    setIsImporting(true); setImportError(null); setBackupMessage(null);
+    try {
+      const result = await window.electronAPI?.portableWorkspaceRead?.();
+      if (result?.cancelled) return;
+      if (!result?.ok || !result.payload) throw new Error(result?.error || 'Portable restore failed.');
+      const original = readWorkspacePreferences();
+      const updates = workspaceKeys.filter(key => typeof result.payload?.preferences[key] === 'string');
+      try {
+        for (const key of updates) localStorage.setItem(key, result.payload.preferences[key]);
+        const restored = await window.electronAPI?.importSettings?.(result.payload);
+        if (!restored?.ok) throw new Error(restored?.error || 'Settings restore failed.');
+      } catch (error) {
+        for (const key of updates) {
+          if (original[key] === undefined) localStorage.removeItem(key);
+          else localStorage.setItem(key, original[key]);
+        }
+        throw error;
+      }
+      setBackupMessage('Portable backup restored. Reloading workspace.');
+      window.setTimeout(() => window.location.reload(), 700);
+    } catch (error) { setImportError(String(error)); }
+    finally { setIsImporting(false); }
   };
 
   const exportPrograms = () => {
@@ -184,6 +247,11 @@ export function ExportImportManager({
               </div>
             </div>
 
+            <div className="bg-gray-700 p-4 rounded-lg">
+              <h3 className="text-lg font-semibold text-white mb-2">Portable service folder</h3>
+              <p className="text-sm text-slate-300 mb-3">Includes managed images/videos, imported Bible translations, themes and settings. Secrets are excluded; network streams remain links.</p>
+              <div className="grid grid-cols-2 gap-2"><button disabled={isExporting || isImporting} onClick={() => void exportPortable()} className="rounded bg-blue-700 p-2 text-white disabled:opacity-50">Export folder</button><button disabled={isExporting || isImporting} onClick={() => void importPortable()} className="rounded bg-slate-600 p-2 text-white disabled:opacity-50">Restore folder</button></div>
+            </div>
             <div className="bg-gray-700 p-4 rounded-lg">
               <h3 className="text-lg font-semibold text-white mb-2">Download Template</h3>
               <p className="text-gray-300 text-sm mb-3">Download the CSV template to fill in your program data before importing.</p>

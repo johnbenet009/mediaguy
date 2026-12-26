@@ -1,5 +1,7 @@
+import { TimerVisibilityButtons } from './TimerVisibilityButtons';
+import { escapeSongHtml, sanitizeSongHtml } from './songHtml';
 import React, { useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
-import { Search, Plus, Save, Trash2, Play, BookOpen, Music, Check, ChevronRight, History, Keyboard, RefreshCw, Settings2, X, Globe, ExternalLink, Loader2, Wifi, WifiOff, Mic, Radio, Eye, Monitor, Volume2 } from 'lucide-react';
+import { Search, Plus, Save, Trash2, Play, BookOpen, Music, Check, ChevronRight, History, Keyboard, RefreshCw, Settings2, X, Globe, ExternalLink, Loader2, Wifi, WifiOff, Mic, Radio, Monitor, Volume2 } from 'lucide-react';
 import type { ProjectionSettings } from './projectionSettings';
 import { ProjectionSurface } from './ProjectionSurface';
 import {
@@ -70,29 +72,6 @@ const numberGridColumns = (count: number) => Math.max(1, Math.ceil(Math.sqrt(cou
 
 const DEFAULT_SONG_SLIDE: SongSlide = { html: '', fontFamily: 'Arial', fontSize: 44, color: '#ffffff', bold: true, italic: false, useGlobalStyle: false };
 const SONG_FONTS = ['Arial', 'Arial Black', 'Calibri', 'Cambria', 'Comic Sans MS', 'Consolas', 'Courier New', 'Georgia', 'Impact', 'Tahoma', 'Times New Roman', 'Trebuchet MS', 'Verdana'];
-
-const escapeSongHtml = (value: string) => value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\n/g, '<br>');
-
-const sanitizeSongHtml = (html: string) => {
-  const parsed = new DOMParser().parseFromString(html, 'text/html');
-  const cleanNode = (node: Node, depth = 0): string => {
-    if (depth > 40) return escapeSongHtml(node.textContent || '');
-    if (node.nodeType === Node.TEXT_NODE) return escapeSongHtml(node.textContent || '').replace(/&amp;amp;/g, '&amp;').replace(/&amp;lt;/g, '&lt;').replace(/&amp;gt;/g, '&gt;');
-    if (!(node instanceof HTMLElement)) return '';
-    const children = Array.from(node.childNodes).map(child => cleanNode(child, depth + 1)).join('');
-    if (node.tagName === 'BR') return '<br>';
-    if (['DIV', 'P'].includes(node.tagName)) return children === '<br>' ? '<br>' : `${children}<br>`;
-    if (['B', 'STRONG', 'I', 'EM', 'U'].includes(node.tagName)) return `<${node.tagName.toLowerCase()}>${children}</${node.tagName.toLowerCase()}>`;
-    if (node.tagName === 'SPAN') {
-      const color = node.style.color;
-      const safeColor = /^#[0-9a-f]{3,8}$/i.test(color) || /^rgb\([\d\s,]+\)$/i.test(color) ? color : '';
-      const styles = [safeColor ? `color:${safeColor}` : '', node.style.fontWeight === 'bold' || Number(node.style.fontWeight) >= 600 ? 'font-weight:bold' : '', node.style.fontStyle === 'italic' ? 'font-style:italic' : '', node.style.textDecorationLine.includes('underline') || node.style.textDecoration.includes('underline') ? 'text-decoration:underline' : ''].filter(Boolean).join(';');
-      return styles ? `<span style="${styles}">${children}</span>` : children;
-    }
-    return children;
-  };
-  return Array.from(parsed.body.childNodes).map(cleanNode).join('');
-};
 
 const songHtmlToText = (html: string) => {
   const parsed = new DOMParser().parseFromString(sanitizeSongHtml(html).replace(/<br>/g, '<br>'), 'text/html');
@@ -266,6 +245,8 @@ const parseGetRhemaHymnLyrics = (html: string) => {
 interface BibleSongsTabProps {
   availableDisplays: Array<{ id: number; label: string; isPrimary: boolean }>;
   selectedDisplay: number | null;
+  sharedTimerDisplay?: boolean;
+  onTimerVisibilityChange?: () => void;
   onRefreshDisplays: () => void;
   onOpenDisplaySettings: () => void;
   projectionSettings: ProjectionSettings;
@@ -325,6 +306,8 @@ const bibleSearchWords = (value: string) => value.toLocaleLowerCase().match(/[a-
 export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
   availableDisplays,
   selectedDisplay,
+  sharedTimerDisplay = false,
+  onTimerVisibilityChange,
   onRefreshDisplays,
   onOpenDisplaySettings,
   projectionSettings,
@@ -495,6 +478,7 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
   });
   const [songThemeOverride, setSongThemeOverride] = useState<Partial<ProjectionSettings> | null>(() => songTextTheme(initialSavedSong?.themeOverride));
   const [songEditorCollapsed, setSongEditorCollapsed] = useState(false);
+  const [songSlideView,setSongSlideView] = useState<'list'|'grid'>('grid');
   const [showSongThemePanel, setShowSongThemePanel] = useState(false);
   const [songContextMenu, setSongContextMenu] = useState<{ song: SavedSong; x: number; y: number } | null>(null);
   const [previewedSongSlideIndex, setPreviewedSongSlideIndex] = useState<number | null>(null);
@@ -557,12 +541,7 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
     () => ({
       ...projectionSettings,
       ...(songThemeOverride || {}),
-      backgroundType: 'mixer' as const,
-      bgColor: projectionSettings.bgColor,
-      bgImage: '',
-      bgVideo: '',
-      cameraDeviceId: '',
-      bgDim: 0,
+
     }),
     [projectionSettings, songThemeOverride],
   );
@@ -1311,7 +1290,6 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
     void persistStoredSongsDurable(nextLibrary).then(() => {
       setSavedSongs(nextLibrary);
       setSelectedSongId(id);
-      setSongEditorCollapsed(true);
       setSongSaveMessage(`Saved "${title}".`);
     }).catch(error => {
       console.error('Failed to save song library:', error);
@@ -1319,7 +1297,14 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
     });
   };
 
-  const startNewSong = () => {
+  const hasUnsavedSong = () => {
+    const saved = savedSongs.find(song=>song.id===selectedSongId);
+    if(!saved) return Boolean(songTitle.trim()||songSlides.some(slide=>songHtmlToText(slide.html).trim()));
+    return saved.title !== songTitle.trim() || JSON.stringify(savedSongSlides(saved)) !== JSON.stringify(songSlides) || JSON.stringify(songTextTheme(saved.themeOverride)) !== JSON.stringify(songThemeOverride);
+  };
+  const confirmSongChange = () => !hasUnsavedSong() || window.confirm('You have unsaved lyrics or slide edits. Discard these changes?');
+  const startNewSong = (force = false) => {
+    if (!force && !confirmSongChange()) return;
     setSelectedSongId(null);
     setSongTitle('');
     setSongSourceUrl('');
@@ -1333,6 +1318,8 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
   };
 
   const openSong = (song: SavedSong) => {
+    if (song.id===selectedSongId) return true;
+    if(!confirmSongChange()) return false;
     setSelectedSongId(song.id);
     setSongTitle(song.title);
     setSongSourceUrl(song.sourceUrl || '');
@@ -1343,13 +1330,15 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
     setPreviewedSongSlideIndex(null);
     setEditorSyncKey(key => key + 1);
     setSongSaveMessage('');
+    return true;
   };
 
   const presentSavedSongFromFirstSlide = (song: SavedSong) => {
     const slides = savedSongSlides(song);
     const firstSlideIndex = slides.findIndex(slide => songHtmlToText(slide.html).trim());
     const title = song.title.trim();
-    openSong(song);
+    if (song.id===selectedSongId) {const first=songSlides.findIndex(slide=>songHtmlToText(slide.html).trim());if(first>=0)presentSongSlide(first);return;}
+    if(!openSong(song)) return;
     if (!title) {
       setSongSaveMessage('Add a title before presenting this song.');
       return;
@@ -1370,7 +1359,7 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
   const deleteSong = (song: SavedSong) => {
     if (!window.confirm(`Delete "${song.title}" from the song library?`)) return;
     setSavedSongs(previous => previous.filter(item => item.id !== song.id));
-    if (selectedSongId === song.id) startNewSong();
+    if (selectedSongId === song.id) startNewSong(true);
     setSongSaveMessage(`Deleted "${song.title}".`);
   };
 
@@ -1491,10 +1480,23 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
   const addSongSlide = () => {
     setSongSlides(previous => [...previous, { ...DEFAULT_SONG_SLIDE }]);
     setActiveSlide(songSlides.length);
+    setEditorSyncKey(key=>key+1);
     setSongSaveMessage('');
   };
 
+  const modifySlide = (action: 'up'|'down'|'duplicate'|'remove') => {
+    if (isProjecting && liveSong?.songId===selectedSongId && liveSong?.title===songTitle) return;
+    const next = [...songSlides];
+    const index = Math.max(0,Math.min(activeSlide,next.length-1));
+    let selected=index;
+    if(action==='up' && index>0){[next[index-1],next[index]]=[next[index],next[index-1]];selected=index-1;}
+    if(action==='down'&&index<next.length-1){[next[index+1],next[index]]=[next[index],next[index+1]];selected=index+1;}
+    if(action==='duplicate'){next.splice(index+1,0,{...next[index]});selected=index+1;}
+    if(action==='remove'){if(!window.confirm('Remove the selected slide?'))return;next.splice(index,1);selected=Math.max(0,Math.min(index,next.length-1));}
+    setSongSlides(next.length?next:[{...DEFAULT_SONG_SLIDE}]);setActiveSlide(selected);setPreviewedSongSlideIndex(null);setEditorSyncKey(key=>key+1);setSongSaveMessage('');
+  };
   const loadOnlineHymn = async (resource: OnlineResource) => {
+    if (!confirmSongChange()) return;
     setOnlineResourceLoadingPath(resource.path);
     setOnlineResourcesError('');
     try {
@@ -1693,7 +1695,8 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
           </button>
         )}
 
-        <div className="ml-auto flex shrink-0 items-center gap-2">
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          {sharedTimerDisplay && <TimerVisibilityButtons compact onChange={onTimerVisibilityChange}/>}
           <button type="button" onClick={onOpenDisplaySettings} title="Open shared display and background settings" aria-label="Display and background settings" className="inline-flex h-8 max-w-44 items-center gap-1.5 truncate rounded bg-gray-800 px-2.5 text-[10px] font-semibold text-gray-200 hover:bg-gray-700"><Monitor size={13} className="shrink-0" />{selectedDisplayLabel || 'Assign presentation screen'}</button>
           {innerTab === 'songs' && (
             <button type="button" onClick={() => setShowSongThemePanel(open => !open)} aria-expanded={showSongThemePanel} className={`inline-flex h-8 items-center gap-1.5 rounded px-2.5 text-[10px] font-semibold ${songThemeOverride ? 'bg-violet-800 text-violet-100' : 'bg-gray-800 text-gray-200 hover:bg-gray-700'}`}>
@@ -2110,16 +2113,16 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
       {/* Songs Tab Content */}
       {innerTab === 'songs' && (
         <div className="flex-1 min-h-0 overflow-hidden bg-gray-950">
-          <div className="grid h-full min-h-0 grid-rows-[auto_minmax(0,1fr)] lg:grid-cols-[17rem_minmax(0,1fr)] lg:grid-rows-1">
-            <aside className="flex min-h-0 flex-col border-b border-gray-700 bg-gray-900 p-3 lg:border-b-0 lg:border-r" aria-label="Song resources">
+          <div className="grid h-full min-h-0 grid-rows-[auto_minmax(0,1fr)] lg:grid-cols-[14rem_minmax(0,1fr)] xl:grid-cols-[17rem_minmax(0,1fr)] lg:grid-rows-1">
+            <aside className="flex min-h-0 flex-col border-b border-gray-700 bg-gray-900 p-3 lg:border-b-0 lg:border-r" aria-label="Song library">
               <div className="mb-3 flex items-center justify-between">
                 <div>
-                  <h2 className="text-sm font-bold text-white">Song resources</h2>
+                  <h2 className="text-sm font-bold text-white">Song library</h2>
                   <p className="mt-0.5 text-[11px] text-gray-500">{songSearch.trim() ? `${filteredSongs.length} of ${savedSongs.length} matches` : `${savedSongs.length} songs`}</p>
                 </div>
                 <div className="flex gap-1">
                   <button type="button" onClick={() => { setOnlineResourceType('hymns'); setOnlineResourceSearch(''); setOnlineResourcesError(''); setSelectedManualResource(null); setShowOnlineResources(true); }} title="Browse online hymns and manuals" aria-label="Online resources" className="inline-flex h-9 items-center gap-1.5 rounded border border-gray-700 px-2 text-[10px] font-semibold text-gray-200 hover:bg-gray-800"><Globe size={14} /> Online</button>
-                  <button type="button" onClick={startNewSong} title="New song" aria-label="New song" className="inline-flex h-9 w-9 items-center justify-center rounded bg-blue-600 text-white hover:bg-blue-500"><Plus size={16} /></button>
+                  <button type="button" onClick={()=>startNewSong()} title="New song" aria-label="New song" className="inline-flex h-9 w-9 items-center justify-center rounded bg-blue-600 text-white hover:bg-blue-500"><Plus size={16} /></button>
                 </div>
               </div>
               <div className="relative mb-2 shrink-0">
@@ -2147,21 +2150,22 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
             <main className="grid min-h-0 grid-rows-[auto_minmax(0,1fr)]">
               <header className="flex min-h-12 flex-wrap items-center gap-2 border-b border-gray-800 bg-gray-900 px-3 py-2">
                 <input value={songTitle} onChange={event => { setSongTitle(event.target.value); setSongSaveMessage(''); }} placeholder="Untitled song" aria-label="Song title" className="h-9 min-w-36 flex-1 border-b border-gray-700 bg-transparent px-1 text-sm font-bold text-white outline-none placeholder:text-gray-500 focus:border-cyan-400 sm:max-w-sm" />
-                <span className="hidden text-[11px] text-gray-500 sm:inline">{songSlides.length} slides</span>
-                {songEditorCollapsed && <button type="button" onClick={() => setSongEditorCollapsed(false)} className="inline-flex h-9 items-center gap-1.5 rounded border border-gray-700 px-3 text-xs font-semibold text-gray-200 hover:bg-gray-800"><Settings2 size={13} /> Edit lyrics</button>}
+                <span className="hidden text-[11px] text-gray-500 sm:inline">{songSlides.length} slides</span>{hasUnsavedSong() && <span className="rounded-full bg-amber-950 px-2 py-1 text-[10px] font-semibold text-amber-200">Unsaved edits</span>}
+                <button type="button" onClick={() => setSongEditorCollapsed(value=>!value)} className="inline-flex h-9 items-center gap-1.5 rounded border border-gray-700 px-3 text-xs font-semibold text-gray-200 hover:bg-gray-800"><Settings2 size={13} /> {songEditorCollapsed ? 'Edit lyrics' : 'Hide editor'}</button>
                 {songSourceUrl && <button type="button" onClick={() => { if (window.electronAPI?.openExternalUrl) window.electronAPI.openExternalUrl(songSourceUrl); else window.open(songSourceUrl, '_blank', 'noopener,noreferrer'); }} title="Open song source" aria-label="Open song source" className="inline-flex h-8 w-8 items-center justify-center rounded text-gray-400 hover:bg-gray-800 hover:text-white"><ExternalLink size={14} /></button>}
                 <button type="button" onClick={saveSong} aria-label="Save song" className="inline-flex h-9 items-center gap-1.5 rounded bg-blue-600 px-3 text-xs font-bold text-white hover:bg-blue-500"><Save size={14} /> Save</button>
                 {songSaveMessage && <span role="status" className="basis-full text-[11px] text-emerald-300 sm:basis-auto">{songSaveMessage}</span>}
               </header>
 
-              <div className={`grid min-h-0 overflow-hidden ${songEditorCollapsed ? 'grid-cols-[minmax(0,1fr)]' : 'grid-cols-[minmax(18rem,0.8fr)_minmax(0,1.2fr)]'}`}>
+              <div className={`grid min-h-0 overflow-hidden ${songEditorCollapsed ? 'grid-cols-[minmax(0,1fr)]' : 'grid-cols-[minmax(13rem,0.85fr)_minmax(0,1.15fr)]'}`}>
                 {!songEditorCollapsed && <section className="flex min-h-0 flex-col border-r border-gray-800" aria-label="Full song lyrics editor">
-                  <div className="flex shrink-0 items-center justify-between border-b border-gray-800 px-3 py-2"><div><h3 className="text-xs font-bold text-white">Lyrics</h3><p className="mt-0.5 text-[10px] text-gray-500">Blank lines divide slides · {songSlides.length} total</p></div><div className="flex items-center gap-1"><button type="button" onMouseDown={event => event.preventDefault()} onClick={() => applyRichFormat('bold')} title="Bold selected text" aria-label="Bold selected text" className="h-7 w-8 rounded bg-gray-800 text-sm font-black text-white hover:bg-gray-700">B</button><button type="button" onMouseDown={event => event.preventDefault()} onClick={() => applyRichFormat('italic')} title="Italic selected text" aria-label="Italic selected text" className="h-7 w-8 rounded bg-gray-800 text-sm italic text-white hover:bg-gray-700">I</button><button type="button" onMouseDown={event => event.preventDefault()} onClick={() => applyRichFormat('underline')} title="Underline selected text" aria-label="Underline selected text" className="h-7 w-8 rounded bg-gray-800 text-sm text-white underline hover:bg-gray-700">U</button><label className="flex h-7 items-center gap-1 rounded bg-gray-800 px-1.5 text-[10px] text-gray-300"><span>A</span><input type="color" defaultValue="#ffffff" onChange={event => applyRichFormat('foreColor', event.target.value)} aria-label="Color selected text" className="h-5 w-5 cursor-pointer border-0 bg-transparent p-0" /></label></div></div>
+                  <div className="flex shrink-0 items-center justify-between border-b border-gray-800 px-3 py-2"><div><h3 className="text-xs font-bold text-white">Lyrics</h3><p className="mt-0.5 text-[10px] text-gray-500">Separate verses with a blank line · {songSlides.length} slides</p></div><div className="flex items-center gap-1"><button type="button" onMouseDown={event => event.preventDefault()} onClick={() => applyRichFormat('bold')} title="Bold selected text" aria-label="Bold selected text" className="h-7 w-8 rounded bg-gray-800 text-sm font-black text-white hover:bg-gray-700">B</button><button type="button" onMouseDown={event => event.preventDefault()} onClick={() => applyRichFormat('italic')} title="Italic selected text" aria-label="Italic selected text" className="h-7 w-8 rounded bg-gray-800 text-sm italic text-white hover:bg-gray-700">I</button><button type="button" onMouseDown={event => event.preventDefault()} onClick={() => applyRichFormat('underline')} title="Underline selected text" aria-label="Underline selected text" className="h-7 w-8 rounded bg-gray-800 text-sm text-white underline hover:bg-gray-700">U</button><label className="flex h-7 items-center gap-1 rounded bg-gray-800 px-1.5 text-[10px] text-gray-300"><span>A</span><input type="color" defaultValue="#ffffff" onChange={event => applyRichFormat('foreColor', event.target.value)} aria-label="Color selected text" className="h-5 w-5 cursor-pointer border-0 bg-transparent p-0" /></label></div></div>
                   <ProjectionSurface settings={effectiveProjectionSettings} songText={songDocumentHtml} songStyle={currentSongSlide} editableSong songEditorRef={slideEditorRef} songEditorSyncKey={`${selectedSongId || 'draft'}:${editorSyncKey}`} songPlaceholder="Type or paste the whole song here. Leave a blank line between stanzas to create slides." onSongHtmlChange={handleSlideInput} onSongSelectionChange={rememberSongSelection} className="song-document-surface online-resource-scrollbar h-full w-full min-h-0 flex-1" />
                 </section>}
 
                 <section className="flex min-h-0 flex-col bg-gray-950" aria-label={previewedSongSlideIndex === null ? 'All song slide previews' : 'On-page song preview'}>
-                  <div className="flex shrink-0 items-center justify-between border-b border-gray-800 px-3 py-2"><div><h3 className="text-xs font-bold text-white">{previewedSongSlideIndex === null ? 'Slide previews' : 'On-page preview'}</h3><p className="mt-0.5 text-[10px] text-gray-500">{previewedSongSlideIndex === null ? 'Double-click a lyric or END slide to present it' : 'Preview only · not live · updates as you edit'}</p></div><div className="flex items-center gap-2"><span className="text-[10px] text-gray-500">{songSlides.length + (presentationSlideIndices.length ? 1 : 0)} total</span><button type="button" onClick={addSongSlide} title="Add empty slide" aria-label="Add empty slide" className="inline-flex h-7 w-7 items-center justify-center rounded bg-gray-800 text-gray-200 hover:bg-gray-700"><Plus size={14} /></button></div></div>
+                  <div className="flex shrink-0 items-center justify-between border-b border-gray-800 px-3 py-2"><div><h3 className="text-xs font-bold text-white">{previewedSongSlideIndex === null ? 'Slide previews' : 'On-page preview'}</h3><p className="mt-0.5 text-[10px] text-gray-500">{previewedSongSlideIndex === null ? 'Select a slide, then click Go live. Double-click is a shortcut.' : 'Preview only · not live · updates as you edit'}</p></div><div className="flex items-center gap-2"><span className="text-[10px] text-gray-500">{songSlides.length + (presentationSlideIndices.length ? 1 : 0)} total</span><div role="group" aria-label="Slide view" className="flex rounded border border-slate-700 p-0.5">{(['list','grid'] as const).map(view=><button key={view} type="button" aria-pressed={songSlideView===view} onClick={()=>{setSongSlideView(view);setPreviewedSongSlideIndex(null);}} className={`rounded px-2 py-1 text-[10px] font-bold ${songSlideView===view?'bg-cyan-800 text-white':'text-slate-400'}`}>{view==='list'?'List':'Thumbnails'}</button>)}</div><button type="button" onClick={addSongSlide} title="Add empty slide" aria-label="Add empty slide" className="inline-flex h-7 w-7 items-center justify-center rounded bg-gray-800 text-gray-200 hover:bg-gray-700"><Plus size={14} /></button></div></div>
+                  <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-slate-800 bg-slate-900/80 px-3 py-2"><span className={`mr-auto rounded px-2 py-1 text-xs font-bold ${isSelectedSongLive?'bg-emerald-950 text-emerald-300':'text-slate-400'}`}>{liveSongStatus}</span><button type="button" onClick={()=>setActiveSlide(i=>Math.max(0,i-1))} disabled={activeSlide===0} className="rounded bg-slate-800 px-2 py-2 text-xs disabled:opacity-40">Previous</button><button type="button" onClick={()=>setActiveSlide(i=>Math.min(songSlides.length-1,i+1))} disabled={activeSlide>=songSlides.length-1} className="rounded bg-slate-800 px-2 py-2 text-xs disabled:opacity-40">Next</button><button type="button" onClick={previewActiveSongSlide} disabled={!songHtmlToText(currentSongSlide.html).trim()} className="rounded border border-slate-600 px-3 py-2 text-xs font-bold disabled:opacity-40">Preview</button><button type="button" onClick={presentActiveSongSlide} disabled={!hasValidDisplay||!songTitle.trim()||!songHtmlToText(currentSongSlide.html).trim()} className="rounded bg-emerald-700 px-3 py-2 text-xs font-bold disabled:opacity-40">Go live</button><button type="button" onClick={clearSongOutput} disabled={!isProjecting} className="rounded bg-slate-700 px-3 py-2 text-xs font-bold disabled:opacity-40">Clear output</button></div>
                   {previewedSongSlideIndex !== null && songSlides[previewedSongSlideIndex] ? (
                     <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 overflow-y-auto p-3 sm:p-5">
                       <div className="relative aspect-video w-full max-w-5xl overflow-hidden border border-slate-700 bg-black shadow-xl">
@@ -2177,21 +2181,21 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
                       </div>
                     </div>
                   ) : (
-                  <div className="online-resource-scrollbar grid min-h-0 flex-1 content-start grid-cols-[repeat(auto-fill,minmax(min(100%,220px),1fr))] items-start gap-2 overflow-y-auto p-2" role="list" aria-label="Slides">
-                    {songSlides.map((slide, index) => <div key={index} className={`group relative flex flex-col overflow-hidden border ${activeSlide === index ? 'border-cyan-400 ring-1 ring-cyan-400/50' : 'border-gray-700 hover:border-gray-500'}`}>
-                      <button type="button" onClick={() => jumpToStanza(index)} onDoubleClick={() => presentSongSlide(index)} aria-label={`Select slide ${index + 1}; double-click to present`} title="Click to select and edit; double-click to present this slide" aria-pressed={activeSlide === index} className="block w-full text-left"><div className="aspect-video w-full overflow-hidden"><ProjectionSurface settings={effectiveProjectionSettings} songText={slide.html || 'Empty slide'} songStyle={slide} className="h-full w-full" /></div><span className="flex h-6 items-center justify-between bg-gray-900 px-2 text-[10px] text-gray-300"><span>Slide {String(index + 1).padStart(2, '0')}</span>{liveSong?.title === songTitle && liveSong.songId === selectedSongId && !liveSong.isEnd && liveSong.slide === index && isProjecting && <span className="font-bold text-emerald-300">LIVE</span>}</span></button>
-                      <button type="button" onClick={() => presentSongSlide(index)} disabled={!songTitle.trim() || !songHtmlToText(slide.html).trim()} title={`Present slide ${index + 1}`} aria-label={`Present slide ${index + 1}`} className="absolute right-2 top-2 inline-flex h-7 w-7 items-center justify-center rounded bg-emerald-700 text-white opacity-0 shadow transition-opacity hover:bg-emerald-600 focus:opacity-100 group-hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-40"><Play size={13} /></button>
+                  <div className={`online-resource-scrollbar min-h-0 flex-1 content-start gap-2 overflow-y-auto p-3 ${songSlideView==='grid'?'grid auto-rows-max items-start grid-cols-[repeat(auto-fill,minmax(min(100%,220px),1fr))]':'flex flex-col items-stretch'}`} role="list" aria-label="Slides">
+                    {songSlides.map((slide, index) => <div key={index} className={`group relative min-w-0 w-full shrink-0 self-start flex flex-col overflow-hidden border ${activeSlide === index ? 'border-cyan-400 ring-1 ring-cyan-400/50' : 'border-gray-700 hover:border-gray-500'}`}>
+                      <button type="button" onClick={() => jumpToStanza(index)} onDoubleClick={() => presentSongSlide(index)} aria-label={`Select slide ${index + 1}; double-click to present`} title="Click to select and edit; double-click to present this slide" aria-pressed={activeSlide === index} className="block w-full text-left">{songSlideView==='grid' ? <div className="aspect-video w-full overflow-hidden"><ProjectionSurface settings={effectiveProjectionSettings} songText={slide.html || 'Empty slide'} songStyle={slide} className="h-full w-full" /></div> : <div className="min-h-20 whitespace-pre-wrap break-words bg-slate-900 px-4 py-3 text-sm leading-relaxed text-slate-100">{songHtmlToText(slide.html).trim() || 'Empty slide'}</div>}<span className="flex h-6 items-center justify-between bg-gray-900 px-2 text-[10px] text-gray-300"><span>Slide {String(index + 1).padStart(2, '0')}</span>{liveSong?.title === songTitle && liveSong.songId === selectedSongId && !liveSong.isEnd && liveSong.slide === index && isProjecting && <span className="font-bold text-emerald-300">LIVE</span>}</span></button>
+                      <button type="button" onClick={() => presentSongSlide(index)} disabled={!songTitle.trim() || !songHtmlToText(slide.html).trim()} title={`Present slide ${index + 1}`} aria-label={`Present slide ${index + 1}`} className="mx-2 mb-2 mt-1 self-end inline-flex h-7 items-center justify-center gap-1 rounded bg-emerald-700 px-2 text-xs font-bold text-white hover:bg-emerald-600 disabled:opacity-40"><Play size={13} /> Live</button>
                     </div>)}
-                    {presentationSlideIndices.length > 0 && lastPresentationSlideIndex !== undefined && <div className={`group relative flex flex-col overflow-hidden border ${liveSong?.title === songTitle && liveSong.songId === selectedSongId && liveSong.isEnd && isProjecting ? 'border-emerald-500 ring-1 ring-emerald-500/50' : 'border-gray-700 hover:border-gray-500'}`}>
-                      <button type="button" onClick={() => setActiveSlide(lastPresentationSlideIndex)} onDoubleClick={() => presentSongSlide(songSlides.length)} aria-label="End of song; double-click to present a blank end slide" title="Double-click to project the blank end-of-song slide" aria-pressed={Boolean(liveSong?.isEnd && liveSong.title === songTitle && liveSong.songId === selectedSongId)} className="block w-full text-left"><div className="aspect-video w-full overflow-hidden"><ProjectionSurface settings={effectiveProjectionSettings} songStyle={songSlides[lastPresentationSlideIndex]} className="h-full w-full" /></div><span className="flex h-6 items-center justify-between bg-gray-900 px-2 text-[10px] text-gray-300"><span>END · blank output</span>{liveSong?.title === songTitle && liveSong.songId === selectedSongId && liveSong.isEnd && isProjecting && <span className="font-bold text-emerald-300">LIVE</span>}</span></button>
-                      <button type="button" onClick={() => presentSongSlide(songSlides.length)} disabled={!hasValidDisplay || !songTitle.trim()} title="Present blank end-of-song slide" aria-label="Present blank end-of-song slide" className="absolute right-2 top-2 inline-flex h-7 w-7 items-center justify-center rounded bg-emerald-700 text-white opacity-0 shadow transition-opacity hover:bg-emerald-600 focus:opacity-100 group-hover:opacity-100 disabled:cursor-not-allowed disabled:opacity-40"><Play size={13} /></button>
+                    {presentationSlideIndices.length > 0 && lastPresentationSlideIndex !== undefined && <div className={`group relative min-w-0 w-full shrink-0 self-start flex flex-col overflow-hidden border ${liveSong?.title === songTitle && liveSong.songId === selectedSongId && liveSong.isEnd && isProjecting ? 'border-emerald-500 ring-1 ring-emerald-500/50' : 'border-gray-700 hover:border-gray-500'}`}>
+                      <button type="button" onClick={() => setActiveSlide(lastPresentationSlideIndex)} onDoubleClick={() => presentSongSlide(songSlides.length)} aria-label="End of song; double-click to present a blank end slide" title="Double-click to project the blank end-of-song slide" aria-pressed={Boolean(liveSong?.isEnd && liveSong.title === songTitle && liveSong.songId === selectedSongId)} className="block w-full text-left">{songSlideView==='grid' ? <div className="aspect-video w-full overflow-hidden"><ProjectionSurface settings={effectiveProjectionSettings} songStyle={songSlides[lastPresentationSlideIndex]} className="h-full w-full" /></div> : <div className="min-h-16 bg-slate-900 p-3 text-sm text-slate-400">End song · clear lyrics, keep background</div>}<span className="flex h-6 items-center justify-between bg-gray-900 px-2 text-[10px] text-gray-300"><span>END · blank output</span>{liveSong?.title === songTitle && liveSong.songId === selectedSongId && liveSong.isEnd && isProjecting && <span className="font-bold text-emerald-300">LIVE</span>}</span></button>
+                      <button type="button" onClick={() => presentSongSlide(songSlides.length)} disabled={!hasValidDisplay || !songTitle.trim()} title="Present blank end-of-song slide" aria-label="Present blank end-of-song slide" className="mx-2 mb-2 mt-1 self-end inline-flex h-7 items-center justify-center gap-1 rounded bg-emerald-700 px-2 text-xs font-bold text-white hover:bg-emerald-600 disabled:opacity-40"><Play size={13} /> Live</button>
                     </div>}
                   </div>
                   )}
                   <div className="flex shrink-0 flex-wrap items-center gap-2 border-t border-gray-800 bg-gray-900 px-3 py-2">
-                    <span className="mr-auto text-[10px] font-bold uppercase text-gray-500">{liveSongStatus}</span>
+                    <div role="group" aria-label="Arrange selected slide" className="flex flex-wrap gap-1">{([ ['up','Move up'],['down','Move down'],['duplicate','Duplicate'],['remove','Delete']] as const).map(([action,label])=><button key={action} type="button" onClick={()=>modifySlide(action)} disabled={isSelectedSongLive||(action==='up'&&activeSlide===0)||(action==='down'&&activeSlide===songSlides.length-1)} className="rounded bg-slate-800 px-2 py-1.5 text-xs font-semibold text-slate-200 disabled:opacity-30">{label}</button>)}</div>
                     {presenterCue && <span role="status" aria-live="polite" className={`rounded px-2 py-1 text-[10px] font-bold ${presenterCue === 'finished' ? 'bg-gray-800 text-gray-300' : 'bg-amber-950/60 text-amber-200'}`}>{presenterCue === 'last-slide-next' ? 'NEXT IS THE LAST LYRIC SLIDE' : presenterCue === 'song-ends-next' ? 'NEXT: END OF SONG' : 'SONG FINISHED · BLANK END SLIDE'}</span>}
-                    <span className="text-[10px] text-gray-500">Slide {activeSlide + 1} style</span><button type="button" onClick={() => updateSongSlide(activeSlide,{bold:!currentSongSlide.bold})} aria-label="Toggle slide bold" aria-pressed={currentSongSlide.bold} className={`h-8 w-8 rounded text-sm font-black ${currentSongSlide.bold?'bg-cyan-800 text-white':'bg-gray-800 text-gray-300'}`}>B</button><button type="button" onClick={() => updateSongSlide(activeSlide,{italic:!currentSongSlide.italic})} aria-label="Toggle slide italic" aria-pressed={currentSongSlide.italic} className={`h-8 w-8 rounded text-sm italic ${currentSongSlide.italic?'bg-cyan-800 text-white':'bg-gray-800 text-gray-300'}`}>I</button><label className="flex h-8 items-center gap-1 text-[10px] text-gray-400"><span>Color</span><input type="color" value={currentSongSlide.color} onChange={event=>updateSongSlide(activeSlide,{color:event.target.value})} aria-label="Slide text color" className="h-6 w-7 cursor-pointer border-0 bg-transparent p-0" /></label><select value={currentSongSlide.fontFamily} onChange={event => updateSongSlide(activeSlide, { fontFamily: event.target.value })} aria-label="Slide font" className="h-8 max-w-36 rounded border border-gray-700 bg-gray-950 px-2 text-[10px] text-gray-200">{SONG_FONTS.map(font => <option key={font} value={font}>{font}</option>)}</select><select value={currentSongSlide.fontSize} onChange={event => updateSongSlide(activeSlide, { fontSize: Number(event.target.value) })} aria-label="Slide font size" className="h-8 w-16 rounded border border-gray-700 bg-gray-950 px-1 text-[10px] text-gray-200">{[24,28,32,36,40,44,48,52,56,60,64].map(size => <option key={size} value={size}>{size}px</option>)}</select><label className="flex h-8 items-center gap-1 text-[10px] text-gray-400"><input type="checkbox" checked={currentSongSlide.useGlobalStyle} onChange={event=>updateSongSlide(activeSlide,{useGlobalStyle:event.target.checked})} className="accent-cyan-500" /> Global output</label><button type="button" onClick={previewActiveSongSlide} disabled={!songHtmlToText(currentSongSlide.html).trim()} className="inline-flex h-8 items-center gap-1.5 rounded border border-gray-700 px-3 text-xs font-bold text-gray-200 hover:bg-gray-800 disabled:opacity-40"><Eye size={13} /> Preview</button><button type="button" onClick={presentActiveSongSlide} disabled={!hasValidDisplay || !songTitle.trim() || !songHtmlToText(currentSongSlide.html).trim()} className="inline-flex h-8 items-center gap-1.5 rounded bg-emerald-700 px-3 text-xs font-bold text-white hover:bg-emerald-600 disabled:opacity-40"><Play size={13} /> Present selected</button><button type="button" onClick={clearSongOutput} disabled={!isProjecting} className="inline-flex h-8 items-center gap-1 rounded border border-gray-700 px-2 text-xs font-bold text-gray-200 hover:bg-gray-800 disabled:opacity-40"><X size={13} /> Clear</button>
+                    <span className="text-[10px] text-gray-500">Slide {activeSlide + 1} style</span><button type="button" onClick={() => updateSongSlide(activeSlide,{bold:!currentSongSlide.bold})} aria-label="Toggle slide bold" aria-pressed={currentSongSlide.bold} className={`h-8 w-8 rounded text-sm font-black ${currentSongSlide.bold?'bg-cyan-800 text-white':'bg-gray-800 text-gray-300'}`}>B</button><button type="button" onClick={() => updateSongSlide(activeSlide,{italic:!currentSongSlide.italic})} aria-label="Toggle slide italic" aria-pressed={currentSongSlide.italic} className={`h-8 w-8 rounded text-sm italic ${currentSongSlide.italic?'bg-cyan-800 text-white':'bg-gray-800 text-gray-300'}`}>I</button><label className="flex h-8 items-center gap-1 text-[10px] text-gray-400"><span>Color</span><input type="color" value={currentSongSlide.color} onChange={event=>updateSongSlide(activeSlide,{color:event.target.value})} aria-label="Slide text color" className="h-6 w-7 cursor-pointer border-0 bg-transparent p-0" /></label><select value={currentSongSlide.fontFamily} onChange={event => updateSongSlide(activeSlide, { fontFamily: event.target.value })} aria-label="Slide font" className="h-8 max-w-36 rounded border border-gray-700 bg-gray-950 px-2 text-[10px] text-gray-200">{SONG_FONTS.map(font => <option key={font} value={font}>{font}</option>)}</select><select value={currentSongSlide.fontSize} onChange={event => updateSongSlide(activeSlide, { fontSize: Number(event.target.value) })} aria-label="Slide font size" className="h-8 w-16 rounded border border-gray-700 bg-gray-950 px-1 text-[10px] text-gray-200">{[24,28,32,36,40,44,48,52,56,60,64].map(size => <option key={size} value={size}>{size}px</option>)}</select><label className="flex h-8 items-center gap-1 text-[10px] text-gray-400"><input type="checkbox" checked={currentSongSlide.useGlobalStyle} onChange={event=>updateSongSlide(activeSlide,{useGlobalStyle:event.target.checked})} className="accent-cyan-500" /> Global output</label>
                   </div>
                 </section>
               </div>
@@ -2252,10 +2256,11 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
 
         </div>
       )}
-      <div className={showAutoDetectDrawer ? 'fixed inset-0 z-[120] bg-black/65 backdrop-blur-sm' : 'hidden'} role={showAutoDetectDrawer ? 'presentation' : undefined} aria-hidden={!showAutoDetectDrawer} onMouseDown={event => { if (event.target === event.currentTarget) setShowAutoDetectDrawer(false); }}>
-        <aside className="auto-detect-drawer-panel absolute inset-y-0 right-0 flex w-[min(42rem,calc(100vw-1rem))] flex-col border-l border-slate-700 bg-[#090d13] shadow-2xl shadow-black" role={showAutoDetectDrawer ? 'dialog' : undefined} aria-modal={showAutoDetectDrawer ? true : undefined} aria-label="Auto detect and transcription panel">
+      <div className={showAutoDetectDrawer ? 'fixed inset-0 z-[120] bg-black/65' : 'hidden'} role={showAutoDetectDrawer ? 'presentation' : undefined} aria-hidden={!showAutoDetectDrawer} onMouseDown={event => { if (event.target === event.currentTarget) setShowAutoDetectDrawer(false); }}>
+        <aside className="auto-detect-drawer-panel absolute inset-y-0 right-0 flex w-[min(56rem,calc(100vw-1rem))] flex-col border-l border-slate-700 bg-[#090d13] shadow-2xl shadow-black" role={showAutoDetectDrawer ? 'dialog' : undefined} aria-modal={showAutoDetectDrawer ? true : undefined} aria-label="Auto detect and transcription panel">
           <TranscribeTab
             embedded
+            visible={showAutoDetectDrawer}
             meterGain={peakSensitivity}
             onMeterGainChange={updatePeakSensitivity}
             onClose={() => setShowAutoDetectDrawer(false)}

@@ -1,6 +1,8 @@
+import { useProjectionSettings, projectionFontStack, type ProjectionSettings } from './projectionSettings';
 import React, { useEffect } from 'react';
 
 interface TimerProps {
+  projectionOverride?: ProjectionSettings;
   minutes: number;
   seconds: number;
   isAttention: boolean;
@@ -11,24 +13,25 @@ interface TimerProps {
   backgroundOpacityOverride?: number;
 }
 
-export function Timer({ minutes, seconds, isAttention, isComplete, fullscreen = false, isRunning = false, showTime = true, backgroundOpacityOverride }: TimerProps) {
+export function Timer({ minutes, seconds, isAttention, isComplete, fullscreen = false, isRunning = false, showTime = true, backgroundOpacityOverride, projectionOverride }: TimerProps) {
+  const [sharedProjection] = useProjectionSettings();
+  const projection = projectionOverride || sharedProjection;
   const [scale, setScale] = React.useState(() => {
     const savedSizes = localStorage.getItem('displaySizes');
     if (savedSizes) {
-      const sizes = JSON.parse(savedSizes);
+      const sizes = safeSizes(savedSizes);
       return sizes.timer || 100;
     }
     return 100;
   });
   const [backgroundOpacity, setBackgroundOpacity] = React.useState(80);
-  const [churchLogo, setChurchLogo] = React.useState<string | null>(null);
 
   useEffect(() => {
     const updateSettings = () => {
       const savedSizes = localStorage.getItem('displaySizes');
       if (savedSizes) {
-        const sizes = JSON.parse(savedSizes);
-        setScale(sizes.timer);
+        const sizes = safeSizes(savedSizes);
+        setScale(sizes.timer || 100);
       }
       
       const savedOpacity = localStorage.getItem('backgroundOpacity');
@@ -36,10 +39,7 @@ export function Timer({ minutes, seconds, isAttention, isComplete, fullscreen = 
         setBackgroundOpacity(parseInt(savedOpacity));
       }
       
-      const savedLogo = localStorage.getItem('churchLogo');
-      if (savedLogo) {
-        setChurchLogo(savedLogo);
-      }
+
     };
 
     updateSettings();
@@ -53,7 +53,7 @@ export function Timer({ minutes, seconds, isAttention, isComplete, fullscreen = 
 
   const getFontSize = () => {
     const baseSize = fullscreen ? 25 : 6; // Reduced from 8 for better preview fit
-    const scaledSize = (baseSize * scale) / 100;
+    const scaledSize = (baseSize * scale * projection.fontScale) / 10000;
     return fullscreen ? `min(${scaledSize}vw, 30vw, 50vh)` : `${scaledSize}rem`;
   };
 
@@ -61,15 +61,15 @@ export function Timer({ minutes, seconds, isAttention, isComplete, fullscreen = 
   const totalSeconds = minutes * 60 + seconds;
   const isWarningTime = totalSeconds <= 120 && totalSeconds > 60 && isRunning; // 2 minutes to 1 minute
   const isCriticalTime = totalSeconds <= 60 && totalSeconds > 0 && isRunning; // Below 1 minute
-  const isFlashTime = totalSeconds <= 120 && totalSeconds > 60 && isRunning; // Flash at 2 minutes and below
-  const isBackgroundFlash = totalSeconds <= 60 && totalSeconds > 0 && isRunning; // Background flash at 1 minute
+  const isFlashTime = !projection.reducedMotion && totalSeconds <= 120 && totalSeconds > 60 && isRunning; // Flash at 2 minutes and below
+  const isBackgroundFlash = !projection.reducedMotion && totalSeconds <= 60 && totalSeconds > 0 && isRunning; // Background flash at 1 minute
   
   // Get timer color based on time remaining
   const getTimerColor = () => {
-    if (!isRunning) return '#ffffff'; // White when not running
-    if (isCriticalTime) return '#ef4444'; // Red
-    if (isWarningTime) return '#eab308'; // Yellow
-    return '#84cc16'; // Lemon/Lime green
+    if (!isRunning) return projection.textColor; // White when not running
+    if (isCriticalTime) return projection.timerCriticalColor; // Red
+    if (isWarningTime) return projection.timerWarningColor; // Yellow
+    return projection.timerNormalColor; // Lemon/Lime green
   };
 
   return (
@@ -79,8 +79,8 @@ export function Timer({ minutes, seconds, isAttention, isComplete, fullscreen = 
         className={`
           absolute inset-0 z-[2] flex items-center justify-center font-bold
           transition-all duration-500 ease-in-out
-          ${isAttention ? 'animate-[attention_0.4s_ease-in-out_5]' : ''}
-          ${isComplete ? 'animate-[timerComplete_0.5s_ease-in-out_5]' : ''}
+          ${isAttention && !projection.reducedMotion ? 'animate-[attention_0.4s_ease-in-out_5]' : ''}
+          ${isComplete && !projection.reducedMotion ? 'animate-[timerComplete_0.5s_ease-in-out_5]' : ''}
           ${isBackgroundFlash ? 'animate-lastMinute' : ''}
           text-white pointer-events-none
         `}
@@ -94,6 +94,9 @@ export function Timer({ minutes, seconds, isAttention, isComplete, fullscreen = 
           `}
           style={{ 
             fontSize: getFontSize(),
+            fontFamily: projectionFontStack(projection.fontFamily),
+            fontVariantNumeric: 'tabular-nums',
+            fontWeight: projection.bold ? 700 : 400,
             maxWidth: '96vw',
             whiteSpace: 'nowrap',
             color: getTimerColor(),
@@ -104,19 +107,8 @@ export function Timer({ minutes, seconds, isAttention, isComplete, fullscreen = 
         </div>}
       </div>
       
-      {/* Church Logo Display */}
-      {churchLogo && (
-        <div className="absolute top-4 left-4 z-10">
-          <img 
-            src={churchLogo} 
-            alt="Church Logo" 
-            className="max-h-16 max-w-32 object-contain opacity-90"
-            style={{
-              filter: 'drop-shadow(2px 2px 4px rgba(0,0,0,0.8))'
-            }}
-          />
-        </div>
-      )}
+
     </div>
   );
 }
+const safeSizes = (raw: string): {timer?: number} => { try { return JSON.parse(raw) || {}; } catch { return {}; } };

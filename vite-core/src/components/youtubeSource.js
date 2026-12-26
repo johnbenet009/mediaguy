@@ -9,6 +9,8 @@ export function parseYouTubeSource(input) {
         return null;
     }
 
+    if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.port) return null;
+
     const hostname = url.hostname.toLowerCase().replace(/^www\./, '');
     const isYouTube = hostname === 'youtube.com' || hostname === 'm.youtube.com' ||
         hostname === 'youtube-nocookie.com' || hostname === 'youtu.be';
@@ -28,30 +30,32 @@ export function parseYouTubeSource(input) {
         if (['embed', 'shorts', 'live'].includes(segments[0])) videoId = segments[1] || '';
     }
 
-    const validId = value => /^[A-Za-z0-9_-]{6,}$/.test(value);
-    videoId = validId(videoId) ? videoId : '';
-    playlistId = validId(playlistId) ? playlistId : '';
+    videoId = /^[A-Za-z0-9_-]{11}$/.test(videoId) ? videoId : '';
+    playlistId = /^[A-Za-z0-9_-]{6,150}$/.test(playlistId) ? playlistId : '';
     if (!videoId && !playlistId) return null;
 
     return { videoId, playlistId };
 }
 
-export function buildYouTubeEmbedUrl(input, loopMode = 'none', muted = true) {
+export function buildYouTubeEmbedUrl(input, loopMode = 'none', muted = true, options = {}) {
     const parsed = parseYouTubeSource(input);
     if (!parsed) return '';
 
     const loop = loopMode === 'one' || loopMode === 'all';
     const params = new URLSearchParams({
-        autoplay: '1',
+        autoplay: options.autoplay === false ? '0' : '1',
         mute: muted ? '1' : '0',
         playsinline: '1',
         rel: '0',
         loop: loop ? '1' : '0',
-        origin: 'https://mediaguy.app',
     });
-
-    if (parsed.playlistId) params.set('list', parsed.playlistId);
-    if (parsed.videoId && loop) params.set('playlist', parsed.videoId);
+    if (options.origin && /^https?:\/\//.test(options.origin)) params.set('origin', options.origin);
+    if (parsed.playlistId && (loopMode !== 'one' || !parsed.videoId)) {
+        params.set('listType', 'playlist');
+        params.set('list', parsed.playlistId);
+    } else if (parsed.videoId && loop) {
+        params.set('playlist', parsed.videoId);
+    }
 
     const path = parsed.videoId || 'videoseries';
     return `https://www.youtube.com/embed/${path}?${params.toString()}`;

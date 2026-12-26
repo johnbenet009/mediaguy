@@ -1,3 +1,5 @@
+import { SocialPlanner } from './SocialPlanner';
+import { TranscriptTools } from './TranscriptTools';
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Activity, AlertTriangle, Check, Copy, Download, Loader2, Mic, MicOff, Settings2, Sparkles, Square, Volume2, X, Wifi, WifiOff, ImagePlus, Archive, Eye, ChevronLeft, ChevronRight, Search, ArrowDown, ArrowUp, Cable, ShieldCheck, Facebook, Clock, Keyboard, FileJson, FileText, RefreshCw } from 'lucide-react';
@@ -20,6 +22,7 @@ type DetectedBibleReference = { book: string; chapter: number; verse: number; la
 type LiveStatus = { isListening: boolean; inputLevel: number; internetStatus: 'unchecked' | 'checking' | 'online' | 'offline'; status: string };
 interface TranscribeTabProps {
   embedded?: boolean;
+  visible?: boolean;
   onClose?: () => void;
   bibleAutoDetectEnabled?: boolean;
   onBibleAutoDetectChange?: (enabled: boolean) => void;
@@ -274,92 +277,53 @@ const parseSocialPlanEntries = (analysis: string) => {
   return uniqueDays;
 };
 
-const makeSocialGraphic = (day: number, headline: string, attribution: string, designIndex: number, churchName: string, socialMedia: string, logoDataUrl: string | null): SocialGraphic => {
+const makeSocialGraphic = async (day: number, headline: string, attribution: string, designIndex: number, churchName: string, socialMedia: string, logoDataUrl: string | null, format: 'feed'|'story'): Promise<SocialGraphic> => {
   const canvas = document.createElement('canvas');
   canvas.width = 1080;
-  canvas.height = 1920;
+  canvas.height = format==='feed'?1350:1920;
+  const h=canvas.height;
   const context = canvas.getContext('2d');
   if (!context) throw new Error('Could not create the graphic canvas.');
-
-  const theme = GRAPHIC_THEMES[designIndex % GRAPHIC_THEMES.length];
-  const layout = designIndex % 5;
-  context.fillStyle = theme.background;
-  context.fillRect(0, 0, canvas.width, canvas.height);
-  context.fillStyle = theme.paper;
-  if (layout === 0) context.fillRect(74, 170, 932, 1580);
-  else if (layout === 1) context.fillRect(110, 190, 860, 1540);
-  else if (layout === 2) context.fillRect(70, 250, 940, 1420);
-  else if (layout === 3) context.fillRect(125, 160, 830, 1600);
-  else context.fillRect(88, 210, 904, 1500);
-  context.fillStyle = theme.accent;
-  if (layout === 0) context.fillRect(74, 170, 932, 18);
-  else if (layout === 1) context.fillRect(110, 190, 16, 1540);
-  else if (layout === 2) context.fillRect(70, 250, 940, 12);
-  else if (layout === 3) context.fillRect(125, 160, 830, 18);
-  else context.fillRect(88, 210, 12, 1500);
-
-  context.textAlign = 'center';
-  context.textBaseline = 'middle';
-  context.fillStyle = theme.accent;
-  context.font = `${layout === 2 ? '800 28px Arial, sans-serif' : '700 30px Arial, sans-serif'}`;
-  context.fillText(`SERMON NOTES     /     ${String(day).padStart(2, '0')}`, 540, layout === 2 ? 385 : 338, 790);
-
-  if (layout === 2) {
-    context.strokeStyle = theme.accent;
-    context.lineWidth = 8;
-    context.beginPath();
-    context.arc(540, 930, 365, 0, Math.PI * 2);
-    context.stroke();
-  } else if (layout === 4) {
-    context.fillStyle = theme.accent;
-    context.globalAlpha = 0.12;
-    context.beginPath();
-    context.arc(830, 450, 250, 0, Math.PI * 2);
-    context.fill();
-    context.globalAlpha = 1;
-  }
-
-  context.fillStyle = theme.ink;
-  let fontSize = layout === 3 ? 76 : 84;
-  let lines: string[] = [];
+  const theme=GRAPHIC_THEMES[designIndex%GRAPHIC_THEMES.length];
+  const layout=designIndex%5;
+  context.fillStyle=theme.background;
+  context.fillRect(0,0,1080,h);
+  context.fillStyle=theme.paper;
+  context.fillRect(64,64,952,h-128);
+  context.fillStyle=theme.accent;
+  context.fillRect(64,64,layout===1?14:952,layout===1?h-128:12);
+  context.textAlign='center';
+  context.textBaseline='middle';
+  context.font='700 32px Arial, sans-serif';
+  context.fillText('SERMON NOTES  /  DAY '+day,540,150,850);
+  let size=92;
+  let lines:string[]=[];
   do {
-    context.font = `${layout === 1 ? '700' : '800'} ${fontSize}px ${layout === 4 ? 'Georgia, serif' : 'Arial, sans-serif'}`;
-    lines = wrapCanvasText(context, headline, layout === 1 ? 680 : 738);
-    if (lines.length <= 6 && Math.max(...lines.map(line => context.measureText(line).width)) <= (layout === 1 ? 680 : 738)) break;
-    fontSize -= 4;
-  } while (fontSize > 48);
-
-  const lineHeight = Math.round(fontSize * 1.22);
-  const startY = 930 - ((lines.length - 1) * lineHeight) / 2;
-  lines.forEach((line, index) => context.fillText(line, layout === 1 ? 570 : 540, startY + index * lineHeight, 740));
-
-  context.fillStyle = theme.accent;
-  context.fillRect(layout === 3 ? 474 : 170, 1420, layout === 3 ? 132 : 210, 8);
-  context.fillStyle = theme.muted;
-  context.font = '500 31px Arial, sans-serif';
-  const attributionLines = wrapCanvasText(context, attribution, 740);
-  attributionLines.slice(0, 3).forEach((line, index) => context.fillText(line, 540, 1510 + index * 48, 740));
-
-  const footerY = 1760;
-  if (logoDataUrl) {
-    const logoImg = new Image();
-    logoImg.src = logoDataUrl;
-    const logoSize = 80;
-    const logoX = 540 - logoSize / 2;
-    context.drawImage(logoImg, logoX, footerY - logoSize - 10, logoSize, logoSize);
+    context.font='800 '+size+'px '+(layout===4?'Georgia, serif':'Arial, sans-serif');
+    lines=wrapCanvasText(context,headline,820);
+    if(lines.length*size*1.18<h*0.42 && lines.every(line=>context.measureText(line).width<=820))break;
+    size-=3;
+  }while(size>=28);
+  if(size<28)throw new Error('Day '+day+' headline is too long. Shorten it in the draft.');
+  context.fillStyle=theme.ink;
+  const lineHeight=size*1.18;
+  lines.forEach((line,i)=>context.fillText(line,540,h*0.42+(i-(lines.length-1)/2)*lineHeight,820));
+  context.fillStyle=theme.accent;
+  context.fillRect(470,h*0.69,140,6);
+  context.font='500 30px Arial, sans-serif';
+  context.fillStyle=theme.muted;
+  const attributionLines=wrapCanvasText(context,attribution,820);
+  attributionLines.slice(0,3).forEach((line,i)=>context.fillText(line,540,h*0.74+i*36,820));
+  if(logoDataUrl){
+    const logo=new Image();
+    logo.src=logoDataUrl;
+    try{await logo.decode();const scale=Math.min(70/logo.naturalWidth,70/logo.naturalHeight);const w=logo.naturalWidth*scale,lh=logo.naturalHeight*scale;context.drawImage(logo,540-w/2,h-188-lh/2,w,lh);}catch{throw new Error('Church logo could not be loaded. Choose another image.');}
   }
-  
-  context.fillStyle = theme.muted;
-  context.font = '600 24px Arial, sans-serif';
-  if (churchName) {
-    context.fillText(churchName, 540, footerY + (logoDataUrl ? 10 : 0), 900);
-  }
-  if (socialMedia) {
-    context.font = '400 20px Arial, sans-serif';
-    context.fillText(socialMedia, 540, footerY + (churchName ? 40 : (logoDataUrl ? 10 : 0)) + 10, 900);
-  }
-
-  return { day, headline, attribution, dataUrl: canvas.toDataURL('image/png') };
+  context.font='700 25px Arial, sans-serif';
+  if(churchName)context.fillText(churchName,540,h-132,850);
+  context.font='400 22px Arial, sans-serif';
+  if(socialMedia)context.fillText(socialMedia,540,h-98,850);
+  return {day,headline,attribution,dataUrl:canvas.toDataURL('image/jpeg',0.92)};
 };
 
 const AiSetupNotice: React.FC<{ message: string; onOpenSettings: () => void }> = ({ message, onOpenSettings }) => {
@@ -391,6 +355,7 @@ const AiSetupNotice: React.FC<{ message: string; onOpenSettings: () => void }> =
 
 export const TranscribeTab: React.FC<TranscribeTabProps> = ({
   embedded = false,
+  visible = true,
   onClose,
   bibleAutoDetectEnabled: controlledBibleAutoDetectEnabled,
   onBibleAutoDetectChange,
@@ -398,6 +363,7 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
   meterGain: controlledMeterGain,
   onMeterGainChange,
 }) => {
+  const [showLiveCaptions, setShowLiveCaptions] = useState(false);
   const [transcript, setTranscript] = useState(readSavedTranscript);
   const [detectedBibleReference, setDetectedBibleReference] = useState<DetectedBibleReference | null>(null);
   const [bibleReferenceIndex, setBibleReferenceIndex] = useState<BibleReferenceIndex>(() => defaultBibleReferenceIndex as BibleReferenceIndex);
@@ -450,16 +416,8 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
   const [searchMatchIndex, setSearchMatchIndex] = useState(-1);
   const [userScrolledUp, setUserScrolledUp] = useState(false);
   const [transcriptChunks, setTranscriptChunks] = useState<string[]>([]);
-  const [metaAppId, setMetaAppId] = useState(() => localStorage.getItem('metaAppId') || '');
-  const [metaAppSecret, setMetaAppSecret] = useState(() => localStorage.getItem('metaAppSecret') || '');
-  const [metaPageId, setMetaPageId] = useState(() => localStorage.getItem('metaPageId') || '');
-  const [metaPageToken, setMetaPageToken] = useState(() => localStorage.getItem('metaPageToken') || '');
-  const [metaIgUserId, setMetaIgUserId] = useState(() => localStorage.getItem('metaIgUserId') || '');
-  const [metaAccounts, setMetaAccounts] = useState<Array<{id: string; name: string; access_token: string; instagram_business_account?: {id: string}}>>([]);
-  const [metaConnected, setMetaConnected] = useState(false);
-  const [metaConnecting, setMetaConnecting] = useState(false);
-  const [metaError, setMetaError] = useState('');
-  const [metaScheduling, setMetaScheduling] = useState<Record<number, boolean>>({});
+  const [workspaceTab,setWorkspaceTab]=useState<'transcript'|'social'>('transcript');
+  const [graphicFormat,setGraphicFormat]=useState<'feed'|'story'>('feed');
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [activeSettingsTab, setActiveSettingsTab] = useState<'ai' | 'meta' | 'branding' | 'general' | 'shortcuts'>('ai');
   const [aiProvider, setAiProvider] = useState<'copilot' | 'gemini' | 'openai' | 'openrouter'>('copilot');
@@ -489,7 +447,7 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
   const animationRef = useRef<number | null>(null);
   const meterGainRef = useRef(meterGain);
   const inputDbRef = useRef(inputDb);
-  inputDbRef.current = inputDb;
+
   const isPreparingRef = useRef(isPreparing);
   isPreparingRef.current = isPreparing;
   const lastSpeechResultAtRef = useRef(Date.now());
@@ -501,7 +459,7 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
   const transcriptionAttemptRef = useRef(0);
   const liveStatusCallbackRef = useRef(onLiveStatusChange);
   liveStatusCallbackRef.current = onLiveStatusChange;
-  const metaOAuthCallbackRef = useRef<(code: string) => void>(() => undefined);
+
   const checkInternetRef = useRef<() => void>(() => undefined);
   const customVocabularyRef = useRef(customVocabulary);
   customVocabularyRef.current = customVocabulary;
@@ -593,7 +551,7 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
 
   useEffect(() => {
     if (!userScrolledUp) {
-      transcriptEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+      transcriptEndRef.current?.scrollIntoView({ behavior: 'auto', block: 'end' });
     }
   }, [transcript, interim, userScrolledUp]);
 
@@ -606,11 +564,12 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
     const previousScannedTranscript = lastScannedTranscriptRef.current;
     const transcriptWasReplaced = !transcript.startsWith(previousScannedTranscript);
     const previousLength = transcriptWasReplaced ? 0 : previousScannedTranscript.length;
-    const references = findAllBibleReferences(transcript, bibleReferenceIndex, bibleReferenceContextRef.current ?? undefined);
+    const scanStart = Math.max(0, previousLength - 250);
+    const references = findAllBibleReferences(transcript.slice(scanStart), bibleReferenceIndex, bibleReferenceContextRef.current ?? undefined);
     lastScannedTranscriptRef.current = transcript;
 
     for (const reference of references) {
-      if (reference.endIndex > previousLength) {
+      if (reference.endIndex + scanStart > previousLength) {
         bibleReferenceContextRef.current = { book: reference.book, chapter: reference.chapter };
         setDetectedBibleReference({ book: reference.book, chapter: reference.chapter, verse: reference.verse, label: reference.label });
         window.dispatchEvent(new CustomEvent('stage-timer-bible-suggestion', { detail: reference }));
@@ -651,20 +610,6 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
     window.addEventListener('keydown', closeOnEscape);
     return () => window.removeEventListener('keydown', closeOnEscape);
   }, [previewGraphic, socialGraphics]);
-
-  useEffect(() => {
-    const handleMessage = (event: MessageEvent) => {
-      if (event.origin !== window.location.origin) return;
-      if (event.data.type === 'META_OAUTH_CODE') {
-        void metaOAuthCallbackRef.current(event.data.code);
-      } else if (event.data.type === 'META_OAUTH_ERROR') {
-        setMetaError(event.data.error || 'Meta connection failed');
-        setMetaConnecting(false);
-      }
-    };
-    window.addEventListener('message', handleMessage);
-    return () => window.removeEventListener('message', handleMessage);
-  }, []);
 
   useEffect(() => {
     meterGainRef.current = meterGain;
@@ -798,13 +743,22 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
 
   useEffect(() => () => {
     void window.electronAPI?.stopChromeSpeechRecognition?.().catch(error => console.error('Could not stop speech recognition during cleanup:', error));
-    if (animationRef.current !== null) cancelAnimationFrame(animationRef.current);
+    if (animationRef.current !== null) window.clearTimeout(animationRef.current);
     if (networkCheckIntervalRef.current) clearInterval(networkCheckIntervalRef.current);
     if (restartTimeoutRef.current) clearTimeout(restartTimeoutRef.current);
     streamRef.current?.getTracks().forEach(track => track.stop());
     void audioContextRef.current?.close().catch(() => undefined);
   }, []);
 
+  useEffect(() => {
+    const entries = [['geminiApiKey', window.electronAPI?.saveGeminiKey], ['openaiApiKey', window.electronAPI?.saveOpenAIKey], ['openrouterApiKey', window.electronAPI?.saveOpenRouterKey]] as const;
+    for (const [key, save] of entries) {
+      const legacy = localStorage.getItem(key);
+      if (legacy && save) void save(legacy).then(result => { if (result.ok) localStorage.removeItem(key); }).catch(() => undefined);
+    }
+  }, []);
+  const meterVisibleRef = useRef(visible);
+  meterVisibleRef.current = visible;
   const startMeter = async () => {
     if (streamRef.current) return;
     let stream: MediaStream | null = null;
@@ -836,16 +790,16 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
           sum += normalized * normalized;
         }
         const rms = Math.sqrt(sum / samples.length) * meterGainRef.current;
-        setInputLevel(Math.min(1, rms * 3.4));
+        if (meterVisibleRef.current) setInputLevel(Math.min(1, rms * 3.4));
         const rawRms = Math.sqrt(sum / samples.length);
         const decibels = rawRms > 0 ? Math.max(-60, Math.round(20 * Math.log10(rawRms))) : -60;
         inputDbRef.current = decibels;
-        setInputDb(decibels);
-        animationRef.current = requestAnimationFrame(sample);
+        if (meterVisibleRef.current) setInputDb(decibels);
+        animationRef.current = window.setTimeout(sample, 100);
       };
       sample();
     } catch (error) {
-      if (animationRef.current !== null) cancelAnimationFrame(animationRef.current);
+      if (animationRef.current !== null) window.clearTimeout(animationRef.current);
       animationRef.current = null;
       stream?.getTracks().forEach(track => track.stop());
       streamRef.current = null;
@@ -861,7 +815,7 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
   };
 
   const stopMeter = () => {
-    if (animationRef.current !== null) cancelAnimationFrame(animationRef.current);
+    if (animationRef.current !== null) window.clearTimeout(animationRef.current);
     animationRef.current = null;
     streamRef.current?.getTracks().forEach(track => track.stop());
     streamRef.current = null;
@@ -1130,6 +1084,7 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
       const result: { text: string; provider?: string } | undefined = await window.electronAPI?.analyzeChurchTranscript?.({ transcript });
       if (!result?.text) throw new Error('The analysis did not return any content.');
       setAnalysis(result.text);
+      setWorkspaceTab("social");
       if (result.provider) {
         console.log(`[AI] Analysis completed using ${result.provider}`);
       }
@@ -1139,6 +1094,10 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
       setIsAnalyzing(false);
     }
   };
+
+  useEffect(() => {
+    window.electronAPI?.remotePublish?.({ caption: { enabled: showLiveCaptions, text: interim || transcript.slice(-180) } });
+  }, [showLiveCaptions, interim, transcript]);
 
   const downloadTranscript = () => {
     const blob = new Blob([transcript], { type: 'text/plain;charset=utf-8' });
@@ -1204,7 +1163,7 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
 
       const graphics: SocialGraphic[] = [];
       for (const [index, item] of source.entries()) {
-        graphics.push(makeSocialGraphic(item.day, item.headline, attribution, designIndex, churchName, socialMedia, churchLogo));
+        graphics.push(await makeSocialGraphic(item.day, item.headline, attribution, designIndex, churchName, socialMedia, churchLogo, graphicFormat));
         setGraphicsProgress(index + 1);
         await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
       }
@@ -1222,7 +1181,7 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
   const downloadGraphic = (graphic: SocialGraphic) => {
     const anchor = document.createElement('a');
     anchor.href = graphic.dataUrl;
-    anchor.download = `sermon-social-day-${graphic.day}.png`;
+    anchor.download = `sermon-social-day-${graphic.day}.jpg`;
     anchor.click();
   };
 
@@ -1243,7 +1202,7 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
     setIsZipping(true);
     try {
       const zip = new JSZip();
-      selected.forEach(graphic => zip.file(`sermon-social-day-${graphic.day}.png`, graphic.dataUrl.split(',')[1], { base64: true }));
+      selected.forEach(graphic => zip.file(`sermon-social-day-${graphic.day}.jpg`, graphic.dataUrl.split(',')[1], { base64: true }));
       const archive = await zip.generateAsync({ type: 'blob' });
       const url = URL.createObjectURL(archive);
       const anchor = document.createElement('a');
@@ -1258,95 +1217,18 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
     }
   };
 
-  const saveMetaConfig = (key: string, value: string) => {
-    localStorage.setItem(key, value);
-  };
-
-  const saveAiConfig = async (key: string, value: string) => {
-    localStorage.setItem(key, value);
-    if (key === 'geminiApiKey') await saveGeminiKey(value);
-    else if (key === 'openaiApiKey') await saveOpenAIKey(value);
-    else if (key === 'openrouterApiKey') await saveOpenRouterKey(value);
-  };
-
-  const exchangeForLongLivedToken = async (shortLivedToken: string): Promise<string> => {
-    const response = await fetch(`https://graph.facebook.com/v19.0/oauth/access_token?grant_type=fb_exchange_token&client_id=${metaAppId}&client_secret=${metaAppSecret}&fb_exchange_token=${shortLivedToken}`);
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.error?.message || 'Failed to exchange token');
-    return data.access_token;
-  };
-
-  const fetchUserPages = async (userToken: string) => {
-    const response = await fetch(`https://graph.facebook.com/v19.0/me/accounts?access_token=${userToken}&fields=id,name,access_token,instagram_business_account{id}`);
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.error?.message || 'Failed to fetch pages');
-    return data.data || [];
-  };
-
-  const handleMetaOAuthCallback = async (code: string) => {
-    setMetaConnecting(true);
-    setMetaError('');
-    try {
-      const redirectUri = `${window.location.origin}/#/meta-callback`;
-      const response = await fetch(`https://graph.facebook.com/v19.0/oauth/access_token?client_id=${metaAppId}&client_secret=${metaAppSecret}&redirect_uri=${encodeURIComponent(redirectUri)}&code=${code}`);
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.error?.message || 'Failed to get access token');
-      
-      const shortLivedToken = data.access_token;
-      const longLivedToken = await exchangeForLongLivedToken(shortLivedToken);
-      saveMetaConfig('metaUserToken', longLivedToken);
-      
-      const pages = await fetchUserPages(longLivedToken);
-      setMetaAccounts(pages);
-      if (pages.length > 0) {
-        const firstPage = pages[0];
-        saveMetaConfig('metaPageId', firstPage.id);
-        saveMetaConfig('metaPageToken', firstPage.access_token);
-        setMetaPageId(firstPage.id);
-        setMetaPageToken(firstPage.access_token);
-        if (firstPage.instagram_business_account) {
-          saveMetaConfig('metaIgUserId', firstPage.instagram_business_account.id);
-          saveMetaConfig('metaIgToken', firstPage.access_token);
-          setMetaIgUserId(firstPage.instagram_business_account.id);
-        }
-      }
-      setMetaConnected(true);
-    } catch (cause) {
-      setMetaError(cause instanceof Error ? cause.message : 'Meta connection failed');
-    } finally {
-      setMetaConnecting(false);
-    }
-  };
-  metaOAuthCallbackRef.current = (code) => { void handleMetaOAuthCallback(code); };
-
-  const initiateMetaOAuth = () => {
-    if (!metaAppId || !metaAppSecret) {
-      setMetaError('Please configure Meta App ID and App Secret first');
-      return;
-    }
-    const scope = 'pages_show_list,pages_read_engagement,instagram_basic,instagram_content_publish,business_management';
-    const redirectUri = `${window.location.origin}/#/meta-callback`;
-    const authUrl = `https://www.facebook.com/v19.0/dialog/oauth?client_id=${metaAppId}&redirect_uri=${encodeURIComponent(redirectUri)}&scope=${encodeURIComponent(scope)}&response_type=code`;
-    window.open(authUrl, 'meta-oauth', 'width=600,height=700');
-  };
-
-  const selectMetaAccount = (account: {id: string; name: string; access_token: string; instagram_business_account?: {id: string}}) => {
-    saveMetaConfig('metaPageId', account.id);
-    saveMetaConfig('metaPageToken', account.access_token);
-    setMetaPageId(account.id);
-    setMetaPageToken(account.access_token);
-    if (account.instagram_business_account) {
-      saveMetaConfig('metaIgUserId', account.instagram_business_account.id);
-      setMetaIgUserId(account.instagram_business_account.id);
-    }
-  };
-
+  useEffect(() => {
+    for (const key of ['metaAppSecret','metaPageToken','metaUserToken','metaIgToken']) localStorage.removeItem(key);
+  }, []);
   // --- AI Provider Key Handlers ---
   const saveGeminiKey = async (key: string) => {
     setGeminiApiKey(key);
-    localStorage.setItem('geminiApiKey', key);
+    
     try {
-      await window.electronAPI?.saveGeminiKey?.(key);
+      if (!key.trim()) return;
+      const result = await window.electronAPI?.saveGeminiKey?.(key);
+      if (!result?.ok) throw new Error(result?.error || 'Secure storage unavailable');
+      localStorage.removeItem('geminiApiKey');
     } catch (e) {
       console.error('Failed to save Gemini key:', e);
     }
@@ -1354,9 +1236,12 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
 
   const saveOpenAIKey = async (key: string) => {
     setOpenaiApiKey(key);
-    localStorage.setItem('openaiApiKey', key);
+    
     try {
-      await window.electronAPI?.saveOpenAIKey?.(key);
+      if (!key.trim()) return;
+      const result = await window.electronAPI?.saveOpenAIKey?.(key);
+      if (!result?.ok) throw new Error(result?.error || 'Secure storage unavailable');
+      localStorage.removeItem('openaiApiKey');
     } catch (e) {
       console.error('Failed to save OpenAI key:', e);
     }
@@ -1364,9 +1249,12 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
 
   const saveOpenRouterKey = async (key: string) => {
     setOpenrouterApiKey(key);
-    localStorage.setItem('openrouterApiKey', key);
+    
     try {
-      await window.electronAPI?.saveOpenRouterKey?.(key);
+      if (!key.trim()) return;
+      const result = await window.electronAPI?.saveOpenRouterKey?.(key);
+      if (!result?.ok) throw new Error(result?.error || 'Secure storage unavailable');
+      localStorage.removeItem('openrouterApiKey');
     } catch (e) {
       console.error('Failed to save OpenRouter key:', e);
     }
@@ -1397,7 +1285,7 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
   const exportSettings = async () => {
     try {
       const data = await window.electronAPI?.exportSettings?.();
-      if (data) {
+      if (data?.settings) {
         const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
         const url = URL.createObjectURL(blob);
         const anchor = document.createElement('a');
@@ -1415,7 +1303,8 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
     try {
       const text = await file.text();
       const data = JSON.parse(text);
-      await window.electronAPI?.importSettings?.(data);
+      const result = await window.electronAPI?.importSettings?.(data);
+      if (!result?.ok) throw new Error(result?.error || 'Settings restore failed.');
       // Reload provider status
       const status = await window.electronAPI?.getAiProviderStatus?.();
       if (status) {
@@ -1482,52 +1371,6 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
     if (highContrast) document.documentElement.classList.add('high-contrast');
     else document.documentElement.classList.remove('high-contrast');
   }, [highContrast, fontScale]);
-
-  const scheduleToMeta = async (graphic: SocialGraphic, publishNow: boolean = false) => {
-    if (!metaPageToken || (!metaPageId && !metaIgUserId)) {
-      setMetaError('Please connect a Facebook Page or Instagram account first');
-      return;
-    }
-    
-    setMetaScheduling(prev => ({ ...prev, [graphic.day]: true }));
-    setMetaError('');
-    
-    try {
-      const base64Data = graphic.dataUrl.split(',')[1];
-      const blob = await (await fetch(`data:image/png;base64,${base64Data}`)).blob();
-      const formData = new FormData();
-      formData.append('source', blob, `sermon-day-${graphic.day}.png`);
-      formData.append('caption', `${graphic.headline}\n\n${graphic.attribution}\n\n#SermonNotes #ChurchMedia`);
-      formData.append('access_token', metaPageToken);
-      
-      if (publishNow) {
-        formData.append('published', 'true');
-      } else {
-        const scheduleTime = Math.floor(Date.now() / 1000) + 3600; // 1 hour from now
-        formData.append('published', 'false');
-        formData.append('scheduled_publish_time', String(scheduleTime));
-      }
-
-      let endpoint = `https://graph.facebook.com/v19.0/${metaPageId}/photos`;
-      const igToken = localStorage.getItem('metaIgToken');
-      if (metaIgUserId && igToken) {
-        endpoint = `https://graph.facebook.com/v19.0/${metaIgUserId}/media`;
-        formData.append('media_type', 'IMAGE');
-        formData.append('access_token', igToken);
-      }
-
-      const response = await fetch(endpoint, { method: 'POST', body: formData });
-      const data = await response.json();
-      
-      if (!response.ok) throw new Error(data.error?.message || 'Failed to schedule post');
-      
-      alert(`Successfully ${publishNow ? 'posted' : 'scheduled'} Day ${graphic.day} graphic!`);
-    } catch (cause) {
-      setMetaError(cause instanceof Error ? cause.message : 'Failed to schedule post');
-    } finally {
-      setMetaScheduling(prev => ({ ...prev, [graphic.day]: false }));
-    }
-  };
 
   const db = inputDb;
   const normalizedSearch = searchQuery.trim().toLocaleLowerCase();
@@ -1634,7 +1477,7 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
       <section className={embedded ? 'flex h-full min-h-0 flex-col overflow-hidden' : 'flex min-h-[68vh] flex-col overflow-hidden border border-slate-700 bg-[#090d13] lg:min-h-[calc(100vh-7rem)]'}>
         <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-[#111a26] px-3 py-2.5 sm:px-4">
           <div className="min-w-0">
-            <div className="flex items-center gap-2 text-xs font-semibold text-slate-200"><span className={`h-2 w-2 rounded-full ${isListening ? 'animate-pulse bg-emerald-400' : 'bg-slate-600'}`} />{isListening ? 'Transcription live' : 'Transcript'}</div>
+            <div className="flex items-center gap-2 text-base font-semibold text-slate-100"><span className={`h-2 w-2 rounded-full ${isListening ? 'animate-pulse bg-emerald-400' : 'bg-slate-600'}`} />{isListening ? 'Transcription live' : 'Transcript'}</div>
             <span className="mt-1 block text-[10px] text-slate-500">{transcript.trim() ? `${transcript.trim().split(/\s+/).length.toLocaleString()} words` : 'Editable transcript'} · {transcriptSaveError ? 'Local save unavailable' : 'Saved on this device'}</span>
             {internetStatus === 'offline' && (
               <div className="mt-1 flex items-center gap-1.5 text-[10px] text-amber-300" role="status" aria-live="polite">
@@ -1651,30 +1494,21 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
             )}
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
-            <button type="button" onClick={() => setShowTimestamps(v => !v)} title={showTimestamps ? 'Hide segment timestamps' : 'Show segment timestamps'} className={`inline-flex h-7 items-center justify-center gap-1 px-2 text-[10px] font-semibold transition-colors ${showTimestamps ? 'bg-cyan-900 text-cyan-100 border border-cyan-700' : 'bg-slate-800 text-slate-300 hover:bg-slate-700 border border-slate-700'}`}>
-              <Clock size={11} /> TS
-            </button>
-            <button type="button" onClick={isListening || isPreparing ? stopTranscription : startTranscription} disabled={!isListening && !isPreparing && internetStatus !== 'online'} className={`inline-flex h-8 items-center justify-center gap-1.5 px-3 text-xs font-bold text-white transition-colors disabled:cursor-not-allowed ${isListening || isPreparing ? 'bg-red-700 hover:bg-red-600' : internetStatus === 'online' ? 'bg-cyan-700 hover:bg-cyan-600' : 'bg-slate-800 text-slate-500'}`} aria-label={isPreparing ? 'Cancel transcription connection' : isListening ? 'Stop Detection / Transcription' : 'Start Detection / Transcription'} title={isPreparing ? 'Cancel connection attempt' : undefined}>
+            <button type="button" onClick={isListening || isPreparing ? stopTranscription : startTranscription} disabled={!isListening && !isPreparing && internetStatus !== 'online'} className={`inline-flex h-10 rounded-md items-center justify-center gap-1.5 px-3 text-xs font-bold text-white transition-colors disabled:cursor-not-allowed ${isListening || isPreparing ? 'bg-red-700 hover:bg-red-600' : internetStatus === 'online' ? 'bg-cyan-700 hover:bg-cyan-600' : 'bg-slate-800 text-slate-500'}`} aria-label={isPreparing ? 'Cancel transcription connection' : isListening ? 'Stop Detection / Transcription' : 'Start Detection / Transcription'} title={isPreparing ? 'Cancel connection attempt' : undefined}>
               {isListening || isPreparing ? <Square size={12} /> : <Mic size={13} />}
-              {isPreparing ? 'Cancel connection' : isListening ? 'Stop Detection / Transcription' : internetStatus === 'online' ? 'Start Detection / Transcription' : 'Internet required'}
+              {isPreparing ? 'Cancel connection' : isListening ? 'Stop transcription' : internetStatus === 'online' ? 'Start transcription' : 'Internet required'}
             </button>
             {isListening && !embedded && (
-              <label className="inline-flex h-8 items-center gap-1.5 rounded border border-slate-700 bg-slate-950 px-2 text-[10px] text-slate-300" title="Adjust the peak input sensitivity shown by the microphone meter">
+              <label className="inline-flex h-10 rounded-md items-center gap-1.5 rounded border border-slate-700 bg-slate-950 px-2 text-[10px] text-slate-300" title="Adjust the peak input sensitivity shown by the microphone meter">
                 <Volume2 size={12} /> Peak
                 <input type="range" min="0.5" max="3" step="0.1" value={meterGain} onChange={event => setMeterGain(Number(event.target.value))} className="w-20 accent-cyan-400" aria-label="Peak microphone sensitivity" />
                 <span className="w-7 text-right font-mono">{meterGain.toFixed(1)}x</span>
               </label>
             )}
-            <button type="button" onClick={() => { setActiveSettingsTab('general'); setShowSettingsModal(true); }} className="inline-flex h-8 items-center justify-center gap-1.5 px-3 text-xs font-bold text-white bg-slate-800 hover:bg-slate-700 border border-slate-700 transition-colors" aria-label="Settings">
+            <button type="button" onClick={() => { setActiveSettingsTab('general'); setShowSettingsModal(true); }} className="inline-flex h-10 rounded-md items-center justify-center gap-1.5 px-3 text-xs font-bold text-white bg-slate-800 hover:bg-slate-700 border border-slate-700 transition-colors" aria-label="Settings">
               <Settings2 size={13} /> Settings
             </button>
-            <button type="button" onClick={() => void copyTranscript()} disabled={!transcript} title="Copy transcript to clipboard" aria-label="Copy transcript" className="inline-flex h-8 items-center justify-center gap-1.5 border border-slate-700 px-2 text-xs font-semibold text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-30">
-              {transcriptCopyStatus === 'copied' ? <Check size={14} /> : transcriptCopyStatus === 'failed' ? <AlertTriangle size={14} /> : <Copy size={14} />}
-              {transcriptCopyStatus === 'copied' ? 'Copied' : transcriptCopyStatus === 'failed' ? 'Copy failed' : 'Copy'}
-            </button>
-            {embedded && onClose && <button type="button" onClick={onClose} aria-label="Close auto detect panel" title="Close Auto Detect panel" className="grid h-8 w-8 place-items-center text-slate-400 hover:bg-slate-800 hover:text-white"><X size={15} /></button>}
-            <button type="button" onClick={downloadTranscript} disabled={!transcript} title="Download transcript" aria-label="Download transcript" className="inline-flex h-8 items-center justify-center gap-1.5 border border-slate-700 px-2 text-xs font-semibold text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-30"><Download size={14} /> Download</button>
-            <button type="button" onClick={clearTranscript} disabled={!transcript && !interim && !analysis && transcriptChunks.length === 0 && speakerSegments.length === 0 && !searchQuery && !detectedBibleReference && !analysisError && !graphicError} title="Clear transcript, saved copy, and transcript analysis" aria-label="Clear transcript" className="inline-flex h-8 items-center justify-center gap-1.5 border border-red-900/70 px-2 text-xs font-semibold text-red-200 hover:bg-red-950/60 hover:text-white disabled:opacity-30"><X size={14} /> Clear transcript</button>
+            {embedded && onClose && <button type="button" onClick={onClose} aria-label="Close auto detect panel" title="Close Auto Detect panel" className="grid h-10 w-10 rounded-md place-items-center text-slate-400 hover:bg-slate-800 hover:text-white"><X size={15} /></button>}
           </div>
         </header>
 
@@ -1718,7 +1552,7 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
 
         {embedded && (
           <div className="shrink-0 border-b border-slate-800 bg-slate-950/80 px-3 py-2">
-            <div className="flex min-w-0 flex-nowrap items-center gap-1.5">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => { setActiveSettingsTab('ai'); setShowSettingsModal(true); }}
@@ -1734,7 +1568,7 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
                 disabled={!transcript.trim() || isAnalyzing}
                 className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap bg-emerald-800 px-2.5 text-[11px] font-bold text-white hover:bg-emerald-700 disabled:opacity-40"
               >
-                {isAnalyzing ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />} {isAnalyzing ? 'Analyzing…' : 'Create post draft'}
+                {isAnalyzing ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />} {isAnalyzing ? 'Analyzing…' : 'Generate weekly plan'}
               </button>
               <HelpShortcut section="auto-detect" label="Auto Detect and AI setup help" />
               <label className="ml-auto flex h-8 min-w-[7rem] max-w-[13rem] flex-1 basis-52 items-center gap-1.5 border border-slate-700 bg-slate-950 px-2 text-[10px] text-slate-400">
@@ -1752,7 +1586,18 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
           </div>
         )}
 
-        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-3 sm:p-4" aria-label="Transcription output" onScroll={event => {
+        <nav className="flex shrink-0 gap-1 border-b border-slate-700 bg-slate-900 p-2" aria-label="Transcript workspace">{(['transcript','social'] as const).map(tab=><button key={tab} aria-pressed={workspaceTab===tab} onClick={()=>setWorkspaceTab(tab)} className={`flex-1 rounded-md px-3 py-2.5 text-sm font-semibold ${workspaceTab===tab?'bg-cyan-800 text-white':'text-slate-400 hover:bg-slate-800'}`}>{tab==='transcript'?'Transcript':'Social studio'}</button>)}</nav>
+        {workspaceTab==='transcript' && <div className="flex flex-wrap gap-2 border-b border-slate-800 bg-slate-950 px-4 py-2">            <button type="button" onClick={() => setShowTimestamps(v => {localStorage.setItem("showTimestamps",String(!v));return !v;})} aria-pressed={showTimestamps} title={showTimestamps ? 'Hide segment timestamps' : 'Show segment timestamps'} className={`inline-flex h-7 items-center justify-center gap-1 px-2 text-[10px] font-semibold transition-colors ${showTimestamps ? 'bg-cyan-900 text-cyan-100 border border-cyan-700' : 'bg-slate-800 text-slate-300 hover:bg-slate-700 border border-slate-700'}`}>
+              <Clock size={11} /> Timestamps
+            </button>
+            <button type="button" onClick={() => void copyTranscript()} disabled={!transcript} title="Copy transcript to clipboard" aria-label="Copy transcript" className="inline-flex h-8 items-center justify-center gap-1.5 border border-slate-700 px-2 text-xs font-semibold text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-30">
+              {transcriptCopyStatus === 'copied' ? <Check size={14} /> : transcriptCopyStatus === 'failed' ? <AlertTriangle size={14} /> : <Copy size={14} />}
+              {transcriptCopyStatus === 'copied' ? 'Copied' : transcriptCopyStatus === 'failed' ? 'Copy failed' : 'Copy'}
+            </button>
+            <button type="button" onClick={downloadTranscript} disabled={!transcript} title="Download transcript" aria-label="Download transcript" className="inline-flex h-8 items-center justify-center gap-1.5 border border-slate-700 px-2 text-xs font-semibold text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-30"><Download size={14} /> Download</button>
+            <button type="button" onClick={()=>{if(window.confirm("Clear the current transcript and social draft? Save or archive them first if you need them."))clearTranscript();}} disabled={!transcript && !interim && !analysis && transcriptChunks.length === 0 && speakerSegments.length === 0 && !searchQuery && !detectedBibleReference && !analysisError && !graphicError} title="Clear transcript, saved copy, and transcript analysis" aria-label="Clear transcript" className="inline-flex h-8 items-center justify-center gap-1.5 border border-red-900/70 px-2 text-xs font-semibold text-red-200 hover:bg-red-950/60 hover:text-white disabled:opacity-30"><X size={14} /> Clear transcript</button>
+</div>}
+        <div className={workspaceTab==='transcript'?'flex min-h-0 flex-1 flex-col overflow-y-auto p-4':'hidden'} aria-label="Transcription output" onScroll={event => {
             const target = event.currentTarget;
             const isAtBottom = target.scrollHeight - target.scrollTop - target.clientHeight < 50;
             setUserScrolledUp(!isAtBottom);
@@ -1781,6 +1626,8 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
               </button>
             )}
           </div>
+          {showTimestamps && speakerSegments.length > 0 && <div className="mb-2 flex items-center justify-between gap-2 rounded border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-300"><span>Timestamp view · estimated speech times</span><button onClick={()=>{setShowTimestamps(false);localStorage.setItem('showTimestamps','false');}} className="rounded bg-slate-700 px-3 py-1.5 font-semibold">Edit transcript</button></div>}
+          <TranscriptTools transcript={transcript} segments={speakerSegments} listening={isListening} captions={showLiveCaptions} onCaptions={setShowLiveCaptions} onRestore={(text, segments) => { updateTranscript(text); setSpeakerSegments(segments); }} />
           {isListening && (
             <div role="status" aria-live="polite" className="mb-2 flex shrink-0 items-start gap-2 border border-emerald-900/70 bg-emerald-950/25 px-3 py-2">
               <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-emerald-400" />
@@ -1790,9 +1637,9 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
               </div>
             </div>
           )}
-          {searchQuery && normalizedSearch && transcriptMatches.length > 0 ? (
+          {(showTimestamps && speakerSegments.length > 0) || (searchQuery && normalizedSearch && transcriptMatches.length > 0) ? (
             <div 
-              className="min-h-[50vh] w-full flex-1 resize-none bg-transparent px-1 py-3 font-sans text-base leading-8 text-slate-100 outline-none sm:text-lg"
+              className="min-h-[35vh] w-full flex-1 resize-none rounded-lg border border-slate-800 bg-slate-950/50 px-4 py-4 font-sans text-base leading-8 text-slate-100 outline-none sm:text-lg"
               style={{ whiteSpace: 'pre-wrap', wordWrap: 'break-word' }}
             >
               {highlightSearchMatches(formatTranscriptWithTimestamps(transcript, speakerSegments, showTimestamps), searchQuery)}
@@ -1800,10 +1647,10 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
           ) : (
             <textarea
               ref={transcriptTextareaRef}
-              value={formatTranscriptWithTimestamps(transcript, speakerSegments, showTimestamps)}
+              value={transcript}
               onChange={event => updateTranscript(event.target.value)}
               placeholder={isListening ? 'Listening for speech…' : 'Paste a transcript here, or start speaking to transcribe live.'}
-              className="min-h-[50vh] w-full flex-1 resize-none bg-transparent px-1 py-3 font-sans text-base leading-8 text-slate-100 outline-none placeholder:text-slate-600 focus:outline-none sm:text-lg"
+              className="min-h-[35vh] w-full flex-1 resize-none rounded-lg border border-slate-800 bg-slate-950/50 px-4 py-4 font-sans text-base leading-8 text-slate-100 outline-none placeholder:text-slate-600 focus:outline-none sm:text-lg"
               aria-label="Editable transcript. Paste or type text here."
               spellCheck
             />
@@ -1811,9 +1658,11 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
           <div ref={transcriptEndRef} />
         </div>
 
+        <div className={workspaceTab==='social'?'min-h-0 flex-1 overflow-y-auto':'hidden'}>
+        {!analysis && <section className="m-4 space-y-3 rounded-xl border border-slate-700 bg-slate-900 p-5"><h3 className="text-lg font-bold">Create a week of posts</h3><p className="text-sm text-slate-300">Turn your sermon into seven daily graphics and captions. Review the plan before sharing.</p><button disabled={!transcript.trim()||isAnalyzing} onClick={()=>void analyzeTranscript()} className="rounded-md bg-cyan-800 px-4 py-2 text-sm font-semibold text-white disabled:opacity-40">{isAnalyzing?'Generating…':'Generate weekly plan'}</button><button onClick={()=>{setActiveSettingsTab('ai');setShowSettingsModal(true);}} className="ml-2 rounded-md border border-slate-600 px-3 py-2 text-sm">AI settings</button>{analysisError&&<p className="text-sm text-amber-200">{analysisError}</p>}</section>}
         {analysis && (
           <section className="border-t border-gray-700 bg-gray-900/70">
-            <header className="flex items-center justify-between gap-3 border-b border-gray-800 px-4 py-3">
+            <header className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-800 px-4 py-3">
               <button type="button" onClick={() => setIsDraftCollapsed(value => !value)} aria-expanded={!isDraftCollapsed} className="flex items-center gap-2 text-left font-bold text-white hover:text-gray-300">
                 {isDraftCollapsed ? <span aria-hidden="true">+</span> : <span aria-hidden="true">−</span>}
                 Draft social plan
@@ -1827,7 +1676,8 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
                 <button type="button" onClick={copyAnalysis} className="inline-flex items-center gap-2 border border-gray-700 px-3 py-2 text-xs text-gray-300 hover:bg-gray-800">{copyStatus === 'copied' ? <Check size={14} /> : copyStatus === 'failed' ? <AlertTriangle size={14} /> : <Copy size={14} />}{copyStatus === 'copied' ? 'Copied' : copyStatus === 'failed' ? 'Copy failed' : 'Copy plan'}</button>
               </div>
             </header>
-            <div className="grid grid-cols-1 gap-3 border-b border-gray-800 bg-gray-950/40 px-4 py-3 sm:grid-cols-[minmax(12rem,0.7fr)_minmax(16rem,1.3fr)]">
+            <div className="grid grid-cols-1 gap-3 border-b border-gray-800 bg-gray-950/40 px-4 py-3 sm:grid-cols-2 lg:grid-cols-3">
+              <label className="space-y-1 text-xs font-semibold text-gray-400">Graphic format<select className="block h-9 w-full rounded border border-slate-700 bg-slate-950 px-2 text-sm text-white" value={graphicFormat} onChange={e=>setGraphicFormat(e.target.value as 'feed'|'story')}><option value="feed">Feed · 4:5 (Facebook / Instagram)</option><option value="story">Story · 9:16</option></select></label>
               <label className="space-y-1 text-xs font-semibold text-gray-400">
                 Service date
                 <input type="date" value={serviceDate} onChange={event => setServiceDate(event.target.value)} className="block h-9 w-full border border-gray-700 bg-gray-900 px-2 text-sm text-gray-200" />
@@ -1873,7 +1723,7 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
                       title={`Preview Day ${graphic.day} graphic at full size`}
                       className={`group relative overflow-hidden border text-left transition-colors ${selectedGraphicDay === graphic.day ? 'border-rose-400 ring-1 ring-rose-400' : 'border-gray-700 hover:border-gray-500'}`}
                     >
-                      <img src={graphic.dataUrl} alt={`Day ${graphic.day}: ${graphic.headline}`} className="aspect-[9/16] w-full bg-[#073b2d] object-cover" />
+                      <img src={graphic.dataUrl} alt={`Day ${graphic.day}: ${graphic.headline}`} className="aspect-[4/5] w-full bg-slate-950 object-contain" />
                       <span className="absolute right-2 top-2 flex h-8 w-8 items-center justify-center bg-black/70 text-white opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100"><Eye size={16} /></span>
                       <span className="block truncate bg-gray-900 px-3 py-2 text-xs font-semibold text-gray-200">Day {graphic.day} · {graphic.headline}</span>
                     </button>
@@ -1883,6 +1733,8 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
             )}
           </section>
         )}
+        <SocialPlanner graphics={socialGraphics}/>
+        </div>
       </section>
 
       {previewGraphic && (
@@ -1893,7 +1745,7 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
             onMouseDown={event => { if (event.target === event.currentTarget) setPreviewGraphic(null); }}
           >
             <section role="dialog" aria-modal="true" aria-labelledby="social-graphic-preview-title" className="flex max-h-full w-full max-w-5xl flex-col overflow-hidden border border-gray-700 bg-gray-950 shadow-2xl">
-              <header className="flex items-center justify-between gap-3 border-b border-gray-800 px-4 py-3">
+              <header className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-800 px-4 py-3">
                 <div className="min-w-0">
                   <h3 id="social-graphic-preview-title" className="truncate font-bold text-white">Day {previewGraphic.day} · {previewGraphic.headline}</h3>
                   <p className="mt-1 truncate text-xs text-gray-400">Full-size graphic preview</p>
@@ -1902,7 +1754,7 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
                   <button type="button" onClick={() => navigatePreview(-1)} aria-label="Previous social graphic" title="Previous (left arrow)" className="flex h-9 w-9 items-center justify-center border border-gray-700 text-gray-200 hover:bg-gray-800"><ChevronLeft size={18} /></button>
                   <span className="min-w-12 text-center text-xs tabular-nums text-gray-400">{socialGraphics.findIndex(graphic => graphic.day === previewGraphic.day) + 1} / {socialGraphics.length}</span>
                   <button type="button" onClick={() => navigatePreview(1)} aria-label="Next social graphic" title="Next (right arrow)" className="flex h-9 w-9 items-center justify-center border border-gray-700 text-gray-200 hover:bg-gray-800"><ChevronRight size={18} /></button>
-                  <button type="button" onClick={() => downloadGraphic(previewGraphic)} className="inline-flex h-9 items-center gap-2 bg-rose-700 px-3 text-sm font-semibold text-white hover:bg-rose-600"><Download size={15} /> Download PNG</button>
+                  <button type="button" onClick={() => downloadGraphic(previewGraphic)} className="inline-flex h-9 items-center gap-2 bg-rose-700 px-3 text-sm font-semibold text-white hover:bg-rose-600"><Download size={15} /> Download JPEG</button>
                   <button type="button" onClick={() => setPreviewGraphic(null)} aria-label="Close preview" className="flex h-9 w-9 items-center justify-center text-gray-300 hover:bg-gray-800"><X size={18} /></button>
                 </div>
               </header>
@@ -2032,11 +1884,11 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
                         <p className="text-sm text-slate-400">Free tier available. Get API key at <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener" className="text-cyan-300 hover:underline">aistudio.google.com/app/apikey</a>.</p>
                         <label className="block space-y-1 text-sm font-semibold text-slate-300">
                           API Key
-                          <input value={geminiApiKey} onChange={event => { setGeminiApiKey(event.target.value); saveAiConfig('geminiApiKey', event.target.value); }} type="password" autoComplete="new-password" placeholder="Enter Gemini API key" className="mt-1 w-full border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-white placeholder:text-slate-600" />
+                          <input value={geminiApiKey} onChange={event => { setGeminiApiKey(event.target.value); }} onBlur={event => void saveGeminiKey(event.target.value)} type="password" autoComplete="new-password" placeholder="Enter Gemini API key" className="mt-1 w-full border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-white placeholder:text-slate-600" />
                         </label>
                         <label className="block space-y-1 text-sm font-semibold text-slate-300">
                           Model
-                          <select value={geminiModel} onChange={event => { setGeminiModel(event.target.value); saveAiConfig('geminiModel', event.target.value); }} className="mt-1 w-full border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white focus:border-cyan-500 focus:outline-none">
+                          <select value={geminiModel} onChange={event => { setGeminiModel(event.target.value); localStorage.setItem('geminiModel', event.target.value); }} className="mt-1 w-full border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white focus:border-cyan-500 focus:outline-none">
                             <option value="gemini-1.5-flash">Gemini 1.5 Flash (fast, free)</option>
                             <option value="gemini-1.5-pro">Gemini 1.5 Pro (more capable)</option>
                             <option value="gemini-1.0-pro">Gemini 1.0 Pro</option>
@@ -2051,11 +1903,11 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
                         <p className="text-sm text-slate-400">Requires API key. Get one at <a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener" className="text-cyan-300 hover:underline">platform.openai.com/api-keys</a>.</p>
                         <label className="block space-y-1 text-sm font-semibold text-slate-300">
                           API Key
-                          <input value={openaiApiKey} onChange={event => { setOpenaiApiKey(event.target.value); saveAiConfig('openaiApiKey', event.target.value); }} type="password" autoComplete="new-password" placeholder="Enter OpenAI API key" className="mt-1 w-full border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-white placeholder:text-slate-600" />
+                          <input value={openaiApiKey} onChange={event => { setOpenaiApiKey(event.target.value); }} onBlur={event => void saveOpenAIKey(event.target.value)} type="password" autoComplete="new-password" placeholder="Enter OpenAI API key" className="mt-1 w-full border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-white placeholder:text-slate-600" />
                         </label>
                         <label className="block space-y-1 text-sm font-semibold text-slate-300">
                           Model
-                          <select value={openaiModel} onChange={event => { setOpenaiModel(event.target.value); saveAiConfig('openaiModel', event.target.value); }} className="mt-1 w-full border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white focus:border-cyan-500 focus:outline-none">
+                          <select value={openaiModel} onChange={event => { setOpenaiModel(event.target.value); localStorage.setItem('openaiModel', event.target.value); }} className="mt-1 w-full border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white focus:border-cyan-500 focus:outline-none">
                             <option value="gpt-4o-mini">GPT-4o mini (cheap, fast)</option>
                             <option value="gpt-4o">GPT-4o (most capable)</option>
                             <option value="gpt-4-turbo">GPT-4 Turbo</option>
@@ -2071,11 +1923,11 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
                         <p className="text-sm text-slate-400">Access 100+ models with one key. Get one at <a href="https://openrouter.ai/keys" target="_blank" rel="noopener" className="text-cyan-300 hover:underline">openrouter.ai/keys</a>.</p>
                         <label className="block space-y-1 text-sm font-semibold text-slate-300">
                           API Key
-                          <input value={openrouterApiKey} onChange={event => { setOpenrouterApiKey(event.target.value); saveAiConfig('openrouterApiKey', event.target.value); }} type="password" autoComplete="new-password" placeholder="Enter OpenRouter API key" className="mt-1 w-full border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-white placeholder:text-slate-600" />
+                          <input value={openrouterApiKey} onChange={event => { setOpenrouterApiKey(event.target.value); }} onBlur={event => void saveOpenRouterKey(event.target.value)} type="password" autoComplete="new-password" placeholder="Enter OpenRouter API key" className="mt-1 w-full border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-white placeholder:text-slate-600" />
                         </label>
                         <label className="block space-y-1 text-sm font-semibold text-slate-300">
                           Model
-                          <select value={openrouterModel} onChange={event => { setOpenrouterModel(event.target.value); saveAiConfig('openrouterModel', event.target.value); }} className="mt-1 w-full border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white focus:border-cyan-500 focus:outline-none">
+                          <select value={openrouterModel} onChange={event => { setOpenrouterModel(event.target.value); localStorage.setItem('openrouterModel', event.target.value); }} className="mt-1 w-full border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white focus:border-cyan-500 focus:outline-none">
                             <option value="anthropic/claude-3.5-sonnet">Claude 3.5 Sonnet</option>
                             <option value="anthropic/claude-3-haiku">Claude 3 Haiku (fast)</option>
                             <option value="openai/gpt-4o">GPT-4o</option>
@@ -2090,143 +1942,7 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
                 </div>
               )}
 
-              {activeSettingsTab === 'meta' && (
-                <div className="space-y-4" role="tabpanel">
-                  <div className="space-y-3">
-                    <h4 className="font-semibold text-white">Facebook / Instagram Auto-Scheduling</h4>
-                    <p className="text-sm text-slate-400">Connect your Meta account to schedule graphics directly to Facebook Page or Instagram Business account. Once connected, the app stores a long-lived access token (valid ~60 days, auto-refreshed on use) so you don't need to re-login.</p>
-
-                    {/* Setup Guide */}
-                    <details className="group border border-slate-700 bg-slate-900/50 rounded p-3">
-                      <summary className="flex items-center gap-2 cursor-pointer text-sm font-semibold text-slate-200 list-none">
-                        <ChevronRight size={14} className="text-slate-400 transition-transform group-open:rotate-90 shrink-0" />
-                        <span>📋 Setup Guide (click to expand)</span>
-                      </summary>
-                      <div className="mt-3 space-y-3 text-sm text-slate-300">
-                        <div className="space-y-1 border-l-2 border-cyan-700 pl-3">
-                          <p className="font-medium text-cyan-300">Step 1: Create a Meta App</p>
-                          <ol className="list-decimal list-inside space-y-1 ml-2 text-[12px]">
-                            <li>Go to <a href="https://developers.facebook.com/apps/" target="_blank" rel="noopener" className="text-cyan-300 hover:underline">developers.facebook.com/apps</a></li>
-                            <li>Click <strong>"Create App"</strong> → Choose <strong>"Business"</strong> → Next</li>
-                            <li>Enter App Name (e.g., "MediaGuy Church Scheduler") and your Business Account</li>
-                            <li>Click <strong>"Create App"</strong></li>
-                          </ol>
-                        </div>
-                        <div className="space-y-1 border-l-2 border-cyan-700 pl-3">
-                          <p className="font-medium text-cyan-300">Step 2: Add Products</p>
-                          <ol className="list-decimal list-inside space-y-1 ml-2 text-[12px]">
-                            <li>In the left sidebar, click <strong>"Add Product"</strong></li>
-                            <li>Find <strong>"Facebook Login"</strong> and click <strong>"Set Up"</strong></li>
-                            <li>Choose <strong>"Web"</strong> as platform</li>
-                            <li>Enter <strong>Site URL</strong>: your app's HTTPS URL (e.g., <code>https://your-domain.com</code> or <code>http://localhost:3000</code> for local testing)</li>
-                            <li>Save → Continue through the quickstart</li>
-                          </ol>
-                        </div>
-                        <div className="space-y-1 border-l-2 border-cyan-700 pl-3">
-                          <p className="font-medium text-cyan-300">Step 3: Configure Facebook Login</p>
-                          <ol className="list-decimal list-inside space-y-1 ml-2 text-[12px]">
-                            <li>Go to <strong>Facebook Login → Settings</strong> in left sidebar</li>
-                            <li>Under <strong>Valid OAuth Redirect URIs</strong>, add: <code>{window.location.origin}/#/meta-callback</code></li>
-                            <li>Save Changes</li>
-                          </ol>
-                        </div>
-                        <div className="space-y-1 border-l-2 border-cyan-700 pl-3">
-                          <p className="font-medium text-cyan-300">Step 4: Get App Credentials</p>
-                          <ol className="list-decimal list-inside space-y-1 ml-2 text-[12px]">
-                            <li>Go to <strong>Settings → Basic</strong> in left sidebar</li>
-                            <li>Copy <strong>App ID</strong> and <strong>App Secret</strong> (click Show to reveal)</li>
-                            <li>Paste them in the fields below</li>
-                          </ol>
-                        </div>
-                        <div className="space-y-1 border-l-2 border-cyan-700 pl-3">
-                          <p className="font-medium text-cyan-300">Step 5: Request Permissions (for posting)</p>
-                          <ol className="list-decimal list-inside space-y-1 ml-2 text-[12px]">
-                            <li>Go to <strong>App Review → Permissions and Features</strong></li>
-                            <li>Request these permissions (require App Review for production):</li>
-                            <ul className="list-disc list-inside ml-4 space-y-1">
-                              <li><strong>pages_show_list</strong> - List your Pages</li>
-                              <li><strong>pages_read_engagement</strong> - Read Page insights</li>
-                              <li><strong>instagram_basic</strong> - Access Instagram account info</li>
-                              <li><strong>instagram_content_publish</strong> - Post to Instagram</li>
-                              <li><strong>business_management</strong> - Manage Business assets</li>
-                            </ul>
-                            <li><em>For development/testing, you can use the app in "Development Mode" with your own admin account</em></li>
-                          </ol>
-                        </div>
-                        <div className="space-y-1 border-l-2 border-emerald-700 pl-3">
-                          <p className="font-medium text-emerald-300">Step 6: Connect & Select Page/Instagram</p>
-                          <ol className="list-decimal list-inside space-y-1 ml-2 text-[12px]">
-                            <li>Enter App ID & Secret below, click <strong>"Connect to Meta"</strong></li>
-                            <li>Log in with your Facebook admin account and approve permissions</li>
-                            <li>Select your Facebook Page (and linked Instagram Business account will be auto-detected)</li>
-                            <li>You're ready to post/schedule!</li>
-                          </ol>
-                        </div>
-                        <div className="p-2 bg-amber-500/10 border border-amber-500/30 rounded text-[11px] text-amber-200">
-                          <strong>Note:</strong> The app exchanges your short-lived token for a long-lived one (~60 days). It auto-refreshes on use. For permanent access without re-login, ensure your Meta App is in <strong>Live Mode</strong> (not Development) and has approved permissions.
-                        </div>
-                      </div>
-                    </details>
-
-                    <div className="space-y-2">
-                      <label className="block space-y-1 text-sm font-semibold text-slate-300">
-                        Meta App ID
-                        <input type="text" value={metaAppId} onChange={event => { setMetaAppId(event.target.value); saveMetaConfig('metaAppId', event.target.value); }} placeholder="Enter Meta App ID" className="mt-1 w-full border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white focus:border-cyan-500 focus:outline-none" />
-                      </label>
-                      <label className="block space-y-1 text-sm font-semibold text-slate-300">
-                        Meta App Secret
-                        <input type="password" value={metaAppSecret} onChange={event => { setMetaAppSecret(event.target.value); saveMetaConfig('metaAppSecret', event.target.value); }} placeholder="Enter Meta App Secret" className="mt-1 w-full border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white focus:border-cyan-500 focus:outline-none" />
-                      </label>
-                    </div>
-
-                    {!metaConnected ? (
-                      <button type="button" onClick={initiateMetaOAuth} disabled={!metaAppId || !metaAppSecret || metaConnecting} className="mt-2 inline-flex h-10 w-full items-center justify-center gap-2 bg-blue-800 px-4 text-sm font-bold text-white hover:bg-blue-700 disabled:opacity-40 disabled:cursor-not-allowed">
-                        {metaConnecting ? <Loader2 size={15} className="animate-spin" /> : <Facebook size={15} />}
-                        {metaConnecting ? 'Connecting…' : 'Connect to Meta (Facebook/Instagram)'}
-                      </button>
-                    ) : (
-                      <div className="space-y-2">
-                        <div className="flex items-center gap-2 text-sm">
-                          <span className="w-2 h-2 rounded-full bg-emerald-400" />
-                          <span className="text-emerald-300">Connected to Meta</span>
-                          {metaPageId && <span className="ml-auto text-slate-400">Page: {metaAccounts.find(a => a.id === metaPageId)?.name || metaPageId}</span>}
-                        </div>
-                        {metaAccounts.length > 1 && (
-                          <label className="block space-y-1 text-sm font-semibold text-slate-300">
-                            Select Page / Instagram Account
-                            <select value={metaPageId} onChange={event => selectMetaAccount(metaAccounts.find(a => a.id === event.target.value)!)} className="mt-1 w-full border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white focus:border-cyan-500 focus:outline-none">
-                              {metaAccounts.map(account => (
-                                <option key={account.id} value={account.id}>
-                                  {account.name} {account.instagram_business_account ? '📷' : ''}
-                                </option>
-                              ))}
-                            </select>
-                          </label>
-                        )}
-                      </div>
-                    )}
-
-                    {metaError && <p role="alert" className="text-sm text-red-300">{metaError}</p>}
-                    {metaConnected && metaPageToken && socialGraphics.length > 0 && (
-                      <div className="space-y-2">
-                        <p className="text-sm font-semibold text-slate-300">Schedule generated graphics:</p>
-                        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
-                          {socialGraphics.map(graphic => (
-                            <div key={graphic.day} className="flex flex-col gap-1">
-                              <button type="button" onClick={() => scheduleToMeta(graphic, true)} disabled={metaScheduling[graphic.day]} className="h-9 border border-emerald-700 bg-emerald-900/40 text-xs font-bold text-emerald-100 hover:bg-emerald-900/60 disabled:opacity-40 disabled:cursor-not-allowed">
-                                {metaScheduling[graphic.day] ? <Loader2 size={12} className="animate-spin mx-auto" /> : <>Post Day {graphic.day} now</>}
-                              </button>
-                              <button type="button" onClick={() => scheduleToMeta(graphic, false)} disabled={metaScheduling[graphic.day]} className="h-9 border border-cyan-700 bg-cyan-900/40 text-xs font-bold text-cyan-100 hover:bg-cyan-900/60 disabled:opacity-40 disabled:cursor-not-allowed">
-                                {metaScheduling[graphic.day] ? <Loader2 size={12} className="animate-spin mx-auto" /> : <>Schedule Day {graphic.day}</>}
-                              </button>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
+              {activeSettingsTab === 'meta' && <div className="space-y-3 text-sm text-slate-300"><p>Connect accounts and schedule posts in Social studio.</p><button className="rounded bg-cyan-800 px-4 py-2 text-white" onClick={()=>{setShowSettingsModal(false);setWorkspaceTab('social');}}>Open Social studio</button></div>}
 
               {activeSettingsTab === 'branding' && (
                 <div className="space-y-4" role="tabpanel">

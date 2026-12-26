@@ -2,6 +2,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('electronAPI', {
     clearCache: () => ipcRenderer.invoke('clear-cache'),
+    getYouTubePlayerUrl: () => ipcRenderer.invoke('youtube-player-url'),
     getAppVersion: () => ipcRenderer.invoke('app-version'),
     getAppUpdateStatus: () => ipcRenderer.invoke('app-update-current'),
     checkForAppUpdates: () => ipcRenderer.invoke('app-update-check'),
@@ -70,6 +71,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.on('display-output-state', listener);
         return () => ipcRenderer.removeListener('display-output-state', listener);
     },
+    openConfidenceMonitor: () => ipcRenderer.invoke('open-confidence-monitor'),
+    getOutputContext: () => ipcRenderer.invoke('get-output-context'),
+    publishProjectionScene: scene => ipcRenderer.send('projection-scene', scene),
+    getProjectionScene: () => ipcRenderer.invoke('get-projection-scene'),
+    onProjectionScene: callback => {
+        const listener = (_event, scene) => callback(scene);
+        ipcRenderer.on('projection-scene', listener);
+        return () => ipcRenderer.removeListener('projection-scene', listener);
+    },
     getDisplayOutputState: () => ipcRenderer.invoke('display-output-state'),
     windowMinimize: () => ipcRenderer.send('window:minimize'),
     windowToggleMaximize: () => ipcRenderer.send('window:toggle-maximize'),
@@ -103,12 +113,23 @@ contextBridge.exposeInMainWorld('electronAPI', {
     exportSettings: () => ipcRenderer.invoke('export-settings'),
     importSettings: (data) => ipcRenderer.invoke('import-settings', data),
     saveSelectedDisplay: (displayId) => ipcRenderer.invoke('save-selected-display', displayId),
+    socialMetaStatus: () => ipcRenderer.invoke('social-meta-status'),
+    socialMetaConnect: token => ipcRenderer.invoke('social-meta-connect', token),
+    socialMetaSelect: id => ipcRenderer.invoke('social-meta-select', id),
+    socialMetaDisconnect: () => ipcRenderer.invoke('social-meta-disconnect'),
+    socialMetaPublish: request => ipcRenderer.invoke('social-meta-publish', request),
+    bibleStoreList: () => ipcRenderer.invoke('bible-store-list'),
+    bibleStoreRead: id => ipcRenderer.invoke('bible-store-read', id),
+    bibleStoreSave: (translation, bundled) => ipcRenderer.invoke('bible-store-save', translation, bundled),
+    portableWorkspaceExport: payload => ipcRenderer.invoke('portable-workspace-export', payload),
+    portableWorkspaceRead: () => ipcRenderer.invoke('portable-workspace-read'),
     dbGet: (key) => ipcRenderer.invoke('db-get', key),
     dbSet: (key, value) => ipcRenderer.invoke('db-set', key, value),
     dbGetAll: () => ipcRenderer.invoke('db-get-all'),
+    saveCameraCapture: (data,label) => ipcRenderer.invoke('camera-capture-save',data,label),
     selectCameraMedia: (mediaType) => ipcRenderer.invoke('camera-media-select', mediaType),
     remoteStart: () => ipcRenderer.invoke('remote-server-start'),
-    remoteHttpsStart: () => ipcRenderer.invoke('remote-https-start'),
+    remoteHttpsStart: (options) => ipcRenderer.invoke('remote-https-start', options),
     remoteHttpsStop: () => ipcRenderer.invoke('remote-https-stop'),
     remoteCertificateDownload: (url) => ipcRenderer.invoke('remote-certificate-download', url),
     remoteStop: () => ipcRenderer.invoke('remote-server-stop'),
@@ -122,6 +143,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.on('remote-tunnel-status', listener);
         ipcRenderer.send('remote-tunnel-status-subscribe');
         return () => ipcRenderer.removeListener('remote-tunnel-status', listener);
+    },
+    mediaRelay: (message) => ipcRenderer.send('media-relay', message),
+    onMediaRelay: (callback) => {
+        const listener = (_event, message) => callback(message);
+        ipcRenderer.on('media-relay', listener);
+        return () => ipcRenderer.removeListener('media-relay', listener);
     },
     remotePublish: (state) => ipcRenderer.send('remote-publish-state', state),
     remoteSendSignal: (target, payload) => ipcRenderer.send('remote-send-signal', target, payload),

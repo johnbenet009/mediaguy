@@ -19,9 +19,11 @@ const findAvailablePort = async () => {
     return port;
 };
 
-const getRemoteTestHost = () => Object.values(os.networkInterfaces())
-    .flatMap(addresses => addresses || [])
-    .find(address => address.family === 'IPv4' && !address.internal)?.address;
+const getRemoteTestHost = () => {
+    try {
+        return Object.values(os.networkInterfaces()).flatMap(addresses => addresses || []).find(address => address.family === 'IPv4' && !address.internal)?.address;
+    } catch { return undefined; }
+};
 
 const connect = async url => {
     const socket = new WebSocket(url);
@@ -94,11 +96,16 @@ test('remote server generates a default PIN and enforces remote and camera roles
     assert.equal(remoteServer.setPin('').accessPin, status.accessPin);
 
     const inviteResponse = await fetch(`http://${remoteTestHost}:${port}/camera-invite.json`);
-    assert.equal(inviteResponse.status, 200);
-    assert.equal(inviteResponse.headers.get('cache-control'), 'no-store');
-    const inviteData = await inviteResponse.json();
-    assert.equal(inviteData.cameraToken, status.cameraInviteToken);
-    assert.equal('accessPin' in inviteData, false);
+    assert.equal(inviteResponse.status, 403);
+    assert.equal((await inviteResponse.text()).includes(status.cameraInviteToken), false);
+
+    const loopback = await connect(`ws://127.0.0.1:${port}/ws`);
+    t.after(() => loopback.socket.close());
+    assert.equal((await loopback.nextMessage()).ok, false);
+    loopback.socket.send(JSON.stringify({type: 'command', command: {scope: 'timer', action: 'stop'}}));
+    await new Promise(resolve => setTimeout(resolve, 30));
+    assert.equal(commands.length, 0);
+    loopback.socket.close();
 
     const invalidCamera = await connect(`ws://${remoteTestHost}:${port}/ws`);
     t.after(() => invalidCamera.socket.close());
@@ -175,9 +182,10 @@ test('remote server generates a default PIN and enforces remote and camera roles
     camera.socket.send(JSON.stringify({ type: 'signal', to: 'host', payload: { type: 'register', label: 'Camera one', cameraKey: 'stable-phone-camera-key' } }));
     const registration = await cameraRegistrationReceived;
     assert.equal(registration.payload.cameraKey, 'stable-phone-camera-key');
-    camera.socket.send(JSON.stringify({ type: 'signal', to: 'host', payload: { type: 'video-frame', frame: 'sample-frame' } }));
+    remoteServer.sendSignal(registration.from, { type: 'connect', role: 'preview' });
+    camera.socket.send(JSON.stringify({ type: 'signal', to: 'host', payload: { type: 'video-frame', frame: 'c2FtcGxl' } }));
     const frameSignal = await frameReceived;
-    assert.equal(frameSignal.payload.frame, 'sample-frame');
+    assert.equal(frameSignal.payload.frame, 'c2FtcGxl');
     camera.socket.send(JSON.stringify({ type: 'signal', to: 'host', payload: { type: 'camera-operator-message', id: 'phone-message-1', text: 'Ready to go live' } }));
     const operatorMessage = await operatorMessageReceived;
     assert.equal(operatorMessage.payload.text, 'Ready to go live');
@@ -201,7 +209,7 @@ test('remote server preserves a supplied camera invitation token across restart'
     t.after(() => remoteServer.stop());
 
     const inviteResponse = await fetch(`http://${remoteTestHost}:${port}/camera-invite.json`);
-    assert.equal((await inviteResponse.json()).cameraToken, cameraInviteToken);
+    assert.equal(inviteResponse.status, 403);
 });
 
 test('remote server serves camera HTTPS and a downloadable local CA certificate', { skip: !remoteTestHost && 'requires a non-loopback IPv4 interface' }, async t => {
@@ -231,8 +239,8 @@ test('remote server serves camera HTTPS and a downloadable local CA certificate'
     assert.equal(httpsStatus.httpsUrls.some(item => item.address === remoteTestHost), true);
     assert.equal(httpsStatus.certificateUrls.some(item => item.address === remoteTestHost), true);
 
-    const invite = await getHttpsJson(remoteTestHost, httpsStatus.httpsPort, '/camera-invite.json');
-    assert.equal(invite.cameraToken, httpStatus.cameraInviteToken);
+    await assert.rejects(getHttpsJson(remoteTestHost, httpsStatus.httpsPort, '/camera-invite.json'), /403/);
+    assert.equal(httpsStatus.cameraInviteToken, httpStatus.cameraInviteToken);
 
     const certificateResponse = await fetch(httpsStatus.certificateUrl);
     assert.equal(certificateResponse.status, 200);

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, BookOpen, Camera, Check, ChevronRight, Download, ExternalLink, Headphones, HelpCircle, Home, Loader2, Mic, Monitor, Music, Search, Settings2, Timer, X } from 'lucide-react';
+import { AlertTriangle, BookOpen, Camera, CalendarDays, Check, ChevronRight, Download, ExternalLink, Headphones, HelpCircle, Home, Loader2, Mic, Monitor, Music, Search, Settings2, Timer, X } from 'lucide-react';
 
 interface HowToGuideProps {
   isOpen?: boolean;
@@ -83,6 +83,11 @@ const guideSections: GuideSection[] = [
         steps: ['Timer Setup contains minute and second adjustment buttons plus Start and Reset.', 'Extra Time Setup prepares overtime separately. Start Extra Time is available after the main timer completes.', 'Live: Start begins or resumes; Pause holds; Restart returns to the current duration; Stop ends the timer.', 'Attention! flashes the live timer to alert the room.', 'Reset timer is a one-click action that resets the clock and keeps the global background. Shared backgrounds and screen assignments are managed in Display & Background.'],
       },
       {
+        title: 'Share one display with Bible and lyrics',
+        summary: 'The timer keeps counting when another presentation takes over the shared display.',
+        steps: ['Assign the same secondary screen to Timer and Bible/Songs in Display settings.','On Timer or the Bible/Songs toolbar, choose Auto to automatically show active timers, Hide to remove the countdown while keeping the background, or Show to display the countdown even when idle.','When a verse or lyric is sent live, it takes over the shared output. Escape or Clear output removes the text and returns to the timer according to the selected visibility mode.','When the service timer is finished, use Hide or Auto to avoid leaving an idle 00:00 on the background.'],
+      },
+      {
         title: 'Build the order of service',
         summary: 'Save programme items, organize them, and start each item from the list.',
         steps: ['Select Add Program and enter a name, category, and duration.', 'Use Categories to create or rename groups. Confirm carefully before deleting: deletion also removes that category’s programmes.', 'Use Export/Import to back up or load programme data.', 'Select a programme’s Start control to run its duration. Notify displays the Up Next message.', 'Timer History lists completed programme runs; Run Again repeats an item and Clear All empties the history.'],
@@ -90,15 +95,15 @@ const guideSections: GuideSection[] = [
       {
         title: 'Autopilot and live messages',
         summary: 'Autopilot advances through a selected category; alerts appear on the live display.',
-        steps: ['Choose a category and programme order, then start Autopilot from its controls.', 'Use the cooldown controls and Next Program action to manage the handoff.', 'Type into Alert message, then choose Show Alert or Flash Alert. Clear Alert removes it.', 'The Aa control changes alert text case. Clock toggles the current-time overlay.'],
+        steps: ['Choose a category and programme order, then start Autopilot from its controls.', 'Use the cooldown controls and Next Program action to manage the handoff.', 'Type into Alert message, then choose Show Alert or Flash Alert. Clear Alert removes it.', 'The Aa control changes alert text case. Clock offers Off, 5 sec, Permanent and Flashing. It uses the existing Program background.'],
         note: 'Screen assignments, backgrounds, and projection appearance are shared across Timer and Bible/Songs. Change them in Display & Background.',
       },
     ],
   },
   {
     id: 'auto-detect',
-    title: 'Auto Detect',
-    shortTitle: 'Auto Detect',
+    title: 'Live transcript & Bible detection',
+    shortTitle: 'Transcript',
     icon: <Mic size={17} />,
     screenshot: './guide/transcribe.png',
     screenshotAlt: 'Live Auto Detect panel with microphone controls, transcript, and Auto Project toolbar button',
@@ -110,7 +115,7 @@ const guideSections: GuideSection[] = [
       {
         title: 'Start a reliable capture',
         summary: 'Finalized speech is saved as it arrives, so reconnects do not erase earlier chunks.',
-        steps: ['Open Bible/Songs and select Auto Detect in the top workspace bar. The panel slides out without replacing the Bible or Songs view.', 'Confirm Internet is online. Chrome speech recognition requires an internet connection.', 'Choose the microphone source and use Test mic to confirm the input level moves, then select Start Detection / Transcription. The live meter stays visible in the panel.', 'Use Stop Detection / Transcription when finished. Temporary interruptions retry automatically. If the meter shows active input but no words arrive, Auto Detect refreshes speech recognition and shows a reconnect action.'],
+        steps: ['Open Bible/Songs and select Auto Detect in the top workspace bar. The panel slides out without replacing the Bible or Songs view.', 'Confirm Internet is online. Chrome speech recognition requires an internet connection.', 'Choose the microphone source and use Test mic to confirm the input level moves, then select Start transcription. The live meter stays visible in the panel.', 'Use Stop transcription when finished. Temporary interruptions retry automatically. If the meter shows active input but no words arrive, Auto Detect refreshes speech recognition and shows a reconnect action.'],
         note: 'Peak sensitivity changes only the visual meter. Adjust actual microphone gain in Windows Sound settings. If input cuts out, check Windows microphone privacy and turn off microphone audio enhancements; clear speech and a clean mixer feed improve recognition.',
       },
       {
@@ -119,11 +124,30 @@ const guideSections: GuideSection[] = [
         steps: ['Click in the transcript to correct or add text; edits are saved automatically.', 'Search transcript finds each matching phrase. Use the arrows or Enter / Shift+Enter to move between matches.', 'Use the labeled Copy and Download buttons to keep a copy. Clear transcript removes the saved text, speaker segments, search state, detected reference, and pending Scripture cue; it does not close Auto Detect.', 'Auto Detect scans live, typed, and pasted text. While it is live, use the Auto Project button beside Auto Detect history. It is off by default; when on, it sends a detected reference to the display after two seconds without changing your current workspace. While a Bible verse is live, say “next verse,” “previous verse,” “next chapter,” or “previous chapter” to navigate; commands are recognized from new speech, not transcript edits. Song and practice previews are not voice-controlled.', 'Click Cancel on a Scripture cue to stop it. Jump to Bible opens the Bible workspace and sends the reference immediately when Auto Project is on. With Auto Project off, the prompt keeps its normal ten-second timeout and will not project unless you click Jump to Bible.'],
       },
       {
+        title: 'Archive, captions and timestamps',
+        summary: 'Keep an editable record of the service and optionally show the speech on the audience screen.',
+        steps: ['In Transcript, use Timestamps to show or hide recognition segment times.','Open Transcript archive, enter a service name, then Archive current. Use Restore when the microphone is stopped, or Delete to remove an old archive.','Export VTT downloads timed caption cues. Recognition completion times are approximate, so review the file before using it as video subtitles.','Enable Show live captions on output when you want the audience to see speech text. Turn it off to remove the caption layer.'],
+        note: 'Archiving and downloading are separate from the current transcript. Export important records before clearing them.',
+      },
+      {
         title: 'Create a social plan',
         summary: 'AI analysis is optional and only runs when requested.',
-        steps: ['Select AI settings in the Auto Detect panel and choose GitHub Copilot, Google Gemini, OpenAI, or OpenRouter.', 'For Copilot, sign in to GitHub and create a token with Copilot access. For Gemini, create an API key in Google AI Studio. OpenAI and OpenRouter require keys from their provider websites.', 'Enter the token or key in Settings and save it. Use the ? help button if you need to return to this guide.', 'Select Create post draft to send the current transcript for suggestions, then review and edit the result. Nothing is published automatically; AI is not needed for Bible detection.'],
+        steps: ['Select AI settings in the Auto Detect panel and choose GitHub Copilot, Google Gemini, OpenAI, or OpenRouter.', 'For Copilot, sign in to GitHub and create a token with Copilot access. For Gemini, create an API key in Google AI Studio. OpenAI and OpenRouter require keys from their provider websites.', 'Enter the token or key in Settings and save it. Use the ? help button if you need to return to this guide.', 'Select Generate weekly plan to open Social studio. Review and edit the result, then create graphics and schedule them. See Social Studio for the full workflow. Nothing is published automatically; AI is not needed for Bible detection.'],
         note: 'Transcript text is sent to the selected AI provider only after you request analysis.',
       },
+    ],
+  },
+  {
+    id: 'social',
+    title: 'Social Studio & publishing',
+    shortTitle: 'Social Studio',
+    icon: <CalendarDays size={17}/>,
+    screenshot: '',
+    screenshotAlt: '',
+    topics: [
+      {title:'Turn a sermon into seven posts',summary:'Create and review a week of graphics from your transcript.',steps:['Open Auto Detect and start transcription, or paste your sermon notes. Correct the text before using AI.','Open Social studio, select AI settings and connect your chosen AI provider if needed. Select Generate weekly plan.','Review or edit the seven daily ideas. Set service date, sermon title and graphic format. Choose Feed for regular Facebook or Instagram posts, or Story for vertical designs.','In Settings → Branding, set church name, social handles and logo. Make social media posts to render all seven graphics.','Select a graphic to preview it. Choose each day in Weekly publishing plan to edit its caption and date. Export images + captions to save one ZIP.'],note:'AI processing needs a network connection and may use provider credits. Review the content before publishing.'},
+      {title:'Schedule with no developer setup',summary:'Meta Business Suite is the recommended route for most churches.',steps:['Extract the weekly ZIP on the computer. Open Meta Business Suite from Social studio, then sign in to Facebook in your browser.','Choose your church Facebook Page. In Business Suite settings, connect your professional Instagram account if needed.','Open Planner and create a post, choose Facebook and/or Instagram, attach the relevant day’s JPEG and paste the matching caption from the ZIP.','Select Schedule, set the date and time shown in your weekly plan, then confirm. Repeat for the other days.','Check Planner to confirm the scheduled posts. You can switch off MediaGuy; Meta handles the scheduled delivery.'],note:'MediaGuy does not automatically upload the export to Business Suite. Business Suite requires authorized access to the Page.'},
+      {title:'Direct publishing for your own Meta developer app',summary:'Optional advanced integration for administrators who manage a Meta developer app.',steps:['Visit developers.facebook.com and create or select your own app with the Facebook Login/API use case that supports Pages publishing and Instagram API with Facebook Login. Add the required permissions and app roles.','Open Graph API Explorer from MediaGuy’s advanced connection panel. Select your app, choose User access token, and request pages_show_list, pages_read_engagement, pages_manage_posts, instagram_basic and instagram_content_publish for the relevant assets.','Sign in, grant access to the church Page, copy the generated token, and paste it into MediaGuy. Select Find my Pages and choose the correct Page. No app secret is required in MediaGuy.','For Facebook, select a post, edit its caption, then Post now or Schedule Facebook. Scheduling requires a date 15 minutes to 28 days ahead. Confirm the action and verify the post in Business Suite. To schedule all reviewed days, use Schedule remaining Facebook posts after reviewing every date and caption.','For direct Instagram posting, upload the JPEG to publicly accessible HTTPS hosting, paste its image URL and select Publish Instagram. Use Business Suite for Instagram scheduling or uploading local images directly.','If access expires, disconnect and reconnect using a new token. For other users outside your app roles, complete Meta app review and any business verification required.'],note:'Tokens are stored encrypted on supported desktop systems; otherwise the account is session-only. Never share access tokens. Direct publishing needs authorized permissions and internet. If a request fails, check Business Suite before trying again.'},
     ],
   },
   {
@@ -182,12 +206,22 @@ const guideSections: GuideSection[] = [
       {
         title: 'Connect a phone camera',
         summary: 'Create an invitation from the desktop, then open it on the phone that will provide video.',
-        steps: ['Open Display & Background and choose Local Wi-Fi when both devices share a network, or Online for a temporary internet connection.', 'Select Show connection details and scan the invitation QR code with the phone.', 'Allow camera access on the phone. The camera-only invite does not grant timer or Bible controls.', 'Use Preview to check a phone feed, then choose Take live when you are ready to send it to the assigned display.'],
+        steps: ['Open Display & Background → Connect phone. Choose Same Wi-Fi if the phone is nearby, or Online camera to connect from another location.', 'Scan the QR code or share the link. Follow the phone’s setup prompts if needed.', 'Allow camera access and start streaming. Enable Send microphone audio before starting if the speaker needs sound.', 'Select the phone camera and choose Take live. On the phone or PC, choose Front, Back or an available lens directly below the camera picture. Tap + or − to zoom, or tap the zoom value to reset. Same Wi-Fi and Online use the same controls. Some phones expose only one virtual rear camera; MediaGuy cannot force a hidden wide-angle lens.'],
+      },
+      {
+        title: 'Camera quality, lens selection and sound',
+        summary: 'Control a mounted phone without touching it.',
+        steps: ['Choose Camera quality in the mixer. 1080p/30 is the standard startup profile; use a lower quality on slower PCs or weak Wi-Fi. Higher settings need hardware and network support.','Choose a phone camera and select a lens using its compact dropdown below the picture. The browser may expose several cameras or only one combined rear camera.','Use + and − to zoom; tap the zoom value to reset toward 1×. Native zoom uses the camera; digital zoom crops the image and can reduce detail.','The phone must check Send microphone audio before starting if audio is needed. The phone operator can mute the mic after sharing. The PC operator can enable the audio from the live phone source.','For Online camera, the same controls work through the invitation connection. A weak internet connection or relay fallback may reduce resolution and frame rate.'],
+      },
+      {
+        title: 'News ticker and camera captures',
+        summary: 'Show scrolling or fixed announcements on top of the live background, with saved photos and configurable styles.',
+        steps: ['Open a Timer or Bible/Songs audience display. In Display & Background, use the camera capture button after a video frame is available.', 'Open Captured to reuse a picture in a news announcement. Captures are stored on disk. Open News ticker to edit the title, message, date, picture, colors, speed and position.', 'Use Go live to publish the overlay; Apply live updates it, and Stop removes only the overlay. Saved presets remain available on the next launch.'],
       },
       {
         title: 'Manage sources and the live mix',
         summary: 'Preview sources before sending them live. The central buttons open shared display settings and camera connection options.',
-        steps: ['Local cameras appear as available sources but do not start live on launch. Select Preview to check a camera, then choose Take live to set the camera mixer source.', 'Drag source boxes to reorder them. Use the camera controls to rotate or flip left/right and up/down.', 'Add image sources individually. Add videos to a playlist; use its controls for mute, volume, repeat, and Fit, Fill, or Boxed sizing.', 'Choose a transition to preview it. It is applied to the live output only when you take a source live.', 'Add sources to the PiP draft, position them in Preview, then choose Take PiP live.', 'Timer and Bible/Songs displays use the current Program feed from this Background tab: color, camera, phone camera, or media. Changing the Program source updates the displays immediately. A scheduled video cue can temporarily replace the Bible/Songs background or take over that output. If Timer is on the same display, it is hidden temporarily and automatically restored after playback; the timer keeps counting. Display settings control text and projection styling, not the background source.', 'Select the calendar icon on a video card to open Schedule Video; the current clip is preselected. Choose local start time, takeover or background-only mode, and one-shot/full-repeat/segment-repeat behavior. The status strip shows the saved clip and whether it is scheduled or playing. MediaGuy must remain running with the selected Bible/Songs display available; the schedule will not start late if the app misses its start by more than five seconds.', 'The mixer saves its Program source and restores it when the app launches. A local camera may need permission; a phone camera returns when that phone reconnects.', 'Use Connection settings to select Local Wi-Fi or Online phone-camera access and manage device permissions.'],
+        steps: ['Local cameras appear as available sources but do not start live on launch. Select Preview to check a camera, then choose Take live to set the camera mixer source.', 'Drag source boxes to reorder them. Use the camera controls to rotate or flip left/right and up/down.', 'Add image sources individually. Add videos to a playlist; use its controls for mute, volume, repeat, and Fit, Fill, or Boxed sizing.', 'Use the central Take live button to send your Preview to Program. Choose a transition for compatible sources; YouTube uses a cut to avoid overlapping players.', 'Add YouTube, select its source for Preview, and use playback and seek controls to find the desired position. Preview audio is muted. Take live continues from the chosen position. Adjust Program volume or unmute its speaker control; sound comes from the computer’s selected audio output. Internet playback can buffer, and YouTube may still show service-required overlays.', 'Add sources (including YouTube) with the Layers button, position them in Preview, then choose Take PiP live. YouTube PiP previews are silent and continue from their cue on Program and the displays. Use the media source speaker and volume controls for live PiP audio.', 'Timer and Bible/Songs displays use the current Program feed from this Background tab: color, camera, phone camera, or media. Changing the Program source updates the displays immediately. A scheduled video cue can temporarily replace the Bible/Songs background or take over that output. If Timer is on the same display, it is hidden temporarily and automatically restored after playback; the timer keeps counting. Display settings control text and projection styling, not the background source.', 'Select the calendar icon on a video card to open Schedule Video; the current clip is preselected. Choose local start time, takeover or background-only mode, and one-shot/full-repeat/segment-repeat behavior. The status strip shows the saved clip and whether it is scheduled or playing. MediaGuy must remain running with the selected Bible/Songs display available; the schedule will not start late if the app misses its start by more than five seconds.', 'The mixer saves its Program source and restores it when the app launches. A local camera may need permission; a phone camera returns when that phone reconnects.', 'Use Connection settings to choose a phone connection or manage device permissions. The Program area reports capture and received display resolution; if output is low, check the selected quality and whether a fallback is active.'],
       },
     ],
   },
@@ -203,13 +237,18 @@ const guideSections: GuideSection[] = [
       {
         title: 'Open the phone remote',
         summary: 'The main computer hosts the remote control; phones connect through the displayed address.',
-        steps: ['Select the Remote button in the app’s top bar.', 'Start the local remote server, then open one of the shown addresses on a phone on the same Wi-Fi.', 'Enter the access PIN shown by the desktop app.', 'Choose Timer, Bible, or Transcribe control from the remote home page.'],
+        steps: ['Select the Remote button in the app’s top bar.', 'Start the local remote server, then open one of the shown addresses on a phone on the same Wi-Fi.', 'Enter the access PIN shown by the desktop app.', 'Choose Timer, Bible, Songs or Transcript directly from the remote home page. Phone opens a compact control panel; Full panel is for larger screens. Live screens open separately.'],
         note: 'Online camera sharing is separate from the LAN remote. Use the camera invitation flow for phone video.',
       },
       {
         title: 'Present Bible references from mobile',
         summary: 'A reference detected during transcription appears on the mobile Transcribe and Bible controls.',
-        steps: ['Open Transcribe Control or Bible Control on the phone.', 'Review the Scripture cue and verse text.', 'Tap Display verse to send it to the selected external Bible display.', 'The cue never presents a verse by itself.'],
+        steps: ['Open Transcribe Control or Bible Control on the phone.', 'Review the Scripture cue and verse text.', 'Tap Display verse to send it to the selected external Bible display.', 'The cue requires a manual action unless the desktop operator explicitly enables Auto Project.'],
+      },
+      {
+        title: 'Style the audience display',
+        summary: 'Keep Bible, lyrics and timer readable on your actual screen.',
+        steps: ['Open Display & Background → Display settings → Style & themes. Choose the style target, font family, size, alignment, text color, outline and shadow.','Use saved themes to reuse a look. Save a new theme and apply it when needed; export important themes as a backup.','Under Timer sizes adjust the countdown, clock, and alert sizes. Test on the actual projector; use sufficient contrast against the background.','Under Branding upload a splash image or live logos. Set position, size and opacity. Multiple logos can rotate at your specified interval; animated GIFs are supported.'],
       },
       {
         title: 'Choose and test displays',
@@ -232,6 +271,11 @@ const guideSections: GuideSection[] = [
         steps: ['Space starts, pauses, or resumes the timer depending on its current state.', 'S and R reset the live timer. A triggers Attention. N skips to the next programme.', 'C turns on the current-time clock; use the Clock button to turn it off.', 'Ctrl+T opens the timer display; Ctrl+M opens Display Options.', 'Ctrl+Shift+T switches timer display; Ctrl+W closes all displays.', 'Ctrl+R refreshes displays; Ctrl+Shift+R clears their cache and force-refreshes them.'],
       },
       {
+        title: 'Keep MediaGuy fast on a basic PC',
+        summary: 'Reduce workload before reducing text readability.',
+        steps: ['Lower Camera quality to a lighter setting when video stutters. Reopen device cameras if needed to apply a new capture profile.','Use a cut transition and hide unused camera tile previews. Avoid opening multiple high-resolution video sources or picture-in-picture layouts if the machine struggles.','Close the social studio when not editing. Prepare graphics and scheduled posts outside the live service where possible.','Use the local Wi-Fi camera connection when both devices are in the venue. Reserve Online camera for remote locations.'],
+      },
+      {
         title: 'If something is not showing',
         summary: 'Check the target display and connection before changing saved content.',
         steps: ['For timer or Bible output, confirm the correct external display is selected and still connected.', 'Use Refresh displays, then Test display where available.', 'If the phone remote disconnects, check that the desktop server is running and reconnect to the current address.', 'Auto Detect saves finalized speech chunks locally. Open the panel to recover the saved text; clear only when you are ready to remove it.'],
@@ -246,7 +290,7 @@ export function HowToGuide({
   variant = 'modal',
   initialSection = 'start',
   updateStatus = { status: 'unsupported', message: 'Update checks are available in installed builds.' },
-  appVersion = '1.0.4',
+  appVersion = '2.0.2',
   onCheckForUpdates,
   onDownloadUpdate,
   onInstallUpdate,
@@ -279,14 +323,14 @@ export function HowToGuide({
   if (variant === 'modal' && !isOpen) return null;
 
   const content = (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#101722] text-white">
-      <header className="shrink-0 border-b border-slate-700 bg-[#17212e]">
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-[#0b1220] text-white">
+      <header className="shrink-0 border-b border-slate-700 bg-[#111c2c]">
         <div className="flex items-center justify-between gap-4 px-5 py-4 sm:px-7">
           <div className="flex items-center gap-3">
             <span className="grid h-10 w-10 place-items-center bg-cyan-500/15 text-cyan-300"><HelpCircle size={22} /></span>
             <div>
               <p className="text-[10px] font-bold uppercase text-cyan-300">MediaGuy Help</p>
-              <h1 className="text-xl font-bold sm:text-2xl">How can we help?</h1>
+              <h1 className="text-xl font-bold sm:text-2xl">MediaGuy Help Center</h1>
             </div>
           </div>
           {variant === 'modal' && <button type="button" onClick={onClose} aria-label="Close help" className="grid h-9 w-9 place-items-center text-slate-400 hover:bg-slate-800 hover:text-white"><X size={19} /></button>}
@@ -301,9 +345,9 @@ export function HowToGuide({
       </header>
 
       <div className="flex min-h-0 flex-1 flex-col md:flex-row">
-        <nav aria-label="Help sections" className="flex shrink-0 gap-1 overflow-x-auto border-b border-slate-700 bg-[#121b27] p-2 md:w-56 md:flex-col md:overflow-y-auto md:border-b-0 md:border-r md:p-3">
+        <nav aria-label="Help sections" className="flex shrink-0 gap-2 overflow-x-auto border-b border-slate-700 bg-[#121b27] p-2 md:w-60 md:flex-col md:overflow-y-auto md:border-b-0 md:border-r md:p-3">
           {filteredSections.map(section => (
-            <button key={section.id} type="button" onClick={() => setActiveSectionId(section.id)} aria-current={activeSection?.id === section.id ? 'page' : undefined} className={`flex min-h-10 shrink-0 items-center gap-2 whitespace-nowrap px-3 text-left text-xs font-semibold transition-colors md:w-full ${activeSection?.id === section.id ? 'bg-cyan-700 text-white' : 'text-slate-400 hover:bg-slate-800 hover:text-white'}`}>
+            <button key={section.id} type="button" onClick={() => setActiveSectionId(section.id)} aria-current={activeSection?.id === section.id ? 'page' : undefined} className={`flex min-h-10 shrink-0 items-center gap-2 whitespace-nowrap rounded-lg px-3 text-left text-sm font-semibold transition-colors md:w-full ${activeSection?.id === section.id ? 'bg-cyan-900 text-cyan-100' : 'text-slate-400 hover:bg-slate-800 hover:text-white'}`}>
               <span className="shrink-0">{section.icon}</span><span>{section.shortTitle}</span>
             </button>
           ))}
@@ -322,7 +366,7 @@ export function HowToGuide({
                 <span className="hidden items-center gap-1 text-xs text-slate-500 sm:flex">Select a section <ChevronRight size={14} /></span>
               </div>
 
-              <section aria-label="App updates" className="mb-5 border border-slate-700 bg-[#151f2c] px-3 py-2.5">
+              {activeSection.id==='start' && <section aria-label="App updates" className="mb-5 rounded-xl border border-slate-700 bg-slate-900 px-4 py-3">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex min-w-0 flex-1 items-center gap-3">
                     <span className="grid h-8 w-8 shrink-0 place-items-center bg-cyan-500/10 text-cyan-300"><Download size={15} /></span>
@@ -355,34 +399,18 @@ export function HowToGuide({
                   <p className="mb-2 text-[10px] font-bold uppercase text-slate-400">What’s new in {updateStatus.version}</p>
                   <div className="max-h-40 overflow-y-auto whitespace-pre-wrap text-xs leading-relaxed text-slate-300">{updateStatus.releaseNotes || 'The publisher did not include release notes.'}</div>
                 </div>}
-              </section>
+              </section>}
 
-              <figure className="mb-7 overflow-hidden border border-slate-700 bg-slate-950">
-                <img src={activeSection.screenshot} alt={activeSection.screenshotAlt} className={activeSection.mobileScreenshot ? 'mx-auto block max-h-[520px] max-w-full object-contain' : 'block h-auto w-full'} />
-                <figcaption className="border-t border-slate-800 px-3 py-2 text-[11px] text-slate-500">MediaGuy {activeSection.shortTitle} workspace</figcaption>
-              </figure>
-              {activeSection.additionalScreenshots && (
-                <div className="mb-7 grid gap-3 sm:grid-cols-2">
-                  {activeSection.additionalScreenshots.map(image => (
-                    <figure key={image.src} className="overflow-hidden border border-slate-700 bg-slate-950">
-                      <img src={image.src} alt={image.alt} className="block h-auto w-full" />
-                      <figcaption className="border-t border-slate-800 px-3 py-2 text-[11px] text-slate-500">{image.caption}</figcaption>
-                    </figure>
-                  ))}
-                </div>
-              )}
-
-              <div className="divide-y divide-slate-700 border-y border-slate-700">
-                {activeSection.topics.map((topic, index) => (
-                  <section key={topic.title} className="grid gap-3 py-5 sm:grid-cols-[minmax(10rem,0.36fr)_minmax(0,1fr)] sm:gap-8">
+              <div className="space-y-4">
+                {activeSection.topics.map(topic => (
+                  <section key={topic.title} className="rounded-xl border border-slate-700 bg-slate-900 p-5 sm:p-6">
                     <div>
-                      <p className="text-[10px] font-bold uppercase text-slate-500">{String(index + 1).padStart(2, '0')}</p>
-                      <h3 className="mt-1 text-base font-bold text-white">{topic.title}</h3>
-                      <p className="mt-1 text-xs leading-relaxed text-slate-400">{topic.summary}</p>
+                      <h3 className="text-lg font-bold text-white">{topic.title}</h3>
+                      <p className="mb-4 mt-1 text-sm leading-relaxed text-slate-400">{topic.summary}</p>
                     </div>
                     <div>
-                      <ol className="space-y-2.5">
-                        {topic.steps.map((step, stepIndex) => <li key={step} className="flex gap-3 text-sm leading-relaxed text-slate-200"><span className="mt-0.5 grid h-5 w-5 shrink-0 place-items-center bg-slate-800 text-[10px] font-bold text-cyan-200">{stepIndex + 1}</span><span>{step}</span></li>)}
+                      <ol className="space-y-3">
+                        {topic.steps.map((step, stepIndex) => <li key={step} className="flex gap-3 text-sm leading-relaxed text-slate-200"><span className="mt-0.5 grid h-5 w-5 shrink-0 place-items-center rounded-full bg-cyan-950 text-[11px] font-bold text-cyan-200">{stepIndex + 1}</span><span>{step}</span></li>)}
                       </ol>
                       {topic.note && <p className="mt-3 flex items-start gap-2 border-l-2 border-amber-400/70 bg-amber-400/5 px-3 py-2 text-xs leading-relaxed text-amber-100"><AlertTriangle size={14} className="mt-0.5 shrink-0 text-amber-300" />{topic.note}</p>}
                     </div>

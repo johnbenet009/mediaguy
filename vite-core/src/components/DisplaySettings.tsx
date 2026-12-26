@@ -1,8 +1,9 @@
-﻿import React, { useRef, useState, useEffect, type ReactNode } from 'react';
+import { BrandingSettings } from './BrandingOverlay';
+import React, { useRef, useState, useEffect, type ReactNode } from 'react';
 import { X, Image, RefreshCw, Minus, Plus, Monitor, Clock3, BookOpen, Play, Type, Timer, Palette, Eye, EyeOff, Check, type LucideIcon } from 'lucide-react';
 import { DisplaySizeSettings } from '../types';
 import { ProjectionSettingsPanel } from './ProjectionSettingsPanel';
-import type { ProjectionSettings } from './projectionSettings';
+import { useOutputStyles, type ProjectionSettings } from './projectionSettings';
 import { HelpShortcut } from './HowToGuide';
 
 interface DisplaySettingsProps {
@@ -75,8 +76,7 @@ export function DisplaySettings({
   onProjectionSettingsChange,
 }: DisplaySettingsProps) {
   const [use12HourFormat, setUse12HourFormat] = useState(() => {
-    const saved = localStorage.getItem('use12HourFormat');
-    return saved ? JSON.parse(saved) : false;
+    try { return JSON.parse(localStorage.getItem('use12HourFormat') || 'false') === true; } catch { return false; }
   });
 
   useEffect(() => {
@@ -87,7 +87,8 @@ export function DisplaySettings({
 
   const [sizes, setSizes] = useState<DisplaySizeSettings>(() => {
     const savedSizes = localStorage.getItem('displaySizes');
-    const parsedSizes = savedSizes ? JSON.parse(savedSizes) : {};
+    let parsedSizes = DEFAULT_SIZES;
+    try { parsedSizes = { ...DEFAULT_SIZES, ...JSON.parse(savedSizes || '{}') }; } catch { parsedSizes = DEFAULT_SIZES; }
     return {
       timer: parsedSizes.timer || DEFAULT_SIZES.timer,
       alert: parsedSizes.alert || DEFAULT_SIZES.alert,
@@ -100,7 +101,6 @@ export function DisplaySettings({
   });
 
   const splashInputRef = useRef<HTMLInputElement>(null);
-  const logoInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     localStorage.setItem('displaySizes', JSON.stringify(sizes));
@@ -114,19 +114,6 @@ export function DisplaySettings({
       reader.onloadend = () => {
         localStorage.setItem('splashImage', reader.result as string);
         alert('Custom splash screen image saved! Restart the app to see changes.');
-      };
-      reader.readAsDataURL(file);
-    }
-  };
-
-  const handleLogoUpload = (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    if (file) {
-      const reader = new FileReader();
-      reader.onloadend = () => {
-        localStorage.setItem('churchLogo', reader.result as string);
-        window.dispatchEvent(new Event('storage'));
-        alert('Church logo uploaded successfully!');
       };
       reader.readAsDataURL(file);
     }
@@ -151,10 +138,15 @@ export function DisplaySettings({
   };
 
   const secondaryDisplays = displays.filter(display => !display.isPrimary);
-  const scrollTo = (id: string) => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  const [section, setSection] = useState('ds-screens');
+  const [styleScope, setStyleScope] = useState('shared');
+  const { styles, update, reset } = useOutputStyles();
+  const editedSettings = styleScope === 'shared' ? projectionSettings : styles[styleScope] || projectionSettings;
+  const editSettings = (patch: Partial<ProjectionSettings>) => styleScope === 'shared' ? onProjectionSettingsChange(patch) : update(styleScope, { ...editedSettings, ...patch });
+  const scrollTo = (id: string) => setSection(id);
 
-  const navChip = (id: string, label: string, cls: string) => (
-    <button type="button" onClick={() => scrollTo(id)} className={`rounded-full border px-3 py-1.5 text-[11px] font-bold transition-all duration-200 hover:-translate-y-px hover:shadow-lg active:translate-y-0 ${cls}`}>{label}</button>
+  const navChip = (id: string, label: string, Icon: LucideIcon) => (
+    <button type="button" onClick={() => scrollTo(id)} aria-current={section === id ? 'page' : undefined} className={`flex items-center gap-2 rounded-md border px-4 py-2.5 text-sm font-semibold transition-colors ${section === id ? 'border-blue-500 bg-blue-600 text-white' : 'border-transparent bg-slate-800 text-slate-200 hover:border-slate-600 hover:bg-slate-700'}`}><Icon size={16} />{label}</button>
   );
 
   const assignedPill = (assigned: boolean) => (
@@ -166,14 +158,14 @@ export function DisplaySettings({
 
   return (
     <div
-      className="ds-backdrop-in fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 backdrop-blur-sm sm:p-6"
+      className="ds-backdrop-in fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-3 sm:p-6"
       onClick={(e) => {
         if (e.target === e.currentTarget) {
           onClose();
         }
       }}
     >
-      <div className="ds-modal-in flex max-h-full w-full max-w-[1320px] flex-col overflow-hidden rounded-2xl border border-slate-700 bg-slate-900 shadow-2xl shadow-black/60">
+      <div className="display-settings-shell flex h-[min(860px,94vh)] max-h-full w-full max-w-[1180px] flex-col overflow-hidden rounded-2xl border border-slate-700 bg-slate-900 shadow-2xl shadow-black/60">
         <header className="shrink-0 border-b border-slate-800 bg-slate-950/80 px-5 pb-3.5 pt-4">
           <div className="flex items-center justify-between gap-3">
             <div className="flex min-w-0 items-center gap-3">
@@ -192,15 +184,15 @@ export function DisplaySettings({
               </button>
             </div>
           </div>
-          <nav className="mt-3 flex flex-wrap gap-1.5" aria-label="Display settings sections">
-            {navChip('ds-screens', 'ðŸ–¥ Screens', 'border-cyan-800/80 bg-cyan-950/60 text-cyan-200 hover:bg-cyan-900/70')}
-            {navChip('ds-text', 'Aa Text style', 'border-violet-800/80 bg-violet-950/60 text-violet-200 hover:bg-violet-900/70')}
-            {navChip('ds-timer', 'â± Timer sizes', 'border-amber-800/80 bg-amber-950/60 text-amber-200 hover:bg-amber-900/70')}
-            {navChip('ds-branding', 'ðŸ–¼ Branding', 'border-pink-800/80 bg-pink-950/60 text-pink-200 hover:bg-pink-900/70')}
+          <nav className="mt-4 flex flex-wrap gap-2" aria-label="Display settings sections">
+            {navChip('ds-screens', 'Screens', Monitor)}
+            {navChip('ds-text', 'Style & themes', Type)}
+            {navChip('ds-timer', 'Timer layout', Timer)}
+            {navChip('ds-branding', 'Branding', Palette)}
           </nav>
         </header>
 
-        <div className="custom-scrollbar flex-1 space-y-4 overflow-y-auto px-5 py-4">
+        <div data-section={section} className="display-settings-pages custom-scrollbar flex-1 overflow-y-auto p-5">
           <Section
             id="ds-screens"
             title="Screen Assignments"
@@ -244,6 +236,7 @@ export function DisplaySettings({
                 <button type="button" disabled={bibleDisplay === null} onClick={async () => { if (bibleDisplay !== null) { const r = await window.electronAPI?.testDisplay?.(bibleDisplay, 'bible'); if (r && r.ok === false) alert(r.message || 'Could not test the Bible/Songs display.'); } }} className="mt-2.5 inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-cyan-800/70 bg-cyan-950/50 px-2.5 text-[11px] font-semibold text-cyan-200 transition-all duration-200 hover:bg-cyan-900/60 hover:text-white active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"><Play size={11} /> Test Bible &amp; Songs display</button>
               </div>
             </div>
+            {timerDisplay !== null && timerDisplay === bibleDisplay && <div className="mx-4 mb-4 rounded-lg border border-emerald-800 bg-emerald-950/60 p-4 text-sm text-emerald-100"><strong>Shared screen</strong><p className="mt-1 text-xs">Bible and lyrics temporarily replace the timer. Escape returns to the running countdown.</p></div>}
             <div className="mx-3.5 mb-3.5 flex flex-wrap items-center gap-3 rounded-xl border border-dashed border-slate-700 bg-slate-900 px-3 py-2.5 text-[11px] text-slate-400">
               <span className="h-6 w-11 shrink-0 rounded-md border border-slate-600 shadow-inner" style={{ backgroundColor: projectionSettings.bgColor }} aria-hidden="true" />
               <span><span className="font-bold text-slate-200">Background:</span> the live Program feed (camera / image / video) chosen in the Display &amp; Background tab.</span>
@@ -261,7 +254,17 @@ export function DisplaySettings({
             chipCls="border-violet-800/70 bg-violet-950/70 text-violet-300 shadow-violet-950/50"
             delay={60}
           >
-            <ProjectionSettingsPanel settings={projectionSettings} onChange={onProjectionSettingsChange} embedded />
+            <div className="mx-4 mt-4 flex flex-wrap items-end gap-3 rounded-xl border border-slate-700 bg-slate-900 p-4">
+              <label className="flex-1 min-w-48 text-sm font-semibold text-slate-200">Style target
+                <select value={styleScope} onChange={event => setStyleScope(event.target.value)} className="mt-2 block w-full rounded-md border border-slate-600 bg-slate-950 px-3 py-2 text-white">
+                  <option value="shared">Shared defaults (all outputs)</option>
+                  {secondaryDisplays.flatMap(display => ['timer', 'bible'].map(role => <option key={`${display.id}:${role}`} value={`${display.id}:${role}`}>{display.label} · {role === 'timer' ? 'Timer' : 'Bible & Songs'}</option>))}
+                </select>
+              </label>
+              {styleScope !== 'shared' && <button className="rounded-md border border-slate-600 bg-slate-800 px-3 py-2 text-sm font-semibold text-white hover:bg-slate-700" onClick={() => reset(styleScope)}>Use shared style</button>}
+              <p className="basis-full text-xs text-slate-300">Choose individual styles for each display and mode, even when using only one external screen.</p>
+            </div>
+            <ProjectionSettingsPanel settings={editedSettings} onChange={editSettings} embedded />
           </Section>
 
           <Section
@@ -308,8 +311,8 @@ export function DisplaySettings({
               <div className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-800 bg-slate-900/80 px-3 py-2.5">
                 <span className="flex items-center gap-2 text-xs font-semibold text-slate-200"><Clock3 size={14} className="text-emerald-300" /> Clock Format</span>
                 <div className="flex flex-1 gap-1.5 sm:max-w-sm" role="group" aria-label="Clock format">
-                  <button type="button" onClick={() => { if (!use12HourFormat) toggleTimeFormat(); }} aria-pressed={use12HourFormat} className={`h-9 flex-1 rounded-lg text-xs font-bold transition-all duration-200 active:scale-[0.98] ${use12HourFormat ? 'bg-gradient-to-r from-blue-500 to-blue-600 text-white shadow-lg shadow-blue-950/50' : 'border border-slate-700 bg-slate-950 text-slate-400 hover:text-white'}`}>ðŸ• 12-Hour (AM/PM)</button>
-                  <button type="button" onClick={() => { if (use12HourFormat) toggleTimeFormat(); }} aria-pressed={!use12HourFormat} className={`h-9 flex-1 rounded-lg text-xs font-bold transition-all duration-200 active:scale-[0.98] ${!use12HourFormat ? 'bg-gradient-to-r from-violet-500 to-purple-600 text-white shadow-lg shadow-purple-950/50' : 'border border-slate-700 bg-slate-950 text-slate-400 hover:text-white'}`}>â° 24-Hour</button>
+                  <button type="button" onClick={() => { if (!use12HourFormat) toggleTimeFormat(); }} aria-pressed={use12HourFormat} className={`h-9 flex-1 rounded-lg text-xs font-bold transition-all duration-200 active:scale-[0.98] ${use12HourFormat ? 'bg-gradient-to-r from-blue-500 to-blue-600 text-white shadow-lg shadow-blue-950/50' : 'border border-slate-700 bg-slate-950 text-slate-400 hover:text-white'}`}>12-Hour (AM/PM)</button>
+                  <button type="button" onClick={() => { if (use12HourFormat) toggleTimeFormat(); }} aria-pressed={!use12HourFormat} className={`h-9 flex-1 rounded-lg text-xs font-bold transition-all duration-200 active:scale-[0.98] ${!use12HourFormat ? 'bg-gradient-to-r from-violet-500 to-purple-600 text-white shadow-lg shadow-purple-950/50' : 'border border-slate-700 bg-slate-950 text-slate-400 hover:text-white'}`}>24-Hour</button>
                 </div>
                 <span className="text-[11px] text-slate-500">{use12HourFormat ? '12-Hour Format' : '24-Hour Format'}</span>
                 {onClearCache && (
@@ -324,7 +327,7 @@ export function DisplaySettings({
           <Section
             id="ds-branding"
             title="Branding"
-            subtitle="Startup splash screen and your church logo on the timer screens."
+            subtitle="Startup splash screen and live logo rotation."
             icon={Palette}
             headerCls="from-pink-950/70 via-slate-950 to-slate-950"
             chipCls="border-pink-800/70 bg-pink-950/70 text-pink-300 shadow-pink-950/50"
@@ -344,33 +347,13 @@ export function DisplaySettings({
                 </div>
                 <input ref={splashInputRef} type="file" accept="image/*" className="hidden" onChange={handleSplashUpload} />
               </div>
-              <div className="rounded-xl border border-fuchsia-800/60 bg-fuchsia-950/20 p-3.5 transition-colors duration-200 hover:border-fuchsia-700">
-                <h4 className="flex items-center gap-2 text-xs font-bold text-slate-100"><Image size={14} className="text-fuchsia-300" /> Church Logo</h4>
-                <p className="mt-1.5 text-[11px] leading-relaxed text-slate-400">Displayed on the timer (stage) screens alongside the service timer.</p>
-                <div className="mt-3 flex gap-2">
-                  <button type="button" onClick={() => logoInputRef.current?.click()} className="inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-lg bg-gradient-to-r from-fuchsia-500 to-purple-600 px-3 text-xs font-bold text-white shadow-lg shadow-fuchsia-950/50 transition-all duration-200 hover:brightness-110 active:scale-[0.98]">
-                    <Image size={14} /> Upload Logo
-                  </button>
-                  <button type="button" onClick={() => {
-                    localStorage.removeItem('churchLogo');
-                    window.dispatchEvent(new StorageEvent('storage', {
-                      key: 'churchLogo',
-                      newValue: null,
-                      oldValue: localStorage.getItem('churchLogo')
-                    }));
-                    alert('Church logo removed successfully!');
-                  }} className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-rose-800/80 bg-rose-950/40 px-3 text-xs font-semibold text-rose-200 transition-all duration-200 hover:bg-rose-950 active:scale-[0.98]">
-                    <RefreshCw size={13} /> Remove Logo
-                  </button>
-                </div>
-                <input ref={logoInputRef} type="file" accept="image/*" onChange={handleLogoUpload} className="hidden" />
-              </div>
+              <BrandingSettings />
             </div>
           </Section>
         </div>
 
         <footer className="flex shrink-0 flex-wrap items-center gap-3 border-t border-slate-800 bg-slate-950/80 px-5 py-3">
-          <p className="flex items-center gap-1.5 text-[11px] text-slate-500"><Check size={13} className="text-emerald-400" /> Changes apply instantly to both displays - no restart needed.</p>
+          <p className="flex items-center gap-1.5 text-[11px] text-slate-500"><Check size={13} className="text-emerald-400" /> Changes apply instantly to the selected style target.</p>
           <button type="button" onClick={onClose} className="ml-auto inline-flex h-9 items-center gap-1.5 rounded-lg bg-gradient-to-r from-cyan-500 to-blue-600 px-5 text-xs font-bold text-white shadow-lg shadow-blue-950/50 transition-all duration-200 hover:brightness-110 active:scale-[0.98]">
             <Check size={14} /> Done
           </button>

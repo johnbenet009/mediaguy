@@ -1,6 +1,20 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { YouTubePipPlayer } from './YouTubePipPlayer';
+import { selectPipCue, updatePipCue } from './pipYouTubePlayback.js';
+import { createYouTubeCue, matchesYouTubeCue, cueTime, type YouTubeCue, type YouTubeStatus, type YouTubeControl } from './youtubePlayback.js';
+import { YouTubeTransport } from './YouTubeTransport';
+import { normalizePhoneControl, cropForZoom, type PhoneControl } from '../remote/phoneCameraControls.js';
+import { PhoneLensControls } from './PhoneLensControls';
+import { VoicePlayback } from '../remote/voicePlayback';
+import { CaptureTickerStudio, type CapturedImage } from './CaptureTickerStudio';
+import { NewsTickerOverlay } from './NewsTickerOverlay';
+import type { NewsTicker } from './newsTickerState.js';
+import { ReadyTransition } from './ReadyTransition';
+import { currentPerformanceProfile, PERFORMANCE_PROFILES, PERFORMANCE_LABELS, usePerformanceProfile, type PerformanceProfile } from './performanceSettings';
+import { fitCameraFrame } from './cameraQuality.js';
+import { useLocalMediaHost } from './localMediaRelay';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
-import { CalendarClock, Camera, Check, CheckCircle2, Copy, ExternalLink, Eye, EyeOff, FlipHorizontal, FlipVertical, Layers, Link2, Loader2, MessageSquare, Mic, MicOff, MonitorUp, Palette, Pencil, QrCode, Radio, RefreshCw, RotateCcw, RotateCw, Send, Settings2, ShieldCheck, X } from 'lucide-react';
+import { CalendarClock, Camera, Check, ExternalLink, Eye, EyeOff, FlipHorizontal, FlipVertical, Layers, Loader2, MessageSquare, Mic, MicOff, MonitorUp, Palette, Pencil, QrCode, Radio, RefreshCw, RotateCcw, RotateCw, Send, Settings2, X } from 'lucide-react';
 import { MediaSourceVideo } from './MediaSourceVideo';
 import { ScheduledVideoScheduler } from './ScheduledVideoScheduler';
 import type { ScheduledVideoPlayback, ScheduledVideoStartResult } from './scheduledVideo';
@@ -9,8 +23,7 @@ import { DEFAULT_DISPLAY_BACKGROUND_COLOR } from './projectionSettings';
 import { parseYouTubeSource } from './youtubeSource.js';
 import { parseNetworkCameraUrl } from './networkCameraSource.js';
 
-type CameraOption = { id: string; label: string };
-type RemoteCamera = { id: string; label: string; cameraKey: string; cameraOptions?: CameraOption[] };
+type RemoteCamera = { id: string; label: string; cameraKey: string; control?: PhoneControl | null };
 type DeviceCamera = { deviceId: string; label: string };
 type MediaItem = { name: string; src: string; streamMode?: 'auto' | 'video' | 'mjpeg' | 'iframe' };
 type MediaSource = { id: string; type: 'image' | 'video' | 'network'; name: string; items: MediaItem[]; activeIndex: number; fit: 'cover' | 'contain' | 'fill' | 'boxed'; loopMode: 'none' | 'one' | 'all'; muted: boolean; volume: number };
@@ -26,12 +39,13 @@ const PIP_LAYOUTS: Record<PipTemplate, Array<Pick<PipSource, 'x' | 'y' | 'width'
   quad: [{ x: 3, y: 4, width: 26, height: 28 }, { x: 71, y: 4, width: 26, height: 28 }, { x: 3, y: 68, width: 26, height: 28 }, { x: 71, y: 68, width: 26, height: 28 }],
   free: [],
 };
-type CameraMode = 'local' | 'local-https' | 'online';
+type CameraMode = 'local' | 'local-https' | 'online' | 'trusted-lan';
 type TunnelStatus = { running: boolean; url: string; error: string; accessPin: string; stage?: string };
 
 export function RemoteCameraMixer({
   active,
   onOpenDisplaySettings,
+  onUnreadChange,
   scheduledVideoTargetLabel,
   scheduledVideoTargetError,
   onStartScheduledVideo,
@@ -39,11 +53,20 @@ export function RemoteCameraMixer({
 }: {
   active: boolean;
   onOpenDisplaySettings: () => void;
+  onUnreadChange?: (count: number) => void;
   scheduledVideoTargetLabel: string;
   scheduledVideoTargetError: string;
   onStartScheduledVideo: (playback: ScheduledVideoPlayback) => ScheduledVideoStartResult | Promise<ScheduledVideoStartResult>;
   onStopScheduledVideo: (playbackId: string) => void | Promise<void>;
 }) {
+  const [profile, setProfile] = usePerformanceProfile();
+  const [captures,setCaptures]=useState<CapturedImage[]>(()=>{try{const value=JSON.parse(localStorage.getItem('mediaguy.captures')||'[]');return Array.isArray(value)?value.filter(item=>item&&typeof item.src==='string'&&typeof item.id==='string'):[];}catch{return [];}});
+  const [captureStatus,setCaptureStatus]=useState('');
+  const [captureBusy,setCaptureBusy]=useState(false);
+  const [tickerOpen,setTickerOpen]=useState(false);
+  const [liveTicker,setLiveTicker]=useState<NewsTicker|null>(null);
+  useEffect(()=>{try{localStorage.setItem('mediaguy.captures',JSON.stringify(captures));}catch{setCaptureStatus('Could not save captured-image library.');}},[captures]);
+  useEffect(()=>{if(!captureStatus)return;const timer=window.setTimeout(()=>setCaptureStatus(''),8000);return()=>window.clearTimeout(timer);},[captureStatus]);
   const [savedMixer] = useState(() => {
     try {
       const saved = JSON.parse(localStorage.getItem('remoteCameraMixer') || '{}');
@@ -75,6 +98,16 @@ export function RemoteCameraMixer({
     savedMixer.programSourceType !== 'device' && typeof savedMixer.programId === 'string' ? savedMixer.programId : null
   );
   const [programRevision, setProgramRevision] = useState(0);
+  const [youtubePlayback,setYoutubePlayback]=useState<YouTubeCue|null>(null);
+  const youtubePlaybackRef=useRef<YouTubeCue|null>(null);
+  const previewYouTubeControl=useRef<YouTubeControl|null>(null);
+  const programYouTubeControl=useRef<YouTubeControl|null>(null);
+  const [previewYouTubeStatus,setPreviewYouTubeStatus]=useState<YouTubeStatus|null>(null);
+  const [programYouTubeStatus,setProgramYouTubeStatus]=useState<YouTubeStatus|null>(null);
+  const previewYouTubeStatusRef=useRef<{sourceId:string;url:string;status:YouTubeStatus}|null>(null);
+  const previewSeekRef=useRef<{sourceId:string;url:string;time:number;at:number}|null>(null);
+  const updateYoutubePlayback=(cue:YouTubeCue|null)=>{youtubePlaybackRef.current=cue;setYoutubePlayback(cue);};
+
   const [programSourceType, setProgramSourceType] = useState<'remote' | 'device' | 'color' | 'image' | 'video' | 'network'>(() => {
     if (savedMixer.programSourceType === 'image' || savedMixer.programSourceType === 'video' || savedMixer.programSourceType === 'network') return savedMixer.programSourceType;
     if (savedMixer.programSourceType === 'color') return savedMixer.programSourceType;
@@ -91,6 +124,13 @@ export function RemoteCameraMixer({
   const [pipTemplate, setPipTemplate] = useState<PipTemplate>('single');
   const [pipDraft, setPipDraft] = useState<PipSource[]>(() => Array.isArray(savedMixer.pipSources) ? savedMixer.pipSources : []);
   const [pipSources, setPipSources] = useState<PipSource[]>(() => Array.isArray(savedMixer.pipSources) ? savedMixer.pipSources : []);
+  const [pipYoutubePlayback,setPipYoutubePlayback]=useState<Record<string,YouTubeCue>>({});
+  const draftYouTubeRef=useRef<Record<string,{url:string;status:YouTubeStatus}>>({});
+  useEffect(()=>{
+    const ids=new Set(pipDraft.map(item=>item.id));
+    for(const id of Object.keys(draftYouTubeRef.current))if(!ids.has(id))delete draftYouTubeRef.current[id];
+  },[pipDraft]);
+
   const [draggingPipId, setDraggingPipId] = useState<string | null>(null);
   const [programCameraKey, setProgramCameraKey] = useState<string>(() =>
     savedMixer.programSourceType === 'device' && typeof savedMixer.localDeviceId === 'string'
@@ -105,6 +145,9 @@ export function RemoteCameraMixer({
   const availableSourceKeys = ['solid-color', ...cameras.map(camera => `remote:${camera.id}`), ...visibleDeviceCameras.map(camera => `device:${camera.deviceId}`), ...mediaSources.map(source => `media:${source.id}`)];
   const orderedSourceKeys = [...sourceOrder.filter(key => availableSourceKeys.includes(key)), ...availableSourceKeys.filter(key => !sourceOrder.includes(key))];
   const [cameraStreams, setCameraStreams] = useState<Record<string, MediaStream>>({});
+  const [outputQuality,setOutputQuality]=useState<Record<string,{width:number;height:number;fps:number;at:number}>>({});
+  const outputQualityRef=useRef(outputQuality);outputQualityRef.current=outputQuality;
+  useLocalMediaHost(cameraStreams,(sourceId,output,quality)=>setOutputQuality(previous=>({...previous,[sourceId+':'+output]:{...quality,at:Date.now()}})));
   const programCameraStreamId = programSourceType === 'remote' && programId
     ? programId
     : programSourceType === 'device' && localProgramDeviceId
@@ -123,12 +166,12 @@ export function RemoteCameraMixer({
   const [previewCameraId, setPreviewCameraId] = useState<string | null>(null);
   const [mode, setMode] = useState<CameraMode>('local');
   const [selectedLanInterface, setSelectedLanInterface] = useState(0);
+  const [trustedHostname,setTrustedHostname]=useState(()=>localStorage.getItem('mediaguy.trustedHostname')||'');
   const [serverStatus, setServerStatus] = useState<(RemoteServerStatus & { cameraInviteToken?: string }) | null>(null);
   const [tunnel, setTunnel] = useState<TunnelStatus>({ running: false, url: '', error: '', accessPin: '', stage: 'idle' });
   const [onlineAccessPin, setOnlineAccessPin] = useState('');
   const [tunnelBusy, setTunnelBusy] = useState(false);
   const [qrDataUrl, setQrDataUrl] = useState('');
-  const [certificateQrDataUrl, setCertificateQrDataUrl] = useState('');
   const [inviteOpen, setInviteOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [scheduleDialogOpen, setScheduleDialogOpen] = useState(false);
@@ -139,11 +182,30 @@ export function RemoteCameraMixer({
   const [labelDraft, setLabelDraft] = useState('');
   const [messageCameraId, setMessageCameraId] = useState('');
   const [messageDraft, setMessageDraft] = useState('');
-  const [cameraSelections, setCameraSelections] = useState<Record<string, string>>({});
-  const [cameraZoomLevels, setCameraZoomLevels] = useState<Record<string, number>>({});
+  const cameraDigitalZoom = useMemo(() => Object.fromEntries(cameras.map(camera => [camera.cameraKey, camera.control?.digitalZoom || 1])), [cameras]);
   const [cameraMessages, setCameraMessages] = useState<Record<string, { id: string; text: string; status: string; reply?: string }>>({});
+  const messageCameraIdRef = useRef('');
+  messageCameraIdRef.current = messageCameraId;
   const [unreadCameraMessages, setUnreadCameraMessages] = useState<Record<string, boolean>>({});
-  const [audioMuted, setAudioMuted] = useState<boolean>(() => typeof savedMixer.audioMuted === 'boolean' ? savedMixer.audioMuted : true);
+  useEffect(()=>{onUnreadChange?.(Object.values(unreadCameraMessages).filter(Boolean).length);},[unreadCameraMessages,onUnreadChange]);
+  const [audioMuted, setAudioMuted] = useState<boolean>(true);
+  const [cameraAudioState,setCameraAudioState]=useState<Record<string,{enabled:boolean;muted:boolean}>>({});
+  const audioStateRef=useRef(cameraAudioState);audioStateRef.current=cameraAudioState;
+  const audioMutedRef=useRef(audioMuted);audioMutedRef.current=audioMuted;
+  const voicePlayer=useRef<VoicePlayback|null>(null);if(!voicePlayer.current)voicePlayer.current=new VoicePlayback();
+  useEffect(()=>{
+    const player=voicePlayer.current;
+    if(audioMuted||programSourceType!=='remote'||!programId){player?.mute();return;}
+    player?.enable();
+    window.electronAPI?.remoteSendSignal?.(programId,{type:'camera-relay-audio',enabled:true});
+    return()=>{player?.mute();window.electronAPI?.remoteSendSignal?.(programId,{type:'camera-relay-audio',enabled:false});};
+  },[audioMuted,programId,programSourceType]);
+  useEffect(()=>()=>voicePlayer.current?.close(),[]);
+  const recordAudioState=(id:string,enabled:boolean,muted:boolean)=>{
+    if(audioStateRef.current[id]?.enabled===enabled && audioStateRef.current[id]?.muted===muted)return;
+    setCameraAudioState(previous=>({...previous,[id]:{enabled,muted}}));
+    if(id===programIdRef.current&&(!enabled||muted))voicePlayer.current?.clear();
+  };
   const programIdRef = useRef(programId);
   const programCameraKeyRef = useRef(programCameraKey);
   const previewCameraIdRef = useRef(previewCameraId);
@@ -178,6 +240,9 @@ export function RemoteCameraMixer({
     const wasProgram = programIdRef.current === cameraId;
     const wasPreview = previewCameraIdRef.current === cameraId;
     cameraLastSeenRef.current.delete(cameraId);
+    if(wasProgram)voicePlayer.current?.clear();
+    setCameraAudioState(previous=>{const next={...previous};delete next[cameraId];return next;});
+    setUnreadCameraMessages(previous=>{const next={...previous};delete next[cameraId];return next;});
     const nextFrames = { ...cameraFramesRef.current };
     delete nextFrames[cameraId];
     delete nextFrames[`program:${cameraId}`];
@@ -223,11 +288,11 @@ export function RemoteCameraMixer({
     const normalizedOrder = [...sourceOrder.filter(key => availableKeys.includes(key)), ...availableKeys.filter(key => !sourceOrder.includes(key))];
     const cameraLabels = { ...savedLabelsRef.current, ...Object.fromEntries(cameras.map(camera => [camera.cameraKey, camera.label])) };
     savedLabelsRef.current = cameraLabels;
-    const mixer = { cameras, cameraLabels, programId, programRevision, programSourceType, programMediaId, mediaSources, sourceOrder: normalizedOrder, localDeviceId: localProgramDeviceId, solidColor, programSolidColor, cameraTransforms, transition: liveTransition, liveTransition, previewTransition: transition, pipSources, programCameraKey, previewCameraKey, tilePreviewKeys: [...tilePreviewKeys], hiddenTilePreviewKeys: [...hiddenTilePreviewKeys], hiddenDeviceIds: [...hiddenDeviceIds], audioMuted };
+    const mixer = { cameras, cameraLabels, programId, programRevision, youtubePlayback:programSourceType==='video'&&youtubePlayback?.sourceId===programMediaId?youtubePlayback:null, pipYoutubePlayback:Object.fromEntries(Object.entries(pipYoutubePlayback).filter(([id])=>pipSources.some(pip=>pip.id===id))), programSourceType, programMediaId, mediaSources, sourceOrder: normalizedOrder, localDeviceId: localProgramDeviceId, solidColor, programSolidColor, cameraTransforms, cameraDigitalZoom, transition: profile === 'lite' ? 'cut' : liveTransition, liveTransition, previewTransition: transition, pipSources, programCameraKey, previewCameraKey, tilePreviewKeys: [...tilePreviewKeys], hiddenTilePreviewKeys: [...hiddenTilePreviewKeys], hiddenDeviceIds: [...hiddenDeviceIds], audioMuted };
     window.electronAPI?.remotePublish?.({ cameraMixer: mixer });
     window.dispatchEvent(new CustomEvent('camera-mixer-change', { detail: mixer }));
     localStorage.setItem('remoteCameraMixer', JSON.stringify(mixer));
-  }, [cameras, deviceCameras, mediaSources, sourceOrder, programId, programRevision, programSourceType, programMediaId, localProgramDeviceId, solidColor, programSolidColor, cameraTransforms, transition, liveTransition, pipSources, programCameraKey, previewCameraKey, tilePreviewKeys, hiddenTilePreviewKeys, hiddenDeviceIds, audioMuted]);
+  }, [cameras, deviceCameras, mediaSources, sourceOrder, programId, programRevision, youtubePlayback, pipYoutubePlayback, programSourceType, programMediaId, localProgramDeviceId, solidColor, programSolidColor, cameraTransforms, cameraDigitalZoom, transition, liveTransition, pipSources, programCameraKey, previewCameraKey, tilePreviewKeys, hiddenTilePreviewKeys, hiddenDeviceIds, audioMuted, profile]);
 
   useEffect(() => {
     if (!programCameraStream || !programCameraStreamId) return;
@@ -239,20 +304,23 @@ export function RemoteCameraMixer({
     video.playsInline = true;
     video.srcObject = programCameraStream;
     void video.play().catch(error => console.error('Could not start the Program camera relay:', error));
+    let lastSnapshot=0;
     const publishFrame = () => {
       if (!context || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || !video.videoWidth || !video.videoHeight) return;
-      const scale = Math.min(1, 640 / video.videoWidth);
-      canvas.width = Math.round(video.videoWidth * scale);
-      canvas.height = Math.round(video.videoHeight * scale);
+      const directActive = Object.entries(outputQualityRef.current).some(([id,entry])=>id.startsWith(programCameraStreamId+':') && Date.now()-entry.at<5000 && entry.width>0);
+      if(directActive && Date.now()-lastSnapshot<1000) return;
+      const dimensions=fitCameraFrame(video.videoWidth,video.videoHeight,Math.min(PERFORMANCE_PROFILES[profile].width,1920));
+      if(canvas.width!==dimensions.width || canvas.height!==dimensions.height){canvas.width=dimensions.width;canvas.height=dimensions.height;}
+      lastSnapshot=Date.now();
       try {
         context.drawImage(video, 0, 0, canvas.width, canvas.height);
-        const frames = { ...cameraFramesRef.current, [frameKey]: canvas.toDataURL('image/jpeg', 0.55) };
+        const frames = { ...cameraFramesRef.current, [frameKey]: canvas.toDataURL('image/jpeg', profile==='lite'?0.78:0.88) };
         window.electronAPI?.remotePublish?.({ cameraFrames: frames });
       } catch (error) {
         console.error('Could not relay a Program camera frame:', error);
       }
     };
-    const interval = window.setInterval(publishFrame, 1000);
+    const interval = window.setInterval(publishFrame, profile==='lite'?500:250);
     return () => {
       window.clearInterval(interval);
       video.pause();
@@ -261,7 +329,7 @@ export function RemoteCameraMixer({
       delete frames[frameKey];
       window.electronAPI?.remotePublish?.({ cameraFrames: frames });
     };
-  }, [programCameraStream, programCameraStreamId]);
+  }, [programCameraStream, programCameraStreamId,profile]);
 
   useEffect(() => {
     if (programSourceType !== 'remote' || (programId && cameras.some(camera => camera.id === programId))) return;
@@ -331,82 +399,58 @@ export function RemoteCameraMixer({
 
   const baseUrl = mode === 'online'
     ? tunnel.url
-    : mode === 'local-https'
+    : mode === 'trusted-lan' ? serverStatus?.trustedLanUrl || '' : mode === 'local-https'
       ? serverStatus?.httpsUrls?.[selectedLanInterface]?.url || ''
       : serverStatus?.urls?.[selectedLanInterface]?.url || '';
-  const certificateUrl = mode === 'local-https'
+  const certificateUrl = mode === 'local-https' && serverStatus?.certificateAvailable
     ? serverStatus?.certificateUrls?.[selectedLanInterface]?.url || serverStatus?.certificateUrl || ''
     : '';
   const cameraInviteUrl = baseUrl && serverStatus?.cameraInviteToken
     ? `${baseUrl.replace(/\/$/, '')}/#/remote/cameras?cameraToken=${encodeURIComponent(serverStatus.cameraInviteToken)}`
     : '';
-  const shareText = cameraInviteUrl ? `Join the Stage Timer camera feed as a video source. Open this link on the phone that will provide the camera: ${cameraInviteUrl}` : '';
+  const offlineSetupUrl = mode === 'local-https' && cameraInviteUrl && certificateUrl ? new URL('/camera-setup.html', certificateUrl).href + '#' + encodeURIComponent(cameraInviteUrl) : '';
+  const phoneLink = tunnel.error ? '' : offlineSetupUrl || (mode === 'online' || mode === 'trusted-lan' || mode === 'local-https' ? cameraInviteUrl : '');
+  const shareText = phoneLink ? `Connect your phone camera to MediaGuy: ${phoneLink}` : '';
   const whatsappUrl = shareText ? `https://wa.me/?text=${encodeURIComponent(shareText)}` : '';
 
   useEffect(() => {
-    if (!cameraInviteUrl) { setQrDataUrl(''); return; }
-    void QRCode.toDataURL(cameraInviteUrl, { width: 520, margin: 4, errorCorrectionLevel: 'Q' }).then(setQrDataUrl).catch(() => setQrDataUrl(''));
-  }, [cameraInviteUrl]);
+    setQrDataUrl('');
+    if (!phoneLink) return;
+    let active = true;
+    void QRCode.toDataURL(phoneLink, { width: 520, margin: 4, errorCorrectionLevel: 'Q' }).then(url => { if (active) setQrDataUrl(url); }).catch(() => undefined);
+    return () => { active = false; };
+  }, [phoneLink]);
 
-  useEffect(() => {
-    if (!certificateUrl) { setCertificateQrDataUrl(''); return; }
-    void QRCode.toDataURL(certificateUrl, { width: 280, margin: 2, errorCorrectionLevel: 'M' })
-      .then(setCertificateQrDataUrl)
-      .catch(() => setCertificateQrDataUrl(''));
-  }, [certificateUrl]);
-
-  const chooseMode = async (nextMode: CameraMode) => {
+  const chooseMode = async (nextMode: CameraMode, importFiles=false) => {
+    if (tunnelBusy) return;
+    if (nextMode === 'online' && tunnel.running && tunnel.url) { setMode(nextMode); return; }
+    setTunnelBusy(true);
     setMode(nextMode);
+    setCopyStatus('');
     setTunnel({ running: false, url: '', error: '', accessPin: '', stage: 'preparing' });
-    let currentStatus = await window.electronAPI?.remoteStatus?.();
-    if (!currentStatus?.running) {
-      const started = await window.electronAPI?.remoteStart?.();
-      if (started) currentStatus = started;
-    }
-    if (currentStatus) setServerStatus(currentStatus);
-    if (nextMode === 'online') {
-      await window.electronAPI?.remoteHttpsStop?.();
-      setTunnelBusy(true);
-      try {
+    try {
+      if (nextMode !== 'online' && tunnel.running) await window.electronAPI?.remoteTunnelStop?.();
+      let currentStatus = await window.electronAPI?.remoteStatus?.();
+      if (!currentStatus?.running) currentStatus = await window.electronAPI?.remoteStart?.();
+      if (currentStatus) setServerStatus(currentStatus);
+      if (nextMode === 'online') {
+        await window.electronAPI?.remoteHttpsStop?.();
         const result = await window.electronAPI?.remoteTunnelStart?.();
-        if (result) {
-          setTunnel(result);
-          if (result.accessPin) setOnlineAccessPin(result.accessPin);
-        }
-      } catch (error) {
-        setTunnel({
-          running: false,
-          url: '',
-          error: error instanceof Error ? error.message : 'Could not start the online camera tunnel.',
-          accessPin: '',
-          stage: 'error',
-        });
-      } finally {
-        const refreshedStatus = await window.electronAPI?.remoteStatus?.();
-        if (refreshedStatus) setServerStatus(refreshedStatus);
-        setTunnelBusy(false);
-      }
-    } else if (nextMode === 'local-https') {
-      setTunnelBusy(true);
-      try {
-        const result = await window.electronAPI?.remoteHttpsStart?.();
-        if (result) setServerStatus(result);
-      } catch (error) {
-        setTunnel({
-          running: false,
-          url: '',
-          error: error instanceof Error ? error.message : 'Could not start local HTTPS.',
-          accessPin: '',
-          stage: 'error',
-        });
-      } finally {
-        setTunnelBusy(false);
-      }
-    } else {
-      await window.electronAPI?.remoteHttpsStop?.();
-      const status = await window.electronAPI?.remoteStatus?.();
-      if (status) setServerStatus(status);
-    }
+        if (!result?.ok || !result.url) throw new Error(result?.error || 'Could not start the secure link. Check the internet connection and try again.');
+        setTunnel(result);
+        if (result.accessPin) setOnlineAccessPin(result.accessPin);
+      } else if (nextMode === 'local-https' || nextMode==='trusted-lan') {
+        const result = await window.electronAPI?.remoteHttpsStart?.(nextMode==='trusted-lan'?{trusted:true,hostname:trustedHostname,importFiles}:undefined);
+        if (!result?.ok) throw new Error(result?.error || 'Could not start offline HTTPS.');
+        setServerStatus(result);
+        if(nextMode==='trusted-lan')localStorage.setItem('mediaguy.trustedHostname',trustedHostname.trim());
+      } else await window.electronAPI?.remoteHttpsStop?.();
+      const refreshed = await window.electronAPI?.remoteStatus?.();
+      if (refreshed) setServerStatus(refreshed);
+    } catch (error) {
+      setServerStatus(await window.electronAPI?.remoteStatus?.() || null);
+      setTunnel({ running:false,url:'',error:error instanceof Error ? error.message : 'Could not prepare the connection.',accessPin:'',stage:'error' });
+    } finally { setTunnelBusy(false); }
   };
 
   const stopOnline = async () => {
@@ -416,16 +460,16 @@ export function RemoteCameraMixer({
     setTunnelBusy(false);
   };
 
-  const copyInvite = async () => {
-    if (!cameraInviteUrl) return;
+  const copyInvite = async (link = phoneLink) => {
+    if (!link) return;
     try {
-      if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(cameraInviteUrl);
+      if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(link);
       else throw new Error('Clipboard API unavailable');
       setCopyStatus('Camera link copied');
     } catch {
       try {
         const input = document.createElement('textarea');
-        input.value = cameraInviteUrl;
+        input.value = link;
         input.style.position = 'fixed';
         input.style.opacity = '0';
         document.body.appendChild(input);
@@ -435,7 +479,7 @@ export function RemoteCameraMixer({
         if (!copied) throw new Error('Clipboard unavailable');
         setCopyStatus('Camera link copied');
       } catch {
-        setCopyStatus('Could not copy. Select the link below to copy it.');
+        setCopyStatus('Could not copy the link. Try again.');
       }
     }
   };
@@ -454,26 +498,25 @@ export function RemoteCameraMixer({
   useEffect(() => {
     const peers = peersRef.current;
     const unsubscribe = window.electronAPI?.onRemoteSignal?.(async ({ from, payload }) => {
+      if(payload.type==='audio-frame'&&typeof payload.data==='string'){
+        if(from===programIdRef.current&&!audioMutedRef.current&&peersRef.current.get(from)?.connectionState!=='connected'&&audioStateRef.current[from]?.enabled&&!audioStateRef.current[from]?.muted)voicePlayer.current?.play(payload.data);
+        return;
+      }
+      if(payload.type==='camera-audio-state'){recordAudioState(from,payload.enabled===true,payload.muted===true);return;}
       if (payload.type === 'register') {
+        recordAudioState(from,payload.audioEnabled===true,payload.audioMuted===true);
+        if(from===programIdRef.current&&!audioMutedRef.current)window.electronAPI?.remoteSendSignal?.(from,{type:'camera-relay-audio',enabled:true});
         const cameraKey = typeof payload.cameraKey === 'string' && payload.cameraKey ? payload.cameraKey : from;
         const cameraLabel = String(savedLabelsRef.current[cameraKey] || savedLabelsRef.current[from] || payload.label || 'Camera');
-        const cameraOptions = Array.isArray(payload.cameraOptions)
-          ? payload.cameraOptions.flatMap((option: unknown) => {
-              if (!option || typeof option !== 'object') return [];
-              const candidate = option as Record<string, unknown>;
-              return typeof candidate.id === 'string' && typeof candidate.label === 'string'
-                ? [{ id: candidate.id, label: candidate.label }]
-                : [];
-            })
-          : [];
+        const control = normalizePhoneControl(payload.cameraControl);
         const now = Date.now();
         cameraLastSeenRef.current.set(from, now);
         const currentCamera = camerasRef.current.find(camera => camera.id === from);
         if (currentCamera) {
           if (currentCamera.cameraKey !== cameraKey || currentCamera.label !== cameraLabel ||
-            JSON.stringify(currentCamera.cameraOptions || []) !== JSON.stringify(cameraOptions)) {
+            JSON.stringify(currentCamera.control || null) !== JSON.stringify(control)) {
             setCameras(previous => previous.map(camera => camera.id === from
-              ? { ...camera, cameraKey, label: cameraLabel, cameraOptions }
+              ? { ...camera, cameraKey, label: cameraLabel, control }
               : camera));
           }
           return;
@@ -497,9 +540,11 @@ export function RemoteCameraMixer({
           Boolean(replacedCamera && hiddenTilePreviewKeysRef.current.has(replacedCamera.cameraKey));
         const restoreTilePreview = !tilePreviewHidden && (tilePreviewKeysRef.current.has(cameraKey) ||
           Boolean(replacedCamera && tilePreviewKeysRef.current.has(replacedCamera.cameraKey)));
+        const quality=PERFORMANCE_PROFILES[currentPerformanceProfile()];
+        window.electronAPI?.remoteSendSignal?.(from,{type:'camera-quality',width:quality.width,height:quality.height,fps:quality.fps});
         if (replacedCamera) removeRemoteCamera(replacedCamera.id, !restoreProgram);
         setCameras(previous => {
-          return [...previous.filter(camera => camera.id !== from && camera.id !== replacedCamera?.id && camera.cameraKey !== cameraKey), { id: from, label: cameraLabel, cameraKey, cameraOptions }];
+          return [...previous.filter(camera => camera.id !== from && camera.id !== replacedCamera?.id && camera.cameraKey !== cameraKey), { id: from, label: cameraLabel, cameraKey, control }];
         });
         if (restoreProgram) {
           setProgramId(from);
@@ -543,7 +588,7 @@ export function RemoteCameraMixer({
           previewCameraIdRef.current = from;
           previewCameraKeyRef.current = cameraKey;
           setPreviewStatus('connecting');
-          window.electronAPI?.remoteSendSignal?.(from, { type: 'connect', role: 'preview' });
+          if (!connectionRequestsRef.current.has(from)) { connectionRequestsRef.current.add(from); window.electronAPI?.remoteSendSignal?.(from, { type: 'connect', role: 'preview' }); }
         } else if ((restoreProgram || restorePreview || restoreTilePreview) && !connectionRequestsRef.current.has(from)) {
           connectionRequestsRef.current.add(from);
           window.electronAPI?.remoteSendSignal?.(from, { type: 'connect', role: restoreProgram ? 'program' : 'preview' });
@@ -551,30 +596,31 @@ export function RemoteCameraMixer({
         return;
       }
       if (payload.type === 'camera-message-ack' && typeof payload.id === 'string') {
-        setCameraMessages(previous => previous[from]?.id === payload.id ? { ...previous, [from]: { ...previous[from], status: 'Acknowledged' } } : previous);
+        setCameraMessages(previous => previous[from]?.id === payload.id ? { ...previous, [from]: { ...previous[from], status: previous[from].reply ? 'Replied' : 'Acknowledged' } } : previous);
         return;
       }
       if (payload.type === 'camera-message-reply' && typeof payload.id === 'string' && typeof payload.text === 'string') {
         setCameraMessages(previous => previous[from]?.id === payload.id ? { ...previous, [from]: { ...previous[from], status: 'Replied', reply: payload.text as string } } : previous);
+        if (messageCameraIdRef.current !== from) setUnreadCameraMessages(previous => ({...previous,[from]:true}));
         return;
       }
       if (payload.type === 'camera-operator-message' && typeof payload.text === 'string') {
         setCameraMessages(previous => ({ ...previous, [from]: { id: String(payload.id || Date.now()), text: payload.text as string, status: 'Message from phone' } }));
-        setUnreadCameraMessages(previous => ({ ...previous, [from]: true }));
+        if (messageCameraIdRef.current !== from) setUnreadCameraMessages(previous => ({ ...previous, [from]: true }));
         return;
       }
       if (payload.type === 'video-frame' && typeof payload.frame === 'string') {
-        if (from === previewCameraIdRef.current || from === programIdRef.current || tilePreviewIdsRef.current.has(from)) {
-          setCameraFrames(previous => ({ ...previous, [from]: `data:image/jpeg;base64,${payload.frame}` }));
-        }
+        if (peersRef.current.get(from)?.connectionState === 'connected') return;
+        const isPipSource = pipSourcesRef.current.some(source => source.sourceType === 'remote' && source.cameraId === from);
+        if (from !== previewCameraIdRef.current && from !== programIdRef.current && !tilePreviewIdsRef.current.has(from) && !isPipSource) return;
+        const src = `data:image/jpeg;base64,${payload.frame}`;
+        const next = {...cameraFramesRef.current,[from]:src};
+        delete next[`program:${from}`];
+        cameraFramesRef.current = next;
+        setCameraFrames(next);
+        if (cameraStreamsRef.current[from]) setCameraStreams(previous=>{const streams={...previous};delete streams[from];cameraStreamsRef.current=streams;return streams;});
         if (from === previewCameraIdRef.current) setPreviewStatus('connected');
-        const isPipSource = pipSourcesRef.current.some(source => 
-          (source.sourceType === 'remote' && source.cameraId === from) ||
-          (source.sourceType === 'device' && source.deviceId === from.replace('device:', ''))
-        );
-        if (from === programIdRef.current || isPipSource || tilePreviewIdsRef.current.has(from)) {
-          window.electronAPI?.remotePublish?.({ cameraFrames: { ...cameraFramesRef.current, [from]: `data:image/jpeg;base64,${payload.frame}` } });
-        }
+        window.electronAPI?.remotePublish?.({ cameraFrames: next });
         return;
       }
       if (payload.type === 'unregister') {
@@ -583,6 +629,7 @@ export function RemoteCameraMixer({
       }
       if (payload.type === 'offer' && typeof payload.sdp === 'string') {
         connectionRequestsRef.current.delete(from);
+        peersRef.current.get(from)?.close();
         const peer = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
         const receivedStream = new MediaStream();
         peersRef.current.set(from, peer);
@@ -593,14 +640,18 @@ export function RemoteCameraMixer({
             peer.close();
             if (from === previewCameraIdRef.current) setPreviewStatus('failed');
           }
-          else if (peer.connectionState === 'connected' && from === previewCameraIdRef.current) setPreviewStatus('connected');
+          else if (peer.connectionState === 'connected') {
+          if(from===programIdRef.current)voicePlayer.current?.clear();
+          if(receivedStream.getTracks().length) setCameraStreams(previous=>({...previous,[from]:receivedStream}));
+          if(from===previewCameraIdRef.current) setPreviewStatus('connected');
+        }
         };
         peer.onicecandidate = event => {
           if (event.candidate) window.electronAPI?.remoteSendSignal?.(from, { type: 'candidate', candidate: event.candidate.toJSON() });
         };
         peer.ontrack = event => {
           const stream = event.streams[0] || receivedStream;
-          if (!event.streams[0] && !stream.getTracks().includes(event.track)) stream.addTrack(event.track);
+          if (!receivedStream.getTracks().includes(event.track)) receivedStream.addTrack(event.track);
           setCameraStreams(previous => ({ ...previous, [from]: stream }));
           if (from === previewCameraIdRef.current) setPreviewStatus('connected');
         };
@@ -631,16 +682,26 @@ export function RemoteCameraMixer({
   const connectCamera = (camera: RemoteCamera, role: 'preview' | 'program') => {
     if (peersRef.current.has(camera.id) || connectionRequestsRef.current.has(camera.id)) return;
     connectionRequestsRef.current.add(camera.id);
+    const quality=PERFORMANCE_PROFILES[currentPerformanceProfile()];
+    window.electronAPI?.remoteSendSignal?.(camera.id, { type: 'camera-quality', width:quality.width,height:quality.height,fps:quality.fps });
     window.electronAPI?.remoteSendSignal?.(camera.id, { type: 'connect', role });
   };
 
+  useEffect(() => {
+    const quality = PERFORMANCE_PROFILES[profile];
+    for (const [id, stream] of Object.entries(cameraStreamsRef.current)) {
+      if (id.startsWith('device:')) stream.getVideoTracks().forEach(track=>void track.applyConstraints({width:{ideal:quality.width},height:{ideal:quality.height},frameRate:{ideal:quality.fps,max:quality.fps}}).catch(()=>undefined));
+    }
+    for (const camera of camerasRef.current) window.electronAPI?.remoteSendSignal?.(camera.id,{type:'camera-quality',width:quality.width,height:quality.height,fps:quality.fps});
+  },[profile]);
   const acquireDeviceCamera = useCallback(async (deviceId: string) => {
     const sourceId = `device:${deviceId}`;
     if (hiddenDeviceIdsRef.current.has(deviceId) || cameraStreamsRef.current[sourceId] || deviceRequestsRef.current.has(deviceId)) return;
     deviceRequestsRef.current.add(deviceId);
     try {
+      const quality = PERFORMANCE_PROFILES[currentPerformanceProfile()];
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { deviceId: { exact: deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } },
+        video: { deviceId: { exact: deviceId }, width: { ideal: quality.width }, height: { ideal: quality.height }, frameRate: { ideal: quality.fps, max: quality.fps } },
         audio: false,
       });
       const activeElsewhere = previewCameraIdRef.current === sourceId ||
@@ -684,6 +745,9 @@ export function RemoteCameraMixer({
     setCameraFrames(previous => {
       const next = { ...previous };
       delete next[cameraId];
+      delete next[`program:${cameraId}`];
+      cameraFramesRef.current=next;
+      window.electronAPI?.remotePublish?.({cameraFrames:next});
       return next;
     });
   };
@@ -787,6 +851,7 @@ export function RemoteCameraMixer({
   };
 
   const previewMediaSource = (source: MediaSource) => {
+    if(previewCameraIdRef.current!==`media:${source.id}`){previewYouTubeStatusRef.current=null;previewSeekRef.current=null;setPreviewYouTubeStatus(null);}
     const sourceId = `media:${source.id}`;
     if (previewCameraIdRef.current && previewCameraIdRef.current !== sourceId && previewCameraIdRef.current !== programIdRef.current && !(programSourceType === 'device' && previewCameraIdRef.current === `device:${localProgramDeviceId}`) && !tilePreviewIdsRef.current.has(previewCameraIdRef.current) && !pipSources.some(item => item.id === previewCameraIdRef.current)) releaseCamera(previewCameraIdRef.current);
     setPreviewCameraId(sourceId);
@@ -797,6 +862,19 @@ export function RemoteCameraMixer({
   };
 
   const chooseMediaProgram = (source: MediaSource) => {
+    const url=source.items[source.activeIndex]?.src || '';
+    if(parseYouTubeSource(url)){
+      const selected=previewYouTubeStatusRef.current;
+      if(programSourceType==='video'&&programMediaId===source.id&&previewCameraIdRef.current!==`media:${source.id}`)return;
+      const status=selected?.sourceId===source.id&&selected.url===url?selected.status:null;
+      const pending=previewSeekRef.current;
+      const cue=createYouTubeCue(source.id,url,status);
+      if(pending?.sourceId===source.id&&pending.url===url&&Date.now()-pending.at<2500)cue.time=pending.time;
+      updateYoutubePlayback(cue);
+      setProgramYouTubeStatus(null);
+      if(status?.ready)previewYouTubeControl.current?.send({action:'pause'});
+    }else updateYoutubePlayback(null);
+
     const previousProgramId = programIdRef.current;
     if (previousProgramId && previousProgramId !== previewCameraIdRef.current && !tilePreviewIdsRef.current.has(previousProgramId) && !pipSources.some(item => item.id === previousProgramId)) releaseCamera(previousProgramId);
     if (localProgramDeviceId) {
@@ -813,6 +891,44 @@ export function RemoteCameraMixer({
     programCameraKeyRef.current = source.id;
     setLiveTransition(transition);
   };
+
+  const captureCamera = async (sourceId:string,label:string,transformKey:string,network=false) => {
+    if(captureBusy)return;
+    setCaptureBusy(true);setCaptureStatus('');
+    let temp:HTMLVideoElement|null=null;
+    try {
+      let frame:HTMLVideoElement|HTMLImageElement|null=null;
+      const stream=cameraStreamsRef.current[sourceId];
+      if(stream?.getVideoTracks().some(track=>track.readyState==='live')){
+        temp=document.createElement('video');temp.muted=true;temp.playsInline=true;temp.srcObject=stream;
+        await Promise.race([temp.play(),new Promise((_,reject)=>window.setTimeout(()=>reject(new Error('Camera is not ready. Turn on its preview first.')),2500))]);
+        if(temp.readyState<2||!temp.videoWidth)await new Promise<void>((resolve,reject)=>{const timeout=window.setTimeout(()=>reject(new Error('Camera has not provided a frame yet.')),2500);temp?.addEventListener('loadeddata',()=>{window.clearTimeout(timeout);resolve();},{once:true});});
+        frame=temp;
+      } else if(cameraFramesRef.current[sourceId]){
+        const image=new Image();image.src=cameraFramesRef.current[sourceId];await image.decode();frame=image;
+      } else if(network){
+        const card=[...document.querySelectorAll<HTMLElement>('[data-capture-source]')].find(element=>element.dataset.captureSource===sourceId);
+        frame=card?.querySelector('video,img')||null;
+      }
+      if(!frame)throw new Error('Turn on the camera preview before capturing.');
+      const width=frame instanceof HTMLVideoElement?frame.videoWidth:frame.naturalWidth;
+      const height=frame instanceof HTMLVideoElement?frame.videoHeight:frame.naturalHeight;
+      if(!width||!height)throw new Error('Camera picture is not ready.');
+      const dimensions=fitCameraFrame(width,height,3840), transform=cameraTransforms[transformKey]||{rotation:0,flipX:false,flipY:false};
+      const sideways=transform.rotation===90||transform.rotation===270;
+      const canvas=document.createElement('canvas');canvas.width=sideways?dimensions.height:dimensions.width;canvas.height=sideways?dimensions.width:dimensions.height;
+      const context=canvas.getContext('2d');if(!context)throw new Error('Could not create camera picture.');
+      context.translate(canvas.width/2,canvas.height/2);context.scale(transform.flipX?-1:1,transform.flipY?-1:1);context.rotate(transform.rotation*Math.PI/180);
+      const crop=cropForZoom(width,height,cameraDigitalZoom[transformKey]||1);
+      context.drawImage(frame,crop.x,crop.y,crop.width,crop.height,-dimensions.width/2,-dimensions.height/2,dimensions.width,dimensions.height);
+      const data=canvas.toDataURL('image/jpeg',.92);
+      const result=await window.electronAPI?.saveCameraCapture?.(data,label);
+      if(!result)throw new Error('Capture storage is unavailable.');
+      setCaptures(previous=>[result,...previous]);setCaptureStatus('Picture saved to Captured.');
+    }catch(error){setCaptureStatus(error instanceof Error?error.message:'Unable to capture this camera.');}
+    finally{if(temp){temp.pause();temp.srcObject=null;}setCaptureBusy(false);}
+  };
+  const removeCapture=(image:CapturedImage)=>{if(window.confirm('Remove this picture from Captured? Saved announcements using it will keep working.'))setCaptures(previous=>previous.filter(item=>item.id!==image.id));};
 
   const addMediaSource = async (type: 'image' | 'video') => {
     const selected = await window.electronAPI?.selectCameraMedia?.(type);
@@ -840,9 +956,9 @@ export function RemoteCameraMixer({
       name,
       items: [{ name, src: youtubeUrlDraft.trim() }],
       activeIndex: 0,
-      fit: 'cover',
-      loopMode: 'all',
-      muted: true,
+      fit: 'contain',
+      loopMode: 'none',
+      muted: false,
       volume: 1,
     }]);
     setYoutubeUrlDraft('');
@@ -974,12 +1090,26 @@ export function RemoteCameraMixer({
   };
 
   const takePipLive = () => {
+    const next:Record<string,YouTubeCue>={};
+    for(const pip of pipDraft){
+      const source=mediaSources.find(item=>item.id===pip.mediaId);
+      const url=source?.items[source.activeIndex]?.src;
+      if(!source||!url||!parseYouTubeSource(url))continue;
+      const current=pipSources.some(item=>item.id===pip.id)?pipYoutubePlayback[pip.id]:null;
+      const main=programSourceType==='video'&&programMediaId===source.id?youtubePlaybackRef.current:null;
+      const draft=draftYouTubeRef.current[pip.id];
+      const preview=previewYouTubeStatusRef.current;
+      next[pip.id]=selectPipCue(source.id,url,matchesYouTubeCue(main,source.id,url)?main:current,draft?.url===url?draft.status:preview?.sourceId===source.id&&preview.url===url?preview.status:null);
+    }
+    setPipYoutubePlayback(next);
     setPipSources(pipDraft.map(source => ({ ...source })));
   };
 
   const clearLivePip = () => {
     setPipDraft([]);
     setPipSources([]);
+    setPipYoutubePlayback({});
+    draftYouTubeRef.current={};
   };
 
   const dragPip = (event: React.PointerEvent<HTMLDivElement>, sourceId: string) => {
@@ -1128,7 +1258,7 @@ export function RemoteCameraMixer({
       void acquireDeviceCamera(previewDeviceId);
     }
     const defaultPreviewCameras = deviceCameras.filter(camera =>
-      !hiddenTilePreviewKeysRef.current.has(`device:${camera.deviceId}`),
+      tilePreviewKeysRef.current.has(`device:${camera.deviceId}`) && !hiddenTilePreviewKeysRef.current.has(`device:${camera.deviceId}`),
     );
     if (defaultPreviewCameras.length > 0) {
       const nextTileIds = new Set(tilePreviewIdsRef.current);
@@ -1241,7 +1371,7 @@ export function RemoteCameraMixer({
   };
   const transformStyle = (sourceKey: string): React.CSSProperties => {
     const transform = cameraTransform(sourceKey);
-    return { transform: `scaleX(${transform.flipX ? -1 : 1}) scaleY(${transform.flipY ? -1 : 1}) rotate(${transform.rotation}deg)` };
+    return { transform: `scaleX(${transform.flipX ? -1 : 1}) scaleY(${transform.flipY ? -1 : 1}) rotate(${transform.rotation}deg) scale(${cameraDigitalZoom[sourceKey] || 1})` };
   };
   const previewTransitionNames: Record<string, string> = {
     fade: 'cameraFadeIn', dissolve: 'cameraDissolveIn',
@@ -1267,18 +1397,13 @@ export function RemoteCameraMixer({
     setCameraMessages(previous => ({ ...previous, [camera.id]: { id, text, status: 'Sent' } }));
     window.electronAPI?.remoteSendSignal?.(camera.id, { type: 'camera-message', id, text });
     setMessageDraft('');
-    setMessageCameraId('');
   };
 
   const selectPhoneCamera = (camera: RemoteCamera, cameraId: string) => {
-    setCameraSelections(previous => ({ ...previous, [camera.id]: cameraId }));
     window.electronAPI?.remoteSendSignal?.(camera.id, { type: 'camera-select', cameraId });
   };
-
   const setPhoneCameraZoom = (camera: RemoteCamera, zoom: number) => {
-    const normalized = Math.max(0, Math.min(1, zoom));
-    setCameraZoomLevels(previous => ({ ...previous, [camera.id]: normalized }));
-    window.electronAPI?.remoteSendSignal?.(camera.id, { type: 'camera-zoom', zoom: normalized });
+    if (Number.isFinite(zoom)) window.electronAPI?.remoteSendSignal?.(camera.id, { type: 'camera-zoom', zoom });
   };
 
   const chatCamera = cameras.find(camera => camera.id === messageCameraId);
@@ -1303,13 +1428,58 @@ export function RemoteCameraMixer({
       ? mediaSources.find(source => source.id === programMediaId)?.name
       : cameras.find(camera => camera.id === programId)?.label;
   const previewIsSolidColor = previewCameraId === 'solid-color';
-  const renderDraftPip = (source: PipSource) => {
+  const previewYoutube=previewMediaItem&&parseYouTubeSource(previewMediaItem.src);
+  const programYoutube=programMediaItem&&programSourceType==='video'&&parseYouTubeSource(programMediaItem.src);
+  const previewPhone=cameras.find(camera=>camera.id===previewCameraId);
+  const programPhone=cameras.find(camera=>camera.id===programId);
+  const readyToTake=Boolean(previewCameraId&&(previewIsSolidColor||previewMedia||previewStream||previewFrame))&&(!previewYoutube||Boolean(previewYouTubeStatusRef.current?.sourceId===previewMedia?.id&&previewYouTubeStatusRef.current?.url===previewMediaItem?.src&&previewYouTubeStatus?.ready));
+  const takePreviewLive=()=>{
+    if(!readyToTake)return;
+    if(previewIsSolidColor)chooseSolidColor(true);
+    else if(previewMedia)chooseMediaProgram(previewMedia);
+    else if(previewPhone)chooseProgram(previewPhone);
+    else {const device=deviceCameras.find(c=>`device:${c.deviceId}`===previewCameraId);if(device)chooseDeviceProgram(device);}
+  };
+  const recordProgramYouTube=(status:YouTubeStatus)=>{
+    setProgramYouTubeStatus(status);
+    if(!programMedia||!programMediaItem||!status.ready||![0,1,2].includes(status.state))return;
+    const previous=youtubePlaybackRef.current;
+    const now=Date.now();
+    const playing=status.state===1;
+    if(!matchesYouTubeCue(previous,programMedia.id,programMediaItem.src)||previous?.playing!==playing||previous?.index!==status.index||Math.abs(cueTime(previous,now)-status.time)>1.5||now-(previous?.at||0)>4000){
+      const next={sourceId:programMedia.id,url:programMediaItem.src,time:status.time,duration:status.duration,index:status.index,playing,at:now};
+      updateYoutubePlayback(next);
+      const matching=pipSources.filter(pip=>pip.mediaId===programMedia.id);
+      if(matching.length)setPipYoutubePlayback(previous=>({...previous,...Object.fromEntries(matching.map(pip=>[pip.id,next]))}));
+    }
+  };
+  const inlinePhoneControls=(camera:RemoteCamera)=>camera.control?<PhoneLensControls compact control={camera.control} label={camera.label} onFacing={facing=>selectPhoneCamera(camera,facing)} onDevice={id=>selectPhoneCamera(camera,'device:'+id)} onZoom={zoom=>setPhoneCameraZoom(camera,zoom)}/>:null;
+
+  const renderDraftPip = (source: PipSource, live = false) => {
     if (source.sourceType === 'color') return <div className="absolute inset-0" style={{ backgroundColor: source.color || solidColor }} />;
     if (source.sourceType === 'image' || source.sourceType === 'video') {
       const mediaSource = mediaSources.find(item => item.id === source.mediaId);
       const mediaItem = mediaSource?.items[mediaSource.activeIndex];
       if (!mediaSource || !mediaItem) return <div className="absolute inset-0 bg-slate-950" />;
       if (source.sourceType === 'image') return <img src={mediaItem.src} alt={mediaSource.name} className="absolute inset-0 h-full w-full object-cover" />;
+      if(parseYouTubeSource(mediaItem.src)){
+        const url=mediaItem.src;
+        const mainLive=programSourceType==='video'&&programMediaId===mediaSource.id;
+        const pipLive=pipSources.some(pip=>pip.id===source.id);
+        const follows=mainLive||(!live&&pipLive);
+        const mainCue=mainLive&&matchesYouTubeCue(youtubePlayback,mediaSource.id,url)?youtubePlayback:null;
+        const pipCue=matchesYouTubeCue(pipYoutubePlayback[source.id],mediaSource.id,url)?pipYoutubePlayback[source.id]:null;
+        const preview=previewYouTubeStatusRef.current;
+        const initialPreview=(!live&&!follows&&preview?.sourceId===mediaSource.id&&preview.url===url&&preview.status.ready)?createYouTubeCue(mediaSource.id,url,preview.status):null;
+        return <YouTubePipPlayer source={mediaSource} url={url} mode={follows?'output':'program'} muted={!live||follows||mediaSource.muted} cue={mainCue||pipCue||initialPreview} onStatus={status=>{
+          if(!live){draftYouTubeRef.current[source.id]={url,status};return;}
+          if(follows)return;
+          setPipYoutubePlayback(previous=>{
+            const next=updatePipCue(previous[source.id],mediaSource.id,url,status);
+            return !next||next===previous[source.id]?previous:{...previous,[source.id]:next};
+          });
+        }}/>;
+      }
       return <MediaSourceVideo source={mediaSource} mutedOverride className="absolute inset-0 h-full w-full" />;
     }
     const streamId = source.sourceType === 'device' ? `device:${source.deviceId}` : source.cameraId;
@@ -1345,15 +1515,18 @@ export function RemoteCameraMixer({
               <div className="relative aspect-video overflow-hidden bg-black">
                 {previewIsSolidColor && <div className="absolute inset-0" style={{ backgroundColor: solidColor }} />}
                 {previewMedia?.type === 'image' && previewMediaItem && <img src={previewMediaItem.src} alt={previewMedia.name} className={`absolute inset-0 h-full w-full ${previewMedia.fit === 'boxed' ? 'p-[8%]' : ''}`} style={{ objectFit: previewMedia.fit === 'boxed' ? 'contain' : previewMedia.fit, backgroundColor: previewMedia.fit === 'boxed' ? '#000' : undefined, ...transformStyle(previewMedia.id) }} />}
-                {(previewMedia?.type === 'video' || previewMedia?.type === 'network') && <MediaSourceVideo source={previewMedia} mutedOverride className="absolute inset-0 h-full w-full" style={transformStyle(previewMedia.id)} onAdvance={activeIndex => updateMediaSource(previewMedia.id, { activeIndex })} />}
-                {previewStream && <video key={`${previewCameraId}:${transition}`} ref={element => { if (element && element.srcObject !== previewStream) element.srcObject = previewStream; }} autoPlay muted playsInline style={{ ...transformStyle(previewCameraKey), ...previewTransitionStyle }} className="absolute inset-0 h-full w-full object-cover" />}
-                {!previewStream && previewFrame && <img key={`${previewCameraId}:${transition}`} src={previewFrame} alt="Preview camera feed" style={{ ...transformStyle(previewCameraKey), ...previewTransitionStyle }} className="absolute inset-0 h-full w-full object-cover" />}
+                {(previewMedia?.type === 'video' || previewMedia?.type === 'network') && <MediaSourceVideo source={previewMedia} youtubeMode="preview" mutedOverride youtubeControl={previewYouTubeControl} onYouTubeStatus={status=>{if(!previewMediaItem)return;const pending=previewSeekRef.current;if(pending?.sourceId===previewMedia.id&&pending.url===previewMediaItem.src){if(Date.now()-pending.at>2500||Math.abs(pending.time-status.time)<1)previewSeekRef.current=null;else status={...status,time:pending.time};}previewYouTubeStatusRef.current={sourceId:previewMedia.id,url:previewMediaItem.src,status};setPreviewYouTubeStatus(status);}} className="absolute inset-0 h-full w-full" style={transformStyle(previewMedia.id)} onAdvance={activeIndex => updateMediaSource(previewMedia.id, { activeIndex })} />}
+                {(previewStream || previewFrame) && <div key={`${previewCameraId}:${transition}`} className="absolute inset-0 overflow-hidden" style={previewTransitionStyle}>
+                  {previewStream ? <video ref={element => { if (element && element.srcObject !== previewStream) element.srcObject = previewStream; }} autoPlay muted playsInline style={transformStyle(previewCameraKey)} className="absolute inset-0 h-full w-full object-cover" /> : <img src={previewFrame} alt="Preview camera feed" style={transformStyle(previewCameraKey)} className="absolute inset-0 h-full w-full object-cover" />}
+                </div>}
                 {!previewIsSolidColor && !previewMedia && !previewStream && !previewFrame && pipDraft.length === 0 && <div className="absolute inset-0 grid place-items-center text-center text-sm text-slate-500"><div><Camera className="mx-auto mb-2 h-7 w-7" />{previewStatus === 'connecting' ? 'Connecting to camera...' : previewStatus === 'failed' ? 'Connection lost. Click the source to retry.' : 'Click a display input below to preview it.'}</div></div>}
-                <div ref={previewCanvasRef} className="absolute inset-0 touch-none" onPointerUp={finishPipDrag} style={{ touchAction: 'none' }}>
-                  {pipDraft.map(source => <div key={source.id} onPointerDown={event => dragPip(event, source.id)} onPointerMove={event => { if (draggingPipId === source.id && event.buttons === 1) dragPip(event, source.id); }} className={`absolute cursor-move touch-none overflow-hidden border-2 ${draggingPipId === source.id ? 'border-amber-300 ring-2 ring-amber-300/50' : 'border-white/80'} bg-black shadow-xl`} style={{ left: `${source.x}%`, top: `${source.y}%`, width: `${source.width}%`, height: `${source.height}%`, touchAction: 'none' }} title="Drag to reposition PiP">{renderDraftPip(source)}<span className="absolute bottom-1 left-1 bg-black/70 px-1 text-[9px] text-white">DRAG</span><button type="button" aria-label="Remove from PiP draft" title="Remove PiP source" onPointerDown={event => event.stopPropagation()} onClick={event => { event.stopPropagation(); setPipDraft(previous => previous.filter(item => item.id !== source.id)); }} className="absolute right-0.5 top-0.5 grid h-6 w-6 place-items-center bg-black/80 text-white"><X size={13} /></button></div>)}
+                <div ref={previewCanvasRef} className="pointer-events-none absolute inset-0 touch-none" onPointerUp={finishPipDrag} style={{ touchAction: 'none' }}>
+                  {pipDraft.map(source => <div key={source.id} onPointerDown={event => dragPip(event, source.id)} onPointerMove={event => { if (draggingPipId === source.id && event.buttons === 1) dragPip(event, source.id); }} className={`pointer-events-auto absolute cursor-move touch-none overflow-hidden border-2 ${draggingPipId === source.id ? 'border-amber-300 ring-2 ring-amber-300/50' : 'border-white/80'} bg-black shadow-xl`} style={{ left: `${source.x}%`, top: `${source.y}%`, width: `${source.width}%`, height: `${source.height}%`, touchAction: 'none' }} title="Drag to reposition PiP">{renderDraftPip(source)}<span className="absolute bottom-1 left-1 bg-black/70 px-1 text-[9px] text-white">DRAG</span><button type="button" aria-label="Remove from PiP draft" title="Remove PiP source" onPointerDown={event => event.stopPropagation()} onClick={event => { event.stopPropagation(); setPipDraft(previous => previous.filter(item => item.id !== source.id)); }} className="absolute right-0.5 top-0.5 grid h-6 w-6 place-items-center bg-black/80 text-white"><X size={13} /></button></div>)}
                 </div>
                 <span className="absolute left-2 top-2 bg-black/70 px-2 py-1 text-[10px] font-bold uppercase text-white">Preview</span>
               </div>
+              {previewYoutube&&<YouTubeTransport key={previewMediaItem?.src} status={previewYouTubeStatusRef.current?.sourceId===previewMedia?.id&&previewYouTubeStatusRef.current?.url===previewMediaItem?.src?previewYouTubeStatus:null} playlist={!!previewYoutube.playlistId} onCommand={command=>{if(command.action==='seek'&&Number.isFinite(command.time)&&previewMedia&&previewMediaItem)previewSeekRef.current={sourceId:previewMedia.id,url:previewMediaItem.src,time:command.time!,at:Date.now()};previewYouTubeControl.current?.send(command);}}/>}
+              {previewPhone&&<div className="mt-1.5">{inlinePhoneControls(previewPhone)}</div>}
               <div className="mt-1.5 flex flex-wrap items-center gap-2">
                 <p className="min-w-0 flex-1 truncate text-xs font-semibold text-slate-300">{previewLabel || 'No preview source selected'}</p>
                 <label className="flex items-center gap-1 text-[10px] text-slate-400">Transition<select value={transition} onChange={event => setTransition(event.target.value)} className="h-7 border border-slate-700 bg-slate-950 px-1 text-[10px] text-white">{TRANSITIONS.map(item => <option key={item} value={item}>{item.replace('-', ' ')}</option>)}</select></label>
@@ -1363,12 +1536,15 @@ export function RemoteCameraMixer({
               </div>
             </section>
             <div className="flex flex-wrap items-center justify-center gap-2 md:w-40 md:flex-col md:items-stretch md:justify-center">
+              <button type="button" disabled={!readyToTake} onClick={takePreviewLive} title="Send the current Preview to Program" className="inline-flex min-h-12 items-center justify-center gap-2 rounded-md border border-emerald-400 bg-emerald-700 px-4 text-sm font-bold text-white shadow-lg hover:bg-emerald-600 disabled:cursor-not-allowed disabled:border-slate-700 disabled:bg-slate-800 disabled:text-slate-500"><Radio size={17}/>Take live</button>
               <button type="button" onClick={onOpenDisplaySettings} aria-label="Open display settings" className="inline-flex min-h-9 items-center justify-center gap-2 border border-cyan-700 bg-cyan-950/60 px-3 text-xs font-semibold text-cyan-100 transition hover:bg-cyan-900"><Settings2 size={15} />Display settings</button>
-              <button type="button" onClick={() => setSettingsOpen(true)} className="inline-flex min-h-9 items-center justify-center gap-2 border border-slate-700 bg-slate-900 px-3 text-xs font-semibold text-slate-200 transition hover:border-cyan-700 hover:bg-slate-800"><Settings2 size={15} />Connection settings</button>
+              <button type="button" onClick={()=>document.getElementById('captured-library')?.scrollIntoView({behavior:'smooth',block:'start'})} className="min-h-9 rounded border border-slate-600 bg-slate-900 px-3 text-xs font-bold">Captured ({captures.length})</button><button type="button" onClick={()=>setTickerOpen(true)} className={'inline-flex min-h-9 items-center justify-center rounded border px-3 text-xs font-bold '+(liveTicker?'border-emerald-400 bg-emerald-950 text-emerald-200':'border-slate-600 bg-slate-900 text-white')}>{liveTicker?'News ticker · ON AIR':'News ticker'}</button><button type="button" onClick={() => { setCopyStatus(''); setInviteOpen(true); }} className="inline-flex min-h-9 items-center gap-2 rounded border border-cyan-500 bg-cyan-800 px-3 text-xs font-bold text-white hover:bg-cyan-700"><QrCode size={15}/>Connect phone</button>
+              <button type="button" onClick={() => setSettingsOpen(true)} className="inline-flex min-h-9 items-center justify-center gap-2 border border-slate-700 bg-slate-900 px-3 text-xs font-semibold text-slate-200 transition hover:border-cyan-700 hover:bg-slate-800"><Settings2 size={15} />Connection settings</button><label className="flex flex-col gap-1 rounded border border-slate-700 bg-slate-900 p-2 text-[10px] font-semibold text-slate-300">Camera quality<select aria-label="Camera quality" value={profile} onChange={event=>setProfile(event.target.value as PerformanceProfile)} className="min-w-0 rounded bg-slate-950 p-1 text-xs text-white">{Object.entries(PERFORMANCE_LABELS).map(([id,label])=><option key={id} value={id}>{label}</option>)}</select><span className="text-slate-400">{profile==='ultra'?'Requires a 4K camera and fast PC':profile==='lite'?'Best for slower computers':'Uses supported camera resolution'}</span></label>{Object.values(unreadCameraMessages).some(Boolean) && <div role="status" className="rounded border border-amber-400 bg-amber-950 p-2 text-center text-xs font-bold text-amber-200 animate-pulse">New camera message</div>}
               <div className="flex justify-center"><HelpShortcut section="cameras" label="Display and background help" /></div>
             </div>
             <section className="min-w-0 border border-emerald-800/70 bg-emerald-950/20 p-1.5">
               <div className="relative aspect-video overflow-hidden bg-black">
+                {programYoutube && programMedia && programMediaItem ? <MediaSourceVideo key={programRevision+':'+programMediaItem.src} source={programMedia} youtubeControl={programYouTubeControl} youtubeCue={matchesYouTubeCue(youtubePlayback,programMedia.id,programMediaItem.src)?youtubePlayback:null} onYouTubeStatus={recordProgramYouTube} className="absolute inset-0 h-full w-full"/> : <ReadyTransition sourceKey={`${programSourceType}:${programRevision}:${programMediaItem?.src || ''}:${programSourceType === 'color' ? programSolidColor : ''}`} animationName={profile === 'lite' ? undefined : previewTransitionNames[liveTransition]} pendingLabel="Waiting for input…" available={programSourceType === 'color' || Boolean(programMediaItem || programStream || programFrame)}>
                 {programSourceType === 'color' && <div className="h-full w-full" style={{ backgroundColor: programSolidColor }} />}
                 {programSourceType === 'image' && programMediaItem && <img src={programMediaItem.src} alt={programMedia?.name || 'Program image'} className={`absolute inset-0 h-full w-full ${programMedia?.fit === 'boxed' ? 'p-[8%]' : ''}`} style={{ objectFit: programMedia?.fit === 'boxed' ? 'contain' : programMedia?.fit, backgroundColor: programMedia?.fit === 'boxed' ? '#000' : undefined, ...(programMedia ? transformStyle(programMedia.id) : {}) }} />}
                 {(programSourceType === 'video' || programSourceType === 'network') && programMedia && <MediaSourceVideo source={programMedia} mutedOverride className="absolute inset-0 h-full w-full" style={transformStyle(programMedia.id)} onAdvance={activeIndex => updateMediaSource(programMedia.id, { activeIndex })} />}
@@ -1376,17 +1552,20 @@ export function RemoteCameraMixer({
                 {!programStream && programFrame && <img src={programFrame} alt="Program camera feed" style={transformStyle(programCameraKey)} className="h-full w-full object-cover" />}
                 {(programSourceType === 'remote' || programSourceType === 'device') && !programStream && !programFrame && <div className="absolute inset-0 grid place-items-center text-center text-sm text-slate-500"><div><Camera className="mx-auto mb-2 h-7 w-7" />Choose Take live to send a camera to your displays.</div></div>}
                 {(programSourceType === 'image' || programSourceType === 'video' || programSourceType === 'network') && !programMedia && <div className="absolute inset-0 grid place-items-center text-center text-sm text-slate-500">Selected media is unavailable.</div>}
-                {pipSources.map(source => <div key={source.id} className="absolute overflow-hidden border-2 border-white/80 bg-black shadow-xl" style={{ left: `${source.x}%`, top: `${source.y}%`, width: `${source.width}%`, height: `${source.height}%`, zIndex: 5 }}>{renderDraftPip(source)}</div>)}
-                <span className="absolute left-2 top-2 bg-emerald-800/90 px-2 py-1 text-[10px] font-bold uppercase text-white">Program</span>
+                </ReadyTransition>}
+                {pipSources.map(source => <div key={source.id} className="absolute overflow-hidden border-2 border-white/80 bg-black shadow-xl" style={{ left: `${source.x}%`, top: `${source.y}%`, width: `${source.width}%`, height: `${source.height}%`, zIndex: 5 }}>{renderDraftPip(source,true)}</div>)}
+                <NewsTickerOverlay ticker={liveTicker||undefined} preview/><span className="absolute left-2 top-2 bg-emerald-800/90 px-2 py-1 text-[10px] font-bold uppercase text-white">Program</span>
                 {programStream && <audio ref={element => { if (element && element.srcObject !== programStream) element.srcObject = programStream; }} autoPlay muted={audioMuted} />}
               </div>
-              <div className="mt-1.5 flex items-center gap-2"><p className="min-w-0 flex-1 truncate text-xs font-semibold text-emerald-100">{programLabel || 'No program source selected'}{pipSources.length > 0 && ` · ${pipSources.length} PiP`}</p></div>
+              {programYoutube&&programMedia&&<YouTubeTransport key={programRevision+':'+programMediaItem?.src} status={programYouTubeStatus} playlist={!!programYoutube.playlistId} muted={programMedia.muted} volume={programMedia.volume} onMute={()=>updateMediaSource(programMedia.id,{muted:!programMedia.muted})} onVolume={volume=>updateMediaSource(programMedia.id,{volume})} onCommand={command=>{programYouTubeControl.current?.send(command);const previous=youtubePlaybackRef.current;if(previous&&['seek','play','pause'].includes(command.action)){const now=Date.now();updateYoutubePlayback({...previous,at:now,time:command.action==='seek'&&Number.isFinite(command.time)?command.time!:cueTime(previous,now),playing:command.action==='pause'?false:command.action==='play'?true:previous.playing});}}}/>}
+              {programPhone&&<div className="mt-1.5">{inlinePhoneControls(programPhone)}</div>}
+              <div className="mt-1.5 flex items-center gap-2"><p className="min-w-0 flex-1 truncate text-xs font-semibold text-emerald-100">{programLabel || 'No program source selected'}{pipSources.length > 0 && ` · ${pipSources.length} PiP`}</p></div>{programCameraStreamId && <div className="mt-1 flex flex-wrap gap-2 text-[10px] text-slate-300"><span>Capture: {programCameraStream?.getVideoTracks()[0]?.getSettings().width || '—'} × {programCameraStream?.getVideoTracks()[0]?.getSettings().height || '—'}</span>{Object.entries(outputQuality).filter(([id,entry])=>id.startsWith(programCameraStreamId+':') && Date.now()-entry.at<6000).map(([id,entry])=><span key={id} className="text-emerald-300">Output: {entry.width} × {entry.height}{entry.fps>0 ? ` · ${Math.round(entry.fps)} fps`:''}</span>)}{!Object.entries(outputQuality).some(([id,entry])=>id.startsWith(programCameraStreamId+':')&&Date.now()-entry.at<6000) && <span className="text-amber-300">{programFrame&&!programStream?'Network fallback · reduced quality':'Waiting for live output quality report'}</span>}</div>}
             </section>
           </div>
           <div className="flex items-center justify-between border-b border-slate-800 pb-2">
             <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500">Display inputs <span className="ml-1 font-normal normal-case">· {availableSourceKeys.length} · {cameras.length} phones · {visibleDeviceCameras.length} devices</span></h2>
             <div className="flex items-center gap-2">
-              {deviceCameraError && <span role="alert" className="max-w-64 truncate text-[10px] text-amber-300" title={deviceCameraError}>{deviceCameraError}</span>}
+              {captureStatus&&<span role="status" className="max-w-64 truncate text-xs text-cyan-200" title={captureStatus}>{captureStatus}</span>}{deviceCameraError && <span role="alert" className="max-w-64 truncate text-[10px] text-amber-300" title={deviceCameraError}>{deviceCameraError}</span>}
               {deviceRefreshFeedback && <span role="status" className="text-[10px] text-emerald-300">{deviceRefreshFeedback}</span>}
               <button type="button" onClick={() => void addMediaSource('image')} className="inline-flex h-7 items-center gap-1 border border-slate-700 bg-slate-900 px-2 text-[10px] text-slate-300 hover:border-cyan-700 hover:text-white"><Palette size={12} />Add image</button>
               <button type="button" onClick={() => void addMediaSource('video')} className="inline-flex h-7 items-center gap-1 border border-slate-700 bg-slate-900 px-2 text-[10px] text-slate-300 hover:border-cyan-700 hover:text-white"><Camera size={12} />Add video</button>
@@ -1394,12 +1573,12 @@ export function RemoteCameraMixer({
               <button type="button" onClick={() => { setYoutubeUrlError(''); setYoutubeModalOpen(true); }} className="inline-flex h-7 items-center gap-1 border border-cyan-700 bg-cyan-950/60 px-2 text-[10px] text-cyan-100 hover:bg-cyan-900"><ExternalLink size={12} />Add YouTube</button>
               <button type="button" onClick={() => void toggleVirtualCamera()} disabled={virtualCameraBusy || !window.electronAPI?.virtualCameraStart} className={`inline-flex h-7 items-center gap-1 border px-2 text-[10px] transition disabled:opacity-40 ${virtualCameraRunning ? 'border-emerald-500 bg-emerald-900/50 text-emerald-100' : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-cyan-700 hover:text-white'}`}><MonitorUp size={12} />{virtualCameraBusy ? 'Changing…' : virtualCameraRunning ? 'Virtual camera on' : 'Virtual camera off'}</button>
               <button type="button" title="Refresh cameras and grant device access" aria-label="Refresh cameras" onClick={() => void refreshDeviceCamerasWithPermission()} className="inline-flex h-7 items-center gap-1 border border-slate-700 bg-slate-900 px-2 text-[10px] text-slate-300 transition hover:border-cyan-700 hover:text-white"><RefreshCw size={12} />Refresh</button>
-              <button type="button" title={audioMuted ? 'Unmute program audio' : 'Mute program audio'} aria-label={audioMuted ? 'Unmute program audio' : 'Mute program audio'} onClick={() => setAudioMuted(value => !value)} className="grid h-8 w-8 place-items-center border border-slate-700 bg-slate-900 text-slate-300 transition hover:border-cyan-700 hover:text-white">{audioMuted ? <MicOff size={14} /> : <Mic size={14} />}</button>
+              <button type="button" title={audioMuted ? 'Unmute program audio' : 'Mute program audio'} aria-label={audioMuted ? 'Unmute program audio' : 'Mute program audio'} onClick={() => {if(audioMuted)voicePlayer.current?.enable();else voicePlayer.current?.mute();setAudioMuted(value=>!value);}} className="grid h-8 w-8 place-items-center border border-slate-700 bg-slate-900 text-slate-300 transition hover:border-cyan-700 hover:text-white">{audioMuted ? <MicOff size={14} /> : <Mic size={14} />}</button>
             </div>
             {virtualCameraError && <p role="alert" className="mt-2 text-[10px] text-amber-300">{virtualCameraError}</p>}
           </div>
           <section>
-            <div className="grid grid-cols-[repeat(auto-fill,minmax(280px,1fr))] gap-2">
+            <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,280px),1fr))] items-start gap-2">
               <article {...sourceCardProps('solid-color', () => chooseSolidColor(false), () => chooseSolidColor(true))} className={`min-w-0 cursor-pointer border p-1 transition-colors ${programSourceType === 'color' ? 'border-rose-400/70 bg-rose-500/10' : previewIsSolidColor ? 'border-amber-300/70 bg-amber-400/10' : 'border-slate-800 bg-slate-900'}`}>
                 <header className="flex min-w-0 items-center gap-1.5">
                   <span className={`grid h-7 w-7 shrink-0 place-items-center text-[10px] font-bold ${programSourceType === 'color' ? 'bg-rose-500/20 text-rose-100' : previewIsSolidColor ? 'bg-amber-400/20 text-amber-100' : 'bg-slate-800 text-white'}`}>{orderedSourceKeys.indexOf('solid-color') + 1}</span>
@@ -1432,33 +1611,25 @@ export function RemoteCameraMixer({
                           <button type="submit" className="min-h-9 bg-cyan-800 px-2 text-xs font-bold">Save</button>
                         </form>
                       ) : <span className="min-w-0 flex-1 truncate text-sm" title={camera.label}>{camera.label}</span>}
-                      {isProgram && <span className="shrink-0 bg-rose-800/80 px-2 py-1 text-[10px] font-bold uppercase text-rose-100">Live</span>}
+                      <span title={cameraAudioState[camera.id]?.enabled?(cameraAudioState[camera.id]?.muted?'Phone mic muted':'Microphone available'):'Video only'} className="shrink-0 text-slate-400">{cameraAudioState[camera.id]?.enabled&&!cameraAudioState[camera.id]?.muted?<Mic size={13}/>:<MicOff size={13}/>}</span>{isProgram && <span className="shrink-0 bg-rose-800/80 px-2 py-1 text-[10px] font-bold uppercase text-rose-100">Live</span>}
                       {!isProgram && isPreview && <span className="shrink-0 bg-amber-700/80 px-2 py-1 text-[10px] font-bold uppercase text-amber-100">Preview</span>}
                     </header>
                     <div className="relative mt-1.5 aspect-[16/9] overflow-hidden border border-slate-800 bg-[#071426]" title={`Click to preview ${camera.label}; double-click to take live`}>
                       {tilePreviewEnabled && tileStream && <video ref={element => { if (element && element.srcObject !== tileStream) element.srcObject = tileStream; }} autoPlay muted playsInline style={transformStyle(camera.cameraKey)} className="h-full w-full object-cover" />}
                       {tilePreviewEnabled && !tileStream && tileFrame && <img src={tileFrame} alt={`${camera.label} thumbnail`} style={transformStyle(camera.cameraKey)} className="h-full w-full object-cover" />}
-                      {(!tilePreviewEnabled || (!tileStream && !tileFrame)) && <div className="absolute inset-0 grid place-items-center text-slate-600"><Camera size={20} /><span className="sr-only">Tile preview off</span></div>}
+                      {tilePreviewEnabled && !tileStream && tileFrame && <span className="absolute bottom-1 left-1 rounded bg-amber-950/90 px-2 py-1 text-[10px] text-amber-200">Internet relay{cameraAudioState[camera.id]?.enabled?' · voice available':' · video only'}</span>}{(!tilePreviewEnabled || (!tileStream && !tileFrame)) && <div className="absolute inset-0 grid place-items-center text-slate-400"><div className="text-center"><Camera size={20} className="mx-auto"/><span className="text-xs">{tilePreviewEnabled?'Waiting for picture…':'Preview off'}</span></div></div>}
                       {tilePreviewEnabled && <button type="button" title="Close tile preview" aria-label={`Close ${camera.label} tile preview`} onClick={() => toggleTilePreview(camera)} className="absolute right-1 top-1 grid h-7 w-7 place-items-center bg-black/75 text-white hover:bg-black"><X size={14} /></button>}
-                      <CameraTransformControls sourceKey={camera.cameraKey} />
+                      <CameraTransformControls sourceKey={camera.cameraKey} /><button type="button" disabled={captureBusy||(!tileStream&&!tileFrame)} title="Capture current frame" aria-label={'Capture '+camera.label} onClick={event=>{event.stopPropagation();void captureCamera(camera.id,camera.label,camera.cameraKey);}} className="absolute bottom-1 right-1 grid h-8 w-8 place-items-center rounded bg-black/80 text-white hover:bg-cyan-800 disabled:opacity-35"><Camera size={16}/></button>
                     </div>
-                    <div className="mt-1.5 grid grid-cols-4 gap-1">
+                    <div className="mt-1.5 grid grid-cols-6 gap-1">
                       <button type="button" title={`Rename ${camera.label}`} aria-label={`Rename ${camera.label}`} onClick={() => { setLabelDraft(camera.label); setRenamingId(camera.id); }} className="grid h-9 w-full place-items-center border border-slate-700 bg-slate-950/60 text-slate-300 transition hover:border-slate-500 hover:text-white"><Pencil size={14} /></button>
-                      <button type="button" onClick={() => { const opening = messageCameraId !== camera.id; setMessageCameraId(opening ? camera.id : ''); setMessageDraft(''); if (opening) setUnreadCameraMessages(previous => ({ ...previous, [camera.id]: false })); }} className={`grid h-9 w-full place-items-center border transition ${unreadCameraMessages[camera.id] ? 'border-amber-400 bg-amber-500/20 text-amber-200' : 'border-slate-700 bg-slate-950/60 text-slate-300 hover:border-slate-500 hover:text-white'}`} aria-label={unreadCameraMessages[camera.id] ? `New message from ${camera.label}; open chat` : `Chat with ${camera.label}`} title={unreadCameraMessages[camera.id] ? 'New message' : 'Chat'}><MessageSquare size={14} /></button>
+                      <button type="button" onClick={() => { const opening = messageCameraId !== camera.id; setMessageCameraId(opening ? camera.id : ''); setMessageDraft(''); if (opening) setUnreadCameraMessages(previous => ({ ...previous, [camera.id]: false })); }} className={`grid h-9 w-full place-items-center border transition ${unreadCameraMessages[camera.id] ? 'border-amber-400 bg-amber-500/20 text-amber-200 animate-pulse' : 'border-slate-700 bg-slate-950/60 text-slate-300 hover:border-slate-500 hover:text-white'}`} aria-label={unreadCameraMessages[camera.id] ? `New message from ${camera.label}; open chat` : `Chat with ${camera.label}`} title={unreadCameraMessages[camera.id] ? 'New message' : 'Chat'}><span className="relative"><MessageSquare size={14} />{unreadCameraMessages[camera.id] && <span className="absolute -right-1 -top-1 h-2 w-2 rounded-full bg-amber-300"/>}</span></button>
                       <button type="button" onClick={() => toggleTilePreview(camera)} aria-label={tilePreviewEnabled ? `Hide ${camera.label} tile preview` : `Show ${camera.label} tile preview`} title={tilePreviewEnabled ? 'Hide tile preview' : 'Show tile preview'} className={`grid h-9 w-full place-items-center border transition ${tilePreviewEnabled ? 'border-cyan-500 bg-cyan-900/40 text-cyan-100' : 'border-slate-700 bg-slate-950/60 text-slate-300 hover:border-cyan-700 hover:text-white'}`}>{tilePreviewEnabled ? <EyeOff size={14} /> : <Eye size={14} />}</button>
                       <button type="button" onClick={() => addPipSource({ id: camera.id, transformKey: camera.cameraKey, sourceType: 'remote', cameraId: camera.id })} aria-label={`${pipDraft.some(source => source.id === camera.id) ? 'Remove from' : 'Add to'} PiP draft: ${camera.label}`} title={`${pipDraft.some(source => source.id === camera.id) ? 'Remove from' : 'Add to'} PiP draft`} className={`grid h-9 w-full place-items-center border transition ${pipDraft.some(source => source.id === camera.id) ? 'border-cyan-500 bg-cyan-900/40 text-cyan-100' : 'border-slate-700 bg-slate-950/60 text-slate-300 hover:border-cyan-700 hover:text-white'}`}><Layers size={14} /></button>
-                      <button type="button" onClick={event => { event.stopPropagation(); chooseProgram(camera); }} title="Take source live" aria-label={`Take ${camera.label} live`} className={`col-span-4 inline-flex h-9 min-w-0 items-center justify-center gap-1 border px-2 text-xs font-bold transition ${isProgram ? 'border-rose-400/70 bg-rose-600/80 text-white' : 'border-cyan-700/70 bg-cyan-900/60 text-cyan-100 hover:border-cyan-400 hover:bg-cyan-800'}`}>{isProgram ? <Check size={14} /> : <Radio size={14} />}{isProgram ? 'Live' : 'Take live'}</button>
+
+                      <button type="button" onClick={event => { event.stopPropagation(); chooseProgram(camera); }} title="Take source live" aria-label={`Take ${camera.label} live`} className={`col-span-2 inline-flex h-9 min-w-0 items-center justify-center gap-1 border px-2 text-xs font-bold transition ${isProgram ? 'border-rose-400/70 bg-rose-600/80 text-white' : 'border-cyan-700/70 bg-cyan-900/60 text-cyan-100 hover:border-cyan-400 hover:bg-cyan-800'}`}>{isProgram ? <Check size={14} /> : <Radio size={14} />}<span className="truncate">{isProgram ? 'Live' : 'Take live'}</span></button>
                     </div>
-                    {(camera.cameraOptions?.length ?? 0) > 0 && <div className="mt-2 grid gap-2 border-t border-slate-800 pt-2">
-                      <label className="block text-[10px] font-semibold uppercase tracking-wide text-slate-500">Phone camera
-                        <select value={cameraSelections[camera.id] || camera.cameraOptions?.[0]?.id || ''} onChange={event => selectPhoneCamera(camera, event.target.value)} onPointerDown={event => event.stopPropagation()} className="mt-1 min-h-9 w-full border border-slate-700 bg-slate-950 px-2 text-xs text-white">
-                          {camera.cameraOptions?.map(option => <option key={option.id} value={option.id}>{option.label}</option>)}
-                        </select>
-                      </label>
-                      <label className="block text-[10px] font-semibold uppercase tracking-wide text-slate-500">Zoom · {Math.round((cameraZoomLevels[camera.id] || 0) * 100)}%
-                        <input type="range" min="0" max="1" step="0.01" value={cameraZoomLevels[camera.id] || 0} onChange={event => setPhoneCameraZoom(camera, Number(event.target.value))} onPointerDown={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()} aria-label={`Zoom ${camera.label}`} className="mt-1 w-full accent-cyan-500" />
-                      </label>
-                    </div>}
+                    {camera.control&&<div className="mt-1.5">{inlinePhoneControls(camera)}</div>}
                   </article>
                 );
               })}
@@ -1480,7 +1651,7 @@ export function RemoteCameraMixer({
                       {tilePreviewEnabled && tileStream && <video ref={element => { if (element && element.srcObject !== tileStream) element.srcObject = tileStream; }} autoPlay muted playsInline style={transformStyle(sourceId)} className="h-full w-full object-cover" />}
                       {(!tilePreviewEnabled || !tileStream) && <div className="absolute inset-0 grid place-items-center text-slate-600"><Camera size={20} /><span className="sr-only">Tile preview off</span></div>}
                       {tilePreviewEnabled && <button type="button" title="Close tile preview" aria-label={`Close ${camera.label} tile preview`} onClick={() => toggleDeviceTilePreview(camera)} className="absolute right-1 top-1 grid h-7 w-7 place-items-center bg-black/75 text-white hover:bg-black"><X size={14} /></button>}
-                      <CameraTransformControls sourceKey={sourceId} />
+                      <CameraTransformControls sourceKey={sourceId} /><button type="button" disabled={captureBusy||!tileStream} title="Capture current frame" aria-label={'Capture '+camera.label} onClick={event=>{event.stopPropagation();void captureCamera(sourceId,camera.label,sourceId);}} className="absolute bottom-1 right-1 grid h-8 w-8 place-items-center rounded bg-black/80 text-white hover:bg-cyan-800 disabled:opacity-35"><Camera size={16}/></button>
                     </div>
                     <div className="mt-1.5 grid grid-cols-4 gap-1">
                       <button type="button" onClick={() => toggleDeviceTilePreview(camera)} aria-label={tilePreviewEnabled ? `Hide ${camera.label} tile preview` : `Show ${camera.label} tile preview`} title={tilePreviewEnabled ? 'Hide tile preview' : 'Show tile preview'} className={`grid h-9 w-full place-items-center border transition ${tilePreviewEnabled ? 'border-cyan-500 bg-cyan-900/40 text-cyan-100' : 'border-slate-700 bg-slate-950/60 text-slate-300 hover:border-cyan-700 hover:text-white'}`}>{tilePreviewEnabled ? <EyeOff size={14} /> : <Eye size={14} />}</button>
@@ -1494,13 +1665,14 @@ export function RemoteCameraMixer({
                 const sourceKey = `media:${source.id}`;
                 const isPreview = previewCameraId === sourceKey;
                 const isProgram = programMediaId === source.id;
+                const isPipLive=pipSources.some(pip=>pip.mediaId===source.id);
                 const currentItem = source.items[source.activeIndex];
-                return <article key={source.id} {...sourceCardProps(sourceKey, () => previewMediaSource(source), () => chooseMediaProgram(source))} className={`min-w-0 cursor-pointer border p-1 transition-colors ${isProgram ? 'border-rose-400/70 bg-rose-500/10' : isPreview ? 'border-amber-300/70 bg-amber-400/10' : 'border-slate-800 bg-slate-900'}`}>
-                  <header className="flex min-w-0 items-center gap-1.5"><span className="grid h-7 w-7 shrink-0 place-items-center bg-slate-800 text-[11px] font-bold text-white">{orderedSourceKeys.indexOf(sourceKey) + 1}</span><span className="min-w-0 flex-1 truncate text-sm" title={source.name}>{source.name}</span>{isProgram && <span className="bg-rose-800/80 px-2 py-1 text-[10px] font-bold uppercase text-rose-100">Live</span>}{isPreview && <span className="bg-amber-700/80 px-2 py-1 text-[10px] font-bold uppercase text-amber-100">Preview</span>}<button type="button" title={`Remove ${source.name}`} aria-label={`Remove ${source.name}`} onClick={() => removeMediaSource(source.id)} className="grid h-7 w-7 place-items-center text-slate-400 hover:bg-red-950 hover:text-white"><X size={14} /></button></header>
+                return <article key={source.id} data-capture-source={sourceKey} {...sourceCardProps(sourceKey, () => previewMediaSource(source), () => chooseMediaProgram(source))} className={`min-w-0 cursor-pointer border p-1 transition-colors ${isProgram || isPipLive ? 'border-rose-400/70 bg-rose-500/10' : isPreview ? 'border-amber-300/70 bg-amber-400/10' : 'border-slate-800 bg-slate-900'}`}>
+                  <header className="flex min-w-0 items-center gap-1.5"><span className="grid h-7 w-7 shrink-0 place-items-center bg-slate-800 text-[11px] font-bold text-white">{orderedSourceKeys.indexOf(sourceKey) + 1}</span><span className="min-w-0 flex-1 truncate text-sm" title={source.name}>{source.name}</span>{isProgram && <span className="bg-rose-800/80 px-2 py-1 text-[10px] font-bold uppercase text-rose-100">Live</span>}{isPipLive&&!isProgram&&<span className="shrink-0 bg-rose-800/80 px-2 py-1 text-[10px] font-bold uppercase text-rose-100">PiP live</span>}{isPreview && <span className="bg-amber-700/80 px-2 py-1 text-[10px] font-bold uppercase text-amber-100">Preview</span>}<button type="button" title={`Remove ${source.name}`} aria-label={`Remove ${source.name}`} onClick={() => removeMediaSource(source.id)} className="grid h-7 w-7 place-items-center text-slate-400 hover:bg-red-950 hover:text-white"><X size={14} /></button></header>
                   <div className="relative mt-1.5 aspect-[16/9] overflow-hidden border border-slate-800 bg-black" title="Click to preview; double-click to take live">
                     {source.type === 'image' && currentItem && <img src={currentItem.src} alt={source.name} className={`h-full w-full ${source.fit === 'boxed' ? 'p-[8%]' : ''}`} style={{ objectFit: source.fit === 'boxed' ? 'contain' : source.fit, backgroundColor: source.fit === 'boxed' ? '#000' : undefined }} />}
-                    {(source.type === 'video' || source.type === 'network') && <MediaSourceVideo source={source} mutedOverride className="h-full w-full" onAdvance={activeIndex => updateMediaSource(source.id, { activeIndex })} />}
-                    <span className="absolute bottom-1 left-1 max-w-[85%] truncate bg-black/75 px-1.5 py-0.5 text-[9px] text-white">{currentItem?.name}</span>
+                    {(source.type === 'video' || source.type === 'network') && <MediaSourceVideo source={source} youtubeMode="thumbnail" mutedOverride className="h-full w-full" onAdvance={activeIndex => updateMediaSource(source.id, { activeIndex })} />}
+                    {source.type==='network'&&<button type="button" disabled={captureBusy} title="Capture current network camera frame" onClick={event=>{event.stopPropagation();void captureCamera(sourceKey,source.name,source.id,true);}} className="absolute bottom-1 right-1 grid h-8 w-8 place-items-center rounded bg-black/80 text-white hover:bg-cyan-800 disabled:opacity-35"><Camera size={16}/></button>}<span className="absolute bottom-1 left-1 max-w-[85%] truncate bg-black/75 px-1.5 py-0.5 text-[9px] text-white">{currentItem?.name}</span>
                   </div>
                   <div className="mt-1.5 flex flex-wrap items-center gap-1">
                     {source.type === 'video' && <><button type="button" title="Previous video" aria-label="Previous video" disabled={source.items.length < 2} onClick={() => updateMediaSource(source.id, { activeIndex: (source.activeIndex - 1 + source.items.length) % source.items.length })} className="grid h-7 w-7 place-items-center border border-slate-700 bg-slate-950 text-xs disabled:opacity-40">&lt;</button><span className="min-w-9 text-center text-[10px] text-slate-400">{source.activeIndex + 1}/{source.items.length}</span><button type="button" title="Next video" aria-label="Next video" disabled={source.items.length < 2} onClick={() => updateMediaSource(source.id, { activeIndex: (source.activeIndex + 1) % source.items.length })} className="grid h-7 w-7 place-items-center border border-slate-700 bg-slate-950 text-xs disabled:opacity-40">&gt;</button><button type="button" title={source.muted ? 'Unmute video' : 'Mute video'} aria-label={source.muted ? 'Unmute video' : 'Mute video'} onClick={() => updateMediaSource(source.id, { muted: !source.muted })} className="grid h-7 w-7 place-items-center border border-slate-700 bg-slate-950 text-slate-200">{source.muted ? <MicOff size={13} /> : <Mic size={13} />}</button><input type="range" min="0" max="1" step="0.05" value={source.volume} aria-label="Video volume" onChange={event => updateMediaSource(source.id, { volume: Number(event.target.value) })} className="h-7 min-w-12 flex-1 accent-cyan-500" /><select aria-label="Video repeat mode" value={source.loopMode} onChange={event => updateMediaSource(source.id, { loopMode: event.target.value as MediaSource['loopMode'] })} className="h-7 min-w-0 flex-1 border border-slate-700 bg-slate-950 px-1 text-[10px] text-white"><option value="none">No repeat</option><option value="one">Repeat one</option><option value="all">Repeat all</option></select></>}
@@ -1520,24 +1692,19 @@ export function RemoteCameraMixer({
               {visibleDeviceCameras.length === 0 && deviceCameras.length > 0 && <p className="self-center px-2 text-[11px] text-slate-500">All device cameras are hidden in settings.</p>}
               {visibleDeviceCameras.length === 0 && deviceCameras.length === 0 && <p className="self-center px-2 text-[11px] text-slate-500">No device cameras detected.</p>}
             </div>
-          </section>
+
+        </section>
         </section>
       </div>
       {settingsOpen && <div className="fixed inset-0 z-50 grid place-items-center overflow-y-auto bg-black/75 p-3 sm:p-6" onMouseDown={event => { if (event.target === event.currentTarget) setSettingsOpen(false); }}>
         <section role="dialog" aria-modal="true" aria-labelledby="camera-settings-title" className="my-auto w-full max-w-2xl border border-slate-700 bg-slate-950 shadow-2xl">
-          <header className="flex items-center gap-3 border-b border-slate-800 px-4 py-3 sm:px-5"><Settings2 className="h-5 w-5 text-cyan-300" /><div className="min-w-0 flex-1"><h2 id="camera-settings-title" className="text-base font-bold">Connection settings</h2><p className="text-xs text-slate-400">Camera network, phone invitations, and display backgrounds</p></div><button type="button" onClick={() => setSettingsOpen(false)} aria-label="Close connection settings" className="grid h-9 w-9 place-items-center text-slate-300 hover:bg-slate-800"><X size={17} /></button></header>
+          <header className="flex items-center gap-3 border-b border-slate-800 px-4 py-3 sm:px-5"><Settings2 className="h-5 w-5 text-cyan-300" /><div className="min-w-0 flex-1"><h2 id="camera-settings-title" className="text-base font-bold">Connection settings</h2><p className="text-xs text-slate-400">Manage phone connections and choose which computer cameras to show.</p></div><button type="button" onClick={() => setSettingsOpen(false)} aria-label="Close connection settings" className="grid h-9 w-9 place-items-center text-slate-300 hover:bg-slate-800"><X size={17} /></button></header>
           <div className="grid gap-3 p-4 sm:grid-cols-2 sm:p-5">
-            <section className="border border-slate-800 bg-slate-900/60 p-3">
-              <h3 className="mb-2 text-[11px] font-bold uppercase tracking-wider text-slate-500">Connection mode</h3>
-              <div className="grid grid-cols-3 gap-2"><button type="button" onClick={() => void chooseMode('local')} className={`inline-flex min-h-9 items-center justify-center gap-2 border text-xs font-bold transition ${mode === 'local' ? 'border-cyan-500 bg-cyan-900/40 text-cyan-100' : 'border-slate-700 bg-slate-900 text-slate-400 hover:bg-slate-800'}`}><Radio size={14} />Local Wi-Fi</button><button type="button" onClick={() => void chooseMode('local-https')} className={`inline-flex min-h-9 items-center justify-center gap-2 border text-xs font-bold transition ${mode === 'local-https' ? 'border-cyan-500 bg-cyan-900/40 text-cyan-100' : 'border-slate-700 bg-slate-900 text-slate-400 hover:bg-slate-800'}`}><ShieldCheck size={14} />Local HTTPS</button><button type="button" onClick={() => void chooseMode('online')} className={`inline-flex min-h-9 items-center justify-center gap-2 border text-xs font-bold transition ${mode === 'online' ? 'border-cyan-500 bg-cyan-900/40 text-cyan-100' : 'border-slate-700 bg-slate-900 text-slate-400 hover:bg-slate-800'}`}><Link2 size={14} />Online</button></div>
-              {(mode === 'local' || mode === 'local-https') && <label className="mt-3 block text-[11px] font-semibold text-slate-400">Wi-Fi network<select value={selectedLanInterface} onChange={event => setSelectedLanInterface(Number(event.target.value))} className="mt-1 min-h-9 w-full border border-slate-700 bg-slate-950 px-2 text-xs text-white">{(mode === 'local-https' ? serverStatus?.httpsUrls : serverStatus?.urls)?.map((item, index) => <option key={`${item.interface}-${item.address}`} value={index}>{item.interface} · {item.address}</option>)}</select></label>}
-              <p className="mt-2 text-[11px] leading-relaxed text-slate-400">Local Wi-Fi is fast but HTTP. Local HTTPS works on iPhone Safari without internet after one certificate install. Online uses Cloudflare and needs internet.</p>
-            </section>
-            <section className="border border-slate-800 bg-slate-900/60 p-3"><h3 className="mb-2 text-[11px] font-bold uppercase tracking-wider text-slate-500">Phone camera</h3><p className="text-xs leading-relaxed text-slate-400">Connect a phone as a camera-only source using its invitation QR code.</p><button type="button" onClick={async () => { if (!cameraInviteUrl) await chooseMode(mode); setCopyStatus(''); setSettingsOpen(false); setInviteOpen(true); }} className="mt-3 inline-flex min-h-10 w-full items-center justify-center gap-2 bg-cyan-800 px-3 text-xs font-bold transition hover:bg-cyan-700"><QrCode size={16} />Show connection details</button></section>
-            {mode === 'online' && <section className="border border-slate-800 bg-slate-900/60 p-3 sm:col-span-2"><div className="flex flex-wrap items-center gap-2 text-xs font-semibold">{tunnelBusy && <Loader2 className="h-4 w-4 animate-spin" />}{tunnel.running ? 'Online tunnel active' : tunnelBusy ? tunnel.stage || 'Starting secure tunnel...' : 'Online tunnel stopped'}{onlineAccessPin && <span className="text-amber-200">PIN: <strong className="font-mono tracking-widest">{onlineAccessPin}</strong></span>}</div>{tunnel.error && <p role="alert" className="mt-2 max-h-24 overflow-y-auto whitespace-pre-wrap break-words text-xs text-red-300">{tunnel.error}</p>}{tunnel.running && <button type="button" onClick={() => void stopOnline()} className="mt-2 min-h-8 border border-red-800 px-3 text-xs font-bold text-red-200 transition hover:bg-red-900/50">Stop and release tunnel</button>}</section>}
-            {mode === 'local-https' && <section className="border border-cyan-800/60 bg-cyan-950/30 p-3 sm:col-span-2"><h3 className="flex items-center gap-2 text-xs font-bold text-cyan-100"><ShieldCheck size={15} />iPhone certificate setup</h3><p className="mt-2 text-[11px] leading-relaxed text-slate-300">Install MediaGuy's local root certificate once on the iPhone. It allows Safari to open the camera page securely on your LAN.</p><ol className="mt-2 list-decimal space-y-1 pl-5 text-[11px] leading-relaxed text-slate-400"><li>Tap Download certificate below.</li><li>Allow the profile download, then Settings → Profile Downloaded → Install.</li><li>Settings → General → About → Certificate Trust Settings → enable MediaGuy LAN Root.</li></ol><button type="button" disabled={!certificateUrl || !serverStatus?.certificateAvailable} onClick={() => void window.electronAPI?.remoteCertificateDownload?.(certificateUrl)} className="mt-3 inline-flex min-h-10 w-full items-center justify-center gap-2 bg-cyan-800 px-3 text-xs font-bold transition hover:bg-cyan-700 disabled:opacity-40"><ShieldCheck size={15} />Download certificate</button></section>}
+            <section className="rounded-xl border border-slate-700 bg-slate-900 p-4 sm:col-span-2"><div className="flex flex-wrap items-start justify-between gap-3"><div><h3 className="font-bold text-white">Add a phone camera</h3><p className="mt-1 text-xs text-slate-400">Use a phone at church or a camera from another location.</p></div><button type="button" onClick={()=>{setSettingsOpen(false);setInviteOpen(true);setCopyStatus('');}} className="inline-flex items-center gap-2 rounded-lg bg-cyan-700 px-4 py-2 text-sm font-bold text-white"><QrCode size={16}/>Connect phone</button></div><div className="mt-3 rounded-lg bg-slate-950 p-3 text-xs text-slate-300">Current connection: <strong className="text-cyan-200">{mode==='online'?'Online camera':mode==='local-https'||mode==='trusted-lan'?'Same Wi-Fi':'Not connected'}</strong></div><details className="mt-3 text-xs text-slate-400"><summary className="cursor-pointer font-semibold">Advanced network options</summary><div className="mt-2 flex flex-wrap gap-2"><button type="button" disabled={tunnelBusy} onClick={()=>void chooseMode('local')} className="rounded border border-slate-600 px-3 py-2 text-white">Local controls only</button><button type="button" disabled={tunnelBusy} onClick={()=>void chooseMode('local-https')} className="rounded border border-slate-600 px-3 py-2 text-white">Same Wi-Fi</button><button type="button" disabled={tunnelBusy} onClick={()=>void chooseMode('online')} className="rounded border border-slate-600 px-3 py-2 text-white">Online camera</button></div>{mode!=='online' && <label className="mt-3 block">Wi-Fi network<select value={selectedLanInterface} onChange={event=>setSelectedLanInterface(+event.target.value)} className="mt-1 block w-full rounded border border-slate-700 bg-slate-950 p-2 text-white">{serverStatus?.urls?.map((item,index)=><option key={item.url} value={index}>{item.interface} · {item.address}</option>)}</select></label>}<div className="mt-3 border-t border-slate-700 pt-3"><label className="block">Venue hostname<input value={trustedHostname} onChange={e => setTrustedHostname(e.target.value)} placeholder="camera.yourchurch.org" className="mt-1 block w-full rounded border border-slate-600 bg-slate-950 p-2 text-white"/></label><div className="mt-2 flex flex-wrap gap-2"><button type="button" disabled={tunnelBusy || !trustedHostname.trim()} onClick={() => void chooseMode('trusted-lan')} className="rounded border border-slate-600 px-3 py-2 text-white disabled:opacity-50">Use venue connection</button><button type="button" disabled={tunnelBusy || !trustedHostname.trim()} onClick={() => void chooseMode('trusted-lan', true)} className="rounded border border-slate-600 px-3 py-2 text-white disabled:opacity-50">Import venue certificate</button></div></div></details></section>
+            {mode === 'online' && <section className="border border-slate-800 bg-slate-900/60 p-3 sm:col-span-2"><div className="flex flex-wrap items-center gap-2 text-xs font-semibold">{tunnelBusy && <Loader2 className="h-4 w-4 animate-spin" />}{tunnel.running ? 'Internet link ready' : tunnelBusy ? tunnel.stage || 'Preparing link…' : 'Internet link stopped'}{onlineAccessPin && <span className="text-amber-200">PIN: <strong className="font-mono tracking-widest">{onlineAccessPin}</strong></span>}</div>{tunnel.error && <p role="alert" className="mt-2 max-h-24 overflow-y-auto whitespace-pre-wrap break-words text-xs text-red-300">{tunnel.error}</p>}{tunnel.running && <button type="button" onClick={() => void stopOnline()} className="mt-2 min-h-8 border border-red-800 px-3 text-xs font-bold text-red-200 transition hover:bg-red-900/50">Stop internet link</button>}</section>}
+
             <section className="border border-slate-800 bg-slate-900/60 p-3 sm:col-span-2">
-              <h3 className="mb-2 text-[11px] font-bold uppercase tracking-wider text-slate-500">Visible device cameras</h3>
+              <h3 className="mb-2 text-[11px] font-bold uppercase tracking-wider text-slate-500">Computer cameras</h3>
               <p className="mb-2 text-[10px] text-slate-400">Number keys preview sources; press 1 then 1 for the first source live, or double-click its number.</p>
               {deviceCameras.length === 0 ? <p className="text-xs text-slate-400">Refresh cameras to discover attached webcams and USB cameras.</p> : <div className="grid gap-1 sm:grid-cols-2">{deviceCameras.map(camera => <label key={camera.deviceId} className="flex min-h-9 items-center gap-2 border border-slate-700 bg-slate-950/60 px-2 text-xs text-slate-200"><input type="checkbox" checked={!hiddenDeviceIds.has(camera.deviceId)} onChange={() => toggleDeviceVisibility(camera.deviceId)} className="h-4 w-4 accent-cyan-500" /><span className="truncate">{camera.label}</span></label>)}</div>}
             </section>
@@ -1559,7 +1726,7 @@ export function RemoteCameraMixer({
       </div>}
       {youtubeModalOpen && <div className="fixed inset-0 z-[60] grid place-items-center overflow-y-auto bg-black/80 p-3 sm:p-6" onMouseDown={event => { if (event.target === event.currentTarget) setYoutubeModalOpen(false); }}>
         <section role="dialog" aria-modal="true" aria-labelledby="youtube-source-title" className="my-auto w-full max-w-xl border border-slate-700 bg-slate-950 shadow-2xl">
-          <header className="flex items-center gap-3 border-b border-slate-800 px-4 py-3 sm:px-5"><ExternalLink className="h-5 w-5 text-cyan-300" /><div className="min-w-0 flex-1"><h2 id="youtube-source-title" className="text-base font-bold">Add YouTube source</h2><p className="text-xs text-slate-400">Paste a YouTube video or playlist URL.</p></div><button type="button" onClick={() => setYoutubeModalOpen(false)} aria-label="Close YouTube source" className="grid h-9 w-9 place-items-center text-slate-300 hover:bg-slate-800"><X size={17} /></button></header>
+          <header className="flex items-center gap-3 border-b border-slate-800 px-4 py-3 sm:px-5"><ExternalLink className="h-5 w-5 text-cyan-300" /><div className="min-w-0 flex-1"><h2 id="youtube-source-title" className="text-base font-bold">Add YouTube source</h2><p className="text-xs text-slate-400">Paste a YouTube video or playlist link. Internet is required.</p></div><button type="button" onClick={() => setYoutubeModalOpen(false)} aria-label="Close YouTube source" className="grid h-9 w-9 place-items-center text-slate-300 hover:bg-slate-800"><X size={17} /></button></header>
           <form onSubmit={event => { event.preventDefault(); if (addYouTubeSource()) setYoutubeModalOpen(false); }} className="p-4 sm:p-5">
             <label htmlFor="youtube-url" className="text-xs font-semibold text-slate-400">YouTube URL</label>
             <input id="youtube-url" autoFocus value={youtubeUrlDraft} onChange={event => { setYoutubeUrlDraft(event.target.value); setYoutubeUrlError(''); }} placeholder="https://youtube.com/watch?v=..." className="mt-1 min-h-11 w-full border border-slate-700 bg-slate-900 px-3 text-sm text-white placeholder:text-slate-500" />
@@ -1584,8 +1751,54 @@ export function RemoteCameraMixer({
           </form>
         </section>
       </div>}
+      <CaptureTickerStudio captures={captures} onDelete={removeCapture} onUse={()=>setTickerOpen(true)} status={captureStatus} open={tickerOpen} onClose={()=>setTickerOpen(false)} onLiveChange={setLiveTicker}/>
     </main>
-    {inviteOpen && <div className="fixed inset-0 z-50 grid place-items-center overflow-y-auto bg-black/75 p-3 sm:p-6" onMouseDown={event => { if (event.target === event.currentTarget) setInviteOpen(false); }}><section role="dialog" aria-modal="true" aria-labelledby="camera-invite-title" className="my-auto w-full max-w-3xl border border-slate-700 bg-slate-950 shadow-2xl"><header className="flex items-center gap-3 border-b border-slate-800 px-4 py-3 sm:px-5"><Camera className="h-5 w-5 text-cyan-300" /><div className="min-w-0 flex-1"><h2 id="camera-invite-title" className="text-base font-bold">Connect a phone camera</h2><p className="text-xs text-slate-400">Scan the code with the phone that will provide video.</p></div><button type="button" onClick={() => setInviteOpen(false)} aria-label="Close connection details" className="grid h-10 w-10 place-items-center text-slate-300 hover:bg-slate-800"><X size={18} /></button></header><div className="grid gap-5 p-4 sm:grid-cols-[minmax(260px,1fr)_minmax(0,1.1fr)] sm:p-5">{qrDataUrl ? <div className="grid place-items-center bg-white p-3 sm:p-5"><img src={qrDataUrl} alt="Camera-only connection QR code" className="block h-auto w-full" /></div> : <div className="grid min-h-64 place-items-center border border-slate-800 text-center text-sm text-slate-400">{tunnelBusy ? 'Preparing secure connection...' : 'Connection link is not ready yet.'}</div>}<div className="flex min-w-0 flex-col"><h3 className="font-bold text-cyan-100">Send the camera invitation</h3><p className="mt-2 text-sm leading-relaxed text-slate-300">The QR opens the camera-only page directly. Local HTTPS is the offline, same-network option for iPhone Safari; Online uses Cloudflare and needs internet.</p><label className="mt-4 text-xs font-semibold uppercase tracking-wide text-slate-500">Camera link</label><textarea readOnly value={cameraInviteUrl} rows={3} onFocus={event => event.currentTarget.select()} className="mt-1 w-full resize-none break-all border border-slate-700 bg-slate-900 p-2 font-mono text-xs leading-relaxed text-slate-300" /><div className="mt-3 flex flex-wrap gap-2"><button type="button" onClick={() => void copyInvite()} disabled={!cameraInviteUrl} className="inline-flex min-h-10 items-center gap-2 bg-slate-800 px-3 text-xs font-bold hover:bg-slate-700 disabled:opacity-40"><Copy size={14} />Copy link</button><button type="button" onClick={() => window.electronAPI?.openExternalUrl?.(whatsappUrl)} disabled={!whatsappUrl} className="inline-flex min-h-10 items-center gap-2 bg-emerald-700 px-3 text-xs font-bold hover:bg-emerald-600 disabled:opacity-40"><ExternalLink size={14} />Share with WhatsApp</button></div>{copyStatus && <p role="status" className="mt-2 flex items-center gap-1.5 text-xs text-emerald-300"><CheckCircle2 size={14} />{copyStatus}</p>}<p className="mt-4 border-t border-slate-800 pt-3 text-xs leading-relaxed text-slate-500">Local Wi-Fi: HTTP, same network. Local HTTPS: install the local root certificate once, then use the HTTPS QR without internet. Online: leave the tunnel running while a camera is connected.</p>{mode === 'local-https' && certificateUrl && serverStatus?.certificateAvailable && <section className="mt-4 border border-cyan-800/60 bg-cyan-950/30 p-3"><h4 className="flex items-center gap-2 text-xs font-bold text-cyan-100"><ShieldCheck size={14} />iPhone certificate setup</h4><div className="mt-3 grid gap-3 sm:grid-cols-[120px_1fr]"><div className="grid place-items-center bg-white p-2">{certificateQrDataUrl ? <img src={certificateQrDataUrl} alt="Certificate download QR" className="h-auto w-full" /> : <span className="text-[10px] text-slate-600">Preparing QR...</span>}</div><div><p className="text-[11px] leading-relaxed text-slate-300">Scan this QR on the iPhone, allow the certificate profile, and install it.</p><ol className="mt-2 list-decimal space-y-1 pl-4 text-[10px] leading-relaxed text-slate-400"><li>Settings → Profile Downloaded → Install</li><li>Settings → General → About → Certificate Trust Settings</li><li>Enable MediaGuy LAN Root</li></ol></div></div><button type="button" onClick={() => void window.electronAPI?.remoteCertificateDownload?.(certificateUrl)} className="mt-3 inline-flex min-h-9 w-full items-center justify-center gap-2 bg-cyan-800 px-3 text-xs font-bold hover:bg-cyan-700"><ShieldCheck size={14} />Download certificate on this PC</button></section>}</div></div></section></div>}
+    {inviteOpen && (
+      <div className="fixed inset-0 z-50 grid place-items-center overflow-y-auto bg-black/75 p-3 sm:p-6" onMouseDown={event => { if (event.target === event.currentTarget) setInviteOpen(false); }}>
+        <section role="dialog" aria-modal="true" aria-labelledby="camera-invite-title" className="my-auto w-full max-w-2xl rounded-xl border border-slate-700 bg-slate-950 text-slate-100 shadow-2xl">
+          <header className="flex items-center gap-3 border-b border-slate-800 p-4">
+            <Camera className="text-cyan-300"/>
+            <div className="flex-1"><h2 id="camera-invite-title" className="font-bold">Connect phone camera</h2><p className="text-xs text-slate-400">Works with iPhone and Android</p></div>
+            <button type="button" aria-label="Close" onClick={() => setInviteOpen(false)} className="rounded p-2 hover:bg-slate-800"><X size={20}/></button>
+          </header>
+          <div className="space-y-4 p-4 sm:p-5">
+            <div className="grid grid-cols-2 gap-2" aria-label="Connection type">
+              <button type="button" aria-pressed={mode !== 'online'} disabled={tunnelBusy} onClick={() => void chooseMode('local-https')} className={`rounded-lg border p-3 text-left disabled:opacity-60 ${mode !== 'online' ? 'border-cyan-500 bg-cyan-950/70' : 'border-slate-700 bg-slate-900 hover:bg-slate-800'}`}>
+                <span className="block text-sm font-bold text-cyan-100">Same Wi-Fi</span>
+                <span className="mt-1 block text-xs text-slate-300">Phone and computer on the same network.</span>
+              </button>
+              <button type="button" aria-pressed={mode === 'online'} disabled={tunnelBusy} onClick={() => void chooseMode('online')} className={`rounded-lg border p-3 text-left disabled:opacity-60 ${mode === 'online' ? 'border-cyan-500 bg-cyan-950/70' : 'border-slate-700 bg-slate-900 hover:bg-slate-800'}`}>
+                <span className="block text-sm font-bold text-cyan-100">Online camera</span>
+                <span className="mt-1 block text-xs text-slate-300">Connect from anywhere using the internet.</span>
+              </button>
+            </div>
+            {mode === 'local-https' && (serverStatus?.httpsUrls?.length || 0) > 1 && <label className="block text-xs text-slate-300">Choose Wi-Fi<select value={selectedLanInterface} onChange={e => setSelectedLanInterface(+e.target.value)} className="mt-1 block w-full rounded border border-slate-600 bg-slate-900 p-2 text-white">{serverStatus?.httpsUrls?.map((item, index) => <option key={item.url} value={index}>{item.interface} · {item.address}</option>)}</select></label>}
+            {tunnelBusy ? <div role="status" className="flex items-center justify-center gap-2 rounded-lg border border-slate-800 p-6 text-sm text-cyan-200"><Loader2 className="animate-spin" size={18}/>Getting your camera link ready…</div> :
+            phoneLink ? <div className="grid items-start gap-4 sm:grid-cols-[190px_1fr]">
+              <div className="aspect-square rounded-lg bg-white p-2">{qrDataUrl && <img src={qrDataUrl} alt="Scan to connect your phone camera" className="w-full"/>}</div>
+              <div className="space-y-3">
+                <h3 className="font-bold">{mode === 'online' ? 'Scan or share the link' : 'Scan with your phone'}</h3>
+                <ol className="list-decimal space-y-1 pl-5 text-sm text-slate-300">
+                  <li>{mode === 'online' ? 'Make sure both devices have internet.' : 'Connect both devices to the same Wi-Fi.'}</li>
+                  <li>Scan the code with your phone camera.</li>
+                  <li>Open the link, allow camera access and start streaming.</li>
+                </ol>
+                <div className="flex flex-wrap gap-2">
+                  <button type="button" onClick={() => void copyInvite()} className="rounded bg-slate-700 px-3 py-2 text-xs font-bold hover:bg-slate-600">Copy link</button>
+                  <button type="button" onClick={() => window.electronAPI?.openExternalUrl?.(whatsappUrl)} className="rounded bg-emerald-700 px-3 py-2 text-xs font-bold hover:bg-emerald-600">Share on WhatsApp</button>
+                  {mode === 'online' && tunnel.running && <button type="button" onClick={() => void stopOnline()} className="rounded border border-red-800 px-3 py-2 text-xs text-red-200">Stop online link</button>}
+                </div>
+                {mode === 'local-https' && cameraInviteUrl && <button type="button" onClick={() => void copyInvite(cameraInviteUrl)} className="text-xs text-cyan-300 underline underline-offset-2">Already set up? Copy camera link</button>}
+                {copyStatus && <p role="status" className="text-xs text-emerald-300">{copyStatus}</p>}
+              </div>
+            </div> : <div className="rounded-lg border border-slate-800 p-4 text-center">
+              {tunnel.error ? <p role="alert" className="mb-3 text-sm text-amber-200">{mode === 'online' ? 'Could not connect. Check your internet and try again.' : 'Could not connect. Check your Wi-Fi and try again.'}</p> : <p className="mb-3 text-sm text-slate-300">Get a code to connect your phone.</p>}
+              <button type="button" onClick={() => void chooseMode(mode === 'online' ? 'online' : 'local-https')} className="rounded-lg bg-cyan-700 px-5 py-2 text-sm font-bold text-white hover:bg-cyan-600">{tunnel.error ? 'Try again' : 'Show connection code'}</button>
+            </div>}
+          </div>
+        </section>
+      </div>
+    )}
     </>
   );
 }

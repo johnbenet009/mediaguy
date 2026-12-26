@@ -15,7 +15,7 @@ for (const entry of fs.readdirSync(sourceDirectory, { withFileTypes: true })) {
   if (entry.isDirectory() && entry.name === 'assets') {
     fs.mkdirSync(destination, { recursive: true });
     for (const assetName of fs.readdirSync(destination)) {
-      if (/^index-.+\.(?:js|css)$/.test(assetName)) fs.rmSync(path.join(destination, assetName), { force: true });
+      if (/^[A-Za-z0-9_-]+-[A-Za-z0-9_-]{8,}\.(?:js|css)$/.test(assetName) || /^(?:ort-wasm-.+|sql-wasm-.+)\.wasm$/.test(assetName)) fs.rmSync(path.join(destination, assetName), { force: true });
     }
   } else if (entry.isDirectory() && entry.name === 'guide') {
     fs.rmSync(destination, { recursive: true, force: true });

@@ -1,0 +1,1 @@
+@keyframes mg-news-scroll{0%{transform:translate3d(var(--mg-start),0,0)}to{transform:translate3d(var(--mg-end),0,0)}}.mg-news-content{will-change:transform}

@@ -53,7 +53,7 @@ export function ConnectionBadge({ connected, className = '' }: { connected: bool
 	return (
 		<span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium border ${connected ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40' : 'bg-red-500/15 text-red-300 border-red-500/40 animate-pulse'} ${className}`}>
 			{connected ? <Wifi className="w-3.5 h-3.5" /> : <WifiOff className="w-3.5 h-3.5" />}
-			{connected ? 'Live' : 'Reconnecting…'}
+			{connected ? 'Connected' : 'Reconnecting…'}
 		</span>
 	);
 }

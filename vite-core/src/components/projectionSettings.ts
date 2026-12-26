@@ -1,6 +1,11 @@
 import { useEffect, useState } from 'react';
 
 export interface ProjectionSettings {
+  safeMargin: number;
+  timerNormalColor: string;
+  timerWarningColor: string;
+  timerCriticalColor: string;
+  reducedMotion: boolean;
   backgroundType: 'color' | 'image' | 'video' | 'camera' | 'mixer' | 'transparent';
   fontFamily: string;
   fontScale: number;
@@ -42,6 +47,11 @@ export interface ProjectionSettings {
 export const DEFAULT_DISPLAY_BACKGROUND_COLOR = '#1D4ED8';
 
 export const DEFAULT_PROJECTION_SETTINGS: ProjectionSettings = {
+  safeMargin: 5,
+  timerNormalColor: '#84cc16',
+  timerWarningColor: '#eab308',
+  timerCriticalColor: '#ef4444',
+  reducedMotion: true,
   backgroundType: 'mixer',
   fontFamily: 'sans',
   fontScale: 100,
@@ -56,7 +66,7 @@ export const DEFAULT_PROJECTION_SETTINGS: ProjectionSettings = {
   cameraDeviceId: '',
   cameraFlipHorizontal: false,
   cameraFlipVertical: false,
-  bgDim: 45,
+  bgDim: 0,
   position: 'center',
   align: 'center',
   referenceFontScale: 100,
@@ -84,39 +94,72 @@ export const PROJECTION_SETTINGS_KEY = 'bibleScreenSettings';
 const PROJECTION_BACKGROUND_SOURCE_MIGRATION_KEY = 'projectionBackgroundSourceMigrated';
 const PROJECTION_BACKGROUND_COLOR_MIGRATION_KEY = 'projectionBackgroundColorMigrated';
 
+export function normalizeProjectionSettings(value: unknown): ProjectionSettings {
+  const defaults = DEFAULT_PROJECTION_SETTINGS;
+  const result = { ...defaults };
+  if (!value || typeof value !== 'object') return result;
+  const saved = value as Record<string, unknown>;
+  for (const key of Object.keys(defaults) as Array<keyof ProjectionSettings>) {
+    const next = saved[key];
+    const fallback = defaults[key];
+    if (typeof next === typeof fallback && (typeof next !== 'number' || Number.isFinite(next))) (result as unknown as Record<string, unknown>)[key] = next;
+  }
+  if (!['mixer', 'color', 'image', 'video', 'camera', 'transparent'].includes(result.backgroundType)) result.backgroundType = 'mixer';
+  if (!['top','center','bottom','left','right'].includes(result.position)) result.position = 'center';
+  if (!['left','center','right','justify'].includes(result.align)) result.align = 'center';
+  result.fontScale = Math.max(40, Math.min(200, result.fontScale));
+  result.safeMargin = Math.max(2, Math.min(15, result.safeMargin));
+  result.bgDim = Math.max(0, Math.min(100, result.bgDim));
+  result.lineSpacing = Math.max(0.8, Math.min(2.5, result.lineSpacing));
+  return result;
+}
+
 export function loadProjectionSettings(): ProjectionSettings {
-  const shouldMigrateBackgroundSource = localStorage.getItem(PROJECTION_BACKGROUND_SOURCE_MIGRATION_KEY) !== 'true';
-  const shouldMigrateBackgroundColor = localStorage.getItem(PROJECTION_BACKGROUND_COLOR_MIGRATION_KEY) !== 'true';
   try {
-    const raw = localStorage.getItem(PROJECTION_SETTINGS_KEY);
-    if (raw) {
-      const saved = JSON.parse(raw);
-      const settings = {
-        ...DEFAULT_PROJECTION_SETTINGS,
-        ...saved,
-        bgColor: shouldMigrateBackgroundColor && saved.bgColor === '#000000'
-          ? DEFAULT_DISPLAY_BACKGROUND_COLOR
-          : saved.bgColor || DEFAULT_PROJECTION_SETTINGS.bgColor,
-        backgroundType: 'mixer' as const,
-      };
-      if (shouldMigrateBackgroundSource || shouldMigrateBackgroundColor || saved.backgroundType !== 'mixer') {
-        localStorage.setItem(PROJECTION_SETTINGS_KEY, JSON.stringify(settings));
-      }
-      localStorage.setItem(PROJECTION_BACKGROUND_SOURCE_MIGRATION_KEY, 'true');
-      localStorage.setItem(PROJECTION_BACKGROUND_COLOR_MIGRATION_KEY, 'true');
-      return settings;
-    }
-  } catch { /* corrupt settings */ }
-  localStorage.setItem(PROJECTION_BACKGROUND_SOURCE_MIGRATION_KEY, 'true');
-  localStorage.setItem(PROJECTION_BACKGROUND_COLOR_MIGRATION_KEY, 'true');
-  return DEFAULT_PROJECTION_SETTINGS;
+    const saved = JSON.parse(localStorage.getItem(PROJECTION_SETTINGS_KEY) || '{}');
+    const settings = normalizeProjectionSettings(saved);
+    if (localStorage.getItem(PROJECTION_BACKGROUND_SOURCE_MIGRATION_KEY) !== 'true') settings.backgroundType = 'mixer';
+    localStorage.setItem(PROJECTION_BACKGROUND_SOURCE_MIGRATION_KEY, 'true');
+    localStorage.setItem(PROJECTION_BACKGROUND_COLOR_MIGRATION_KEY, 'true');
+    return settings;
+  } catch { return { ...DEFAULT_PROJECTION_SETTINGS }; }
 }
 
 export function saveProjectionSettings(settings: ProjectionSettings) {
-  const sharedSettings = { ...settings, backgroundType: 'mixer' as const };
-  const serialized = JSON.stringify(sharedSettings);
-  localStorage.setItem(PROJECTION_SETTINGS_KEY, serialized);
-  window.dispatchEvent(new StorageEvent('storage', { key: PROJECTION_SETTINGS_KEY, newValue: serialized }));
+  const serialized = JSON.stringify(normalizeProjectionSettings(settings));
+  try {
+    localStorage.setItem(PROJECTION_SETTINGS_KEY, serialized);
+    window.dispatchEvent(new StorageEvent('storage', { key: PROJECTION_SETTINGS_KEY, newValue: serialized }));
+  } catch (error) { console.error('Could not save projection settings', error); }
+}
+
+export const OUTPUT_STYLES_KEY = 'mediaguy.outputStyles';
+type OutputStyles = Record<string, ProjectionSettings>;
+const loadOutputStyles = (): OutputStyles => {
+  try { const raw = JSON.parse(localStorage.getItem(OUTPUT_STYLES_KEY) || '{}'); return Object.fromEntries(Object.entries(raw).filter(([key]) => /^-?\d+:(timer|bible)$/.test(key)).map(([key, value]) => [key, normalizeProjectionSettings(value)])); } catch { return {}; }
+};
+export function useOutputStyles() {
+  const [styles, setStyles] = useState(loadOutputStyles);
+  useEffect(() => {
+    const refresh = (event: StorageEvent) => { if (!event.key || event.key === OUTPUT_STYLES_KEY) setStyles(loadOutputStyles()); };
+    window.addEventListener('storage', refresh);
+    return () => window.removeEventListener('storage', refresh);
+  }, []);
+  const save = (next: OutputStyles) => { localStorage.setItem(OUTPUT_STYLES_KEY, JSON.stringify(next)); setStyles(next); window.dispatchEvent(new StorageEvent('storage', { key: OUTPUT_STYLES_KEY })); };
+  return { styles, update: (key: string, settings: ProjectionSettings) => save({ ...loadOutputStyles(), [key]: normalizeProjectionSettings(settings) }), reset: (key: string) => { const next = loadOutputStyles(); delete next[key]; save(next); } };
+}
+export function useOutputProjectionSettings(role: 'timer' | 'bible') {
+  const [shared] = useProjectionSettings();
+  const { styles } = useOutputStyles();
+  const [displayId, setDisplayId] = useState<number | null>(null);
+  useEffect(() => {
+    let active = true;
+    const refresh = () => void window.electronAPI?.getOutputContext?.().then(context => { if (active) setDisplayId(context.displayId); });
+    refresh();
+    const off = window.electronAPI?.onDisplayHandoff?.(refresh);
+    return () => { active = false; off?.(); };
+  }, []);
+  return displayId === null ? shared : styles[`${displayId}:${role}`] || shared;
 }
 
 export function useProjectionSettings(): [ProjectionSettings, (patch: Partial<ProjectionSettings>) => void] {
@@ -132,7 +175,7 @@ export function useProjectionSettings(): [ProjectionSettings, (patch: Partial<Pr
 
   const update = (patch: Partial<ProjectionSettings>) => {
     setSettings(prev => {
-      const next = { ...prev, ...patch, backgroundType: 'mixer' as const };
+      const next = normalizeProjectionSettings({ ...prev, ...patch });
       saveProjectionSettings(next);
       return next;
     });

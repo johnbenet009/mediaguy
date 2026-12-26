@@ -35,6 +35,11 @@ interface Window {
 		onBibleProjectionClosed?: (callback: () => void) => () => void;
 		onDisplayHandoff?: (callback: (route: 'timer' | 'bible') => void) => () => void;
 		onDisplayOutputState?: (callback: (state: DisplayOutputState) => void) => () => void;
+        openConfidenceMonitor?: () => Promise<{ ok: boolean }>;
+        getOutputContext?: () => Promise<{ displayId: number | null; route: 'timer' | 'bible' }>;
+        publishProjectionScene?: (scene: Record<string, unknown> | null) => void;
+        getProjectionScene?: () => Promise<Record<string, unknown> | null>;
+        onProjectionScene?: (callback: (scene: Record<string, unknown> | null) => void) => () => void;
 		getDisplayOutputState?: () => Promise<DisplayOutputState>;
 		windowMinimize?: () => void;
 		windowToggleMaximize?: () => void;
@@ -60,12 +65,24 @@ interface Window {
 		exportSettings?: () => Promise<{ version: number; exportedAt: string; settings: Record<string, unknown>; promptTemplates: Array<{ id: string; name: string; prompt: string; isDefault?: boolean }>; providerKeys: Record<string, string | null> }>;
 		importSettings?: (data: { version: number; settings?: Record<string, unknown>; promptTemplates?: Array<{ id: string; name: string; prompt: string; isDefault?: boolean }> }) => Promise<{ ok: boolean; error?: string }>;
 		saveSelectedDisplay?: (displayId: number | null) => Promise<{ ok: boolean; message?: string }>;
+        socialMetaStatus?: () => Promise<import('./components/SocialPlanner').MetaResponse>;
+        socialMetaConnect?: (token:string) => Promise<import('./components/SocialPlanner').MetaResponse>;
+        socialMetaSelect?: (id:string) => Promise<import('./components/SocialPlanner').MetaResponse>;
+        socialMetaDisconnect?: () => Promise<import('./components/SocialPlanner').MetaResponse>;
+        socialMetaPublish?: (request:{accountId:string;platform:string;caption:string;image?:string;imageUrl?:string;when?:string}) => Promise<import('./components/SocialPlanner').MetaResponse>;
+        bibleStoreList?: () => Promise<Array<{ id: string; name: string }>>;
+        bibleStoreRead?: (id: string) => Promise<import('./components/bibleTranslationStorage').StoredBibleTranslation | null>;
+        bibleStoreSave?: (translation: import('./components/bibleTranslationStorage').StoredBibleTranslation, bundled?: boolean) => Promise<{ ok: boolean; error?: string }>;
+        portableWorkspaceExport?: (payload: Record<string, unknown>) => Promise<{ ok: boolean; cancelled?: boolean; error?: string; path?: string }>;
+        portableWorkspaceRead?: () => Promise<{ ok: boolean; cancelled?: boolean; error?: string; payload?: { version: number; settings: Record<string, unknown>; preferences: Record<string, string> } }>;
 		dbGet?: (key: string) => Promise<string | null>;
 		dbSet?: (key: string, value: unknown) => Promise<{ ok: boolean; error?: string }>;
 		dbGetAll?: () => Promise<Record<string, unknown>>;
+		saveCameraCapture?: (data:string,label:string)=>Promise<{id:string;name:string;src:string;createdAt:number}>;
 		selectCameraMedia?: (mediaType: 'image' | 'video') => Promise<Array<{ name: string; src: string }>>;
 		remoteStart?: () => Promise<RemoteServerStatus & { ok: boolean; error?: string }>;
-		remoteHttpsStart?: () => Promise<RemoteServerStatus & { ok: boolean; error?: string }>;
+		getYouTubePlayerUrl?: () => Promise<string>;
+		remoteHttpsStart?: (options?: {trusted?: boolean; hostname?: string; importFiles?: boolean}) => Promise<RemoteServerStatus & { ok: boolean; error?: string }>;
 		remoteHttpsStop?: () => Promise<RemoteServerStatus & { ok: boolean; error?: string }>;
 		remoteCertificateDownload?: (url?: string) => Promise<{ ok: boolean; error?: string }>;
 		remoteStop?: () => Promise<RemoteServerStatus & { ok: boolean; error?: string }>;
@@ -75,6 +92,8 @@ interface Window {
 		remoteTunnelStop?: () => Promise<{ ok: boolean; running: boolean; url: string; error: string; accessPin: string }>;
 		remoteTunnelStatus?: () => Promise<{ running: boolean; url: string; error: string; accessPin: string }>;
 		onRemoteTunnelStatus?: (callback: (status: { running: boolean; url: string; error: string; accessPin: string; stage: string }) => void) => () => void;
+        mediaRelay?: (message: { requestId: string; sourceId: string; type: 'offer' | 'answer' | 'close' | 'unavailable' | 'quality' | 'candidate'; candidate?: RTCIceCandidateInit; quality?: {width:number;height:number;fps:number}; description?: RTCSessionDescriptionInit; target?: number }) => void;
+        onMediaRelay?: (callback: (message: { requestId: string; sourceId: string; type: 'offer' | 'answer' | 'close' | 'unavailable' | 'quality' | 'candidate'; candidate?: RTCIceCandidateInit; quality?: {width:number;height:number;fps:number}; description?: RTCSessionDescriptionInit; from?: number; target?: number }) => void) => () => void;
 		remotePublish?: (state: Record<string, unknown>) => void;
 		remoteSendSignal?: (target: string, payload: Record<string, unknown>) => void;
 		onRemoteSignal?: (callback: (signal: { from: string; payload: Record<string, unknown> }) => void) => () => void;
@@ -129,4 +148,6 @@ interface RemoteServerStatus {
 	certificateAvailable?: boolean;
 	certificateUrls?: Array<{ interface: string; address: string; url: string }>;
 	certificateUrl?: string;
+	trustedLanUrl?: string;
+	certificateDetails?: { expiry: string; fingerprint: string } | null;
 }

@@ -1,4 +1,4 @@
-﻿const { app, BrowserWindow, screen, dialog, nativeTheme, Menu, shell, powerSaveBlocker, ipcMain, safeStorage, session, net, protocol } = require('electron');
+const { app, BrowserWindow, screen, dialog, nativeImage, nativeTheme, Menu, shell, powerSaveBlocker, ipcMain, safeStorage, session, net, protocol } = require('electron');
 protocol.registerSchemesAsPrivileged([{ scheme: 'mediaguy-media', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } }]);
 const path = require('path');
 const crypto = require('crypto');
@@ -10,9 +10,13 @@ const puppeteer = require('puppeteer-core');
 const Database = require('better-sqlite3');
 const { autoUpdater } = require('electron-updater');
 const remoteServer = require('./remote-server');
+const { createYouTubePlayerServer } = require('./youtube-player-server');
+const youtubePlayerServer = createYouTubePlayerServer(path.join(__dirname, 'youtube-player'));
 const { ensureLocalHttpsCertificate, getLanAddresses } = require('./local-https');
+const { prepareTrustedLan, normalizeTrustedHostname } = require('./trusted-lan-https');
 const { createVirtualCameraController } = require('./virtual-camera');
 const {
+    shouldRestoreAssignedTimer,
     captureTimerDisplayReplacement,
     consumeTimerDisplayReplacement,
 } = require('./timer-display-replacement');
@@ -258,6 +262,8 @@ ipcMain.handle('app-update-open-release', () => {
 });
 
 let db;
+let bibleStore;
+const { createBibleStore } = require('./bible-store');
 app.whenReady().then(() => {
     protocol.handle('mediaguy-media', async request => {
         try {
@@ -277,6 +283,8 @@ app.whenReady().then(() => {
         mkdirSync(userDataPath, { recursive: true });
         const dbPath = path.join(userDataPath, 'stage-timer-data.sqlite');
         db = new Database(dbPath);
+        db.pragma('journal_mode = WAL');
+        bibleStore = createBibleStore(db);
         db.exec(`
             CREATE TABLE IF NOT EXISTS settings (
                 key TEXT PRIMARY KEY,
@@ -288,7 +296,113 @@ app.whenReady().then(() => {
     }
 });
 
+const isOperator = event => mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents && event.senderFrame === event.sender.mainFrame;
+const bundledIds = new Set(['KJV', 'ESV', 'NASB', 'NIV', 'NKJV', 'NLT']);
+const socialMeta = require('./social-meta');
+let metaPages = [];
+let metaSelected = null;
+let metaLoaded = false;
+let metaBusy = false;
+const metaPath = () => path.join(app.getPath('userData'), 'meta-social.secure');
+const encryptedMetaAvailable = () => safeStorage.isEncryptionAvailable() && (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend?.() !== 'basic_text');
+const loadMeta = () => {
+    if (!metaLoaded) {
+        metaLoaded = true;
+        try { if (encryptedMetaAvailable()) metaSelected = JSON.parse(safeStorage.decryptString(readFileSync(metaPath()))); } catch { metaSelected = null; }
+    }
+};
+const metaHandler = (channel, handler) => ipcMain.handle(channel, async (event, value) => {
+    if (!isOperator(event)) return {ok:false,error:'Unauthorized'};
+    loadMeta();
+    try { return {ok:true,...await handler(value)}; } catch (error) { return {ok:false,error:error.message?.startsWith('fetch failed') || error.name==='TimeoutError' ? 'Connection interrupted. Check Business Suite before retrying.' : String(error.message||'Meta request failed').slice(0,240)}; }
+});
+metaHandler('social-meta-status', () => ({account:socialMeta.publicAccount(metaSelected),persisted:encryptedMetaAvailable()}));
+metaHandler('social-meta-connect', async token => {
+    metaPages = await socialMeta.listPages(token);
+    return {accounts:metaPages.map(socialMeta.publicAccount)};
+});
+metaHandler('social-meta-select', id => {
+    if (metaBusy) throw new Error('Wait for publishing to finish.');
+    const account=metaPages.find(a=>a.id===id);
+    if(!account) throw new Error('Choose an account from the list.');
+    if(encryptedMetaAvailable()) writeFileSync(metaPath(),safeStorage.encryptString(JSON.stringify(account)),{mode:0o600});
+    metaSelected=account;
+    metaPages=[];
+    return {account:socialMeta.publicAccount(account),persisted:encryptedMetaAvailable()};
+});
+metaHandler('social-meta-disconnect', () => {
+    if (metaBusy) throw new Error('Wait for publishing to finish.');
+    require('node:fs').rmSync(metaPath(),{force:true});
+    metaSelected=null;metaPages=[];
+    return {};
+});
+metaHandler('social-meta-publish', async request => {
+    if(metaBusy) throw new Error('A post is already being sent.');
+    if(!metaSelected || request?.accountId!==metaSelected.id) throw new Error('The selected Page has changed. Review the destination before publishing.');
+    metaBusy=true;
+    try {return await socialMeta.publish(metaSelected,request);} finally {metaBusy=false;}
+});
+ipcMain.handle('bible-store-list', event => isOperator(event) && bibleStore ? bibleStore.list() : []);
+ipcMain.handle('bible-store-read', (event, id) => isOperator(event) && bibleStore && typeof id === 'string' ? bibleStore.read(id) : null);
+ipcMain.handle('bible-store-save', (event, translation, bundled) => {
+    if (!isOperator(event) || !bibleStore) return { ok: false, error: 'Database unavailable' };
+    try {
+        if (bundledIds.has(translation?.id) !== Boolean(bundled)) throw new Error('Invalid translation identifier.');
+        bibleStore.write(translation, Boolean(bundled));
+        return { ok: true };
+    } catch (error) { return { ok: false, error: error.message }; }
+});
+const portableFiles = /^(?:[a-f0-9-]{36})\.(?:png|jpg|jpeg|webp|gif|bmp|mp4|webm|ogg|mov|m4v)$/i;
+const fsAsync = require('fs/promises');
+ipcMain.handle('portable-workspace-export', async (event, payload) => {
+    if (!isOperator(event) || !db || !payload || typeof payload !== 'object') return { ok: false, error: 'Invalid workspace export.' };
+    try {
+        const result = await dialog.showOpenDialog(mainWindow, { title: 'Choose backup destination', properties: ['openDirectory', 'createDirectory'] });
+        if (result.canceled) return { ok: false, cancelled: true };
+        const destination = path.join(result.filePaths[0], 'MediaGuy-backup-' + Date.now());
+        await fsAsync.mkdir(destination);
+        const media = path.join(app.getPath('userData'), 'camera-media');
+        const target = path.join(destination, 'camera-media');
+        await fsAsync.mkdir(target);
+        for (const entry of await fsAsync.readdir(media, { withFileTypes: true }).catch(() => [])) {
+            if (entry.isFile() && portableFiles.test(entry.name)) await fsAsync.copyFile(path.join(media, entry.name), path.join(target, entry.name));
+        }
+        const translations = bibleStore.list().map(item => bibleStore.read(item.id));
+        await fsAsync.writeFile(path.join(destination, 'workspace.json'), JSON.stringify({ ...payload, version: 2, translations }));
+        return { ok: true, path: destination };
+    } catch (error) { return { ok: false, error: error.message }; }
+});
+ipcMain.handle('portable-workspace-read', async event => {
+    if (!isOperator(event)) return { ok: false, error: 'Unauthorized' };
+    try {
+        const result = await dialog.showOpenDialog(mainWindow, { title: 'Select MediaGuy backup folder', properties: ['openDirectory'] });
+        if (result.canceled) return { ok: false, cancelled: true };
+        const dir = result.filePaths[0];
+        const manifest = path.join(dir, 'workspace.json');
+        if ((await fsAsync.stat(manifest)).size > 100 * 1024 * 1024) throw new Error('Backup manifest is too large.');
+        const payload = JSON.parse(await fsAsync.readFile(manifest, 'utf8'));
+        if (payload.version !== 2 || !payload.settings || typeof payload.settings !== 'object' || !payload.preferences || typeof payload.preferences !== 'object' || !Array.isArray(payload.translations)) throw new Error('Invalid backup manifest.');
+        const confirmation = await dialog.showMessageBox(mainWindow, { type: 'warning', buttons: ['Cancel', 'Restore'], defaultId: 0, cancelId: 0, message: 'Restore this workspace? Existing matching settings will be replaced. Back up your current workspace first.' });
+        if (confirmation.response !== 1) return { ok: false, cancelled: true };
+        const source = path.join(dir, 'camera-media');
+        const target = path.join(app.getPath('userData'), 'camera-media');
+        await fsAsync.mkdir(target, { recursive: true });
+        await db.backup(path.join(app.getPath('userData'), 'pre-portable-restore-' + Date.now() + '.sqlite'));
+        db.transaction(() => {
+            for (const translation of payload.translations) {
+                if (bundledIds.has(translation?.id)) continue;
+                bibleStore.write(translation);
+            }
+        })();
+        for (const entry of await fsAsync.readdir(source, { withFileTypes: true })) {
+            if (entry.isFile() && portableFiles.test(entry.name)) await fsAsync.copyFile(path.join(source, entry.name), path.join(target, entry.name), require('fs').constants.COPYFILE_EXCL).catch(error => { if (error.code !== 'EEXIST') throw error; });
+        }
+        return { ok: true, payload };
+    } catch (error) { return { ok: false, error: error.message }; }
+});
+
 ipcMain.handle('db-get', (event, key) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== event.sender.mainFrame || typeof key !== 'string' || key.length > 128) return null;
     try {
         if (!db) return null;
         const stmt = db.prepare('SELECT value FROM settings WHERE key = ?');
@@ -301,6 +415,7 @@ ipcMain.handle('db-get', (event, key) => {
 });
 
 ipcMain.handle('db-set', (event, key, value) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== event.sender.mainFrame || typeof key !== 'string' || key.length > 128) return { ok: false, error: 'Invalid database request' };
     try {
         if (!db) return { ok: false };
         const stmt = db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)');
@@ -312,7 +427,8 @@ ipcMain.handle('db-set', (event, key, value) => {
     }
 });
 
-ipcMain.handle('db-get-all', () => {
+ipcMain.handle('db-get-all', (event) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== event.sender.mainFrame) return {};
     try {
         if (!db) return {};
         const stmt = db.prepare('SELECT key, value FROM settings');
@@ -339,7 +455,7 @@ ipcMain.handle('camera-media-select', async (event, mediaType) => {
         : [{ name: 'Videos', extensions: ['mp4', 'webm', 'ogg', 'mov', 'm4v'] }];
     const result = await dialog.showOpenDialog(mainWindow, {
         title: mediaType === 'image' ? 'Add image source' : 'Add videos to playlist',
-        properties: mediaType === 'video' ? ['openFile', 'multiSelections'] : ['openFile'],
+        properties: ['openFile', 'multiSelections'],
         filters,
     });
     if (result.canceled || result.filePaths.length === 0) return [];
@@ -351,6 +467,19 @@ ipcMain.handle('camera-media-select', async (event, mediaType) => {
         copyFileSync(filePath, destination);
         return { name: path.basename(filePath), src: `mediaguy-media://source/${path.basename(destination)}` };
     });
+});
+
+ipcMain.handle('camera-capture-save', async (event, data, label) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== event.sender.mainFrame) throw new Error('Capture is only available in the mixer.');
+    if (typeof data !== 'string' || data.length > 12000000 || !/^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(data)) throw new Error('Invalid camera picture.');
+    const image = nativeImage.createFromDataURL(data);
+    const size = image.getSize();
+    if (image.isEmpty() || size.width > 3840 || size.height > 3840) throw new Error('Invalid camera picture dimensions.');
+    const id=crypto.randomUUID(), createdAt=Date.now();
+    const directory=path.join(app.getPath('userData'),'camera-media');
+    mkdirSync(directory,{recursive:true});
+    writeFileSync(path.join(directory,id+'.jpg'),image.toJPEG(92),{mode:0o600});
+    return {id,name:String(label||'Camera').slice(0,100)+' capture',src:'mediaguy-media://source/'+id+'.jpg',createdAt};
 });
 
 
@@ -428,11 +557,16 @@ app.commandLine.appendSwitch('disable-background-timer-throttling');
 // Single instance functionality
 const gotTheLock = app.requestSingleInstanceLock();
 
+let quitting = false;
+let virtualCameraController;
 app.on('before-quit', () => {
+    quitting = true;
     if (speechBrowser) void speechBrowser.close().catch(error => console.error('Could not close the speech browser:', error));
     if (speechServer?.listening) speechServer.close();
     remoteServer.stop();
+    youtubePlayerServer.stop();
     stopCloudflareTunnel();
+    virtualCameraController?.stop();
     if (keepAwakeBlockerId !== null && powerSaveBlocker.isStarted(keepAwakeBlockerId)) {
         powerSaveBlocker.stop(keepAwakeBlockerId);
     }
@@ -476,7 +610,7 @@ app.on('ready', () => {
     nativeTheme.themeSource = 'dark';
 
     session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
-        const requestingLocalApp = webContents.getURL().startsWith('file://');
+        const requestingLocalApp = Boolean(webContents && BrowserWindow.fromWebContents(webContents) && webContents.getURL().startsWith('file://') && (!details?.requestingUrl || details.requestingUrl.startsWith('file://')));
         const audioOnlyRequest = Array.isArray(details?.mediaTypes)
             && details.mediaTypes.includes('audio')
             && !details.mediaTypes.includes('video');
@@ -489,17 +623,12 @@ app.on('ready', () => {
     session.defaultSession.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) => {
         const audioOnlyRequest = details?.mediaType === 'audio';
         const videoOnlyRequest = details?.mediaType === 'video';
-        return requestingOrigin.startsWith('file://') && ((permission === 'media' && (audioOnlyRequest || videoOnlyRequest)) || permission === 'local-fonts');
+        return Boolean(webContents && BrowserWindow.fromWebContents(webContents)) && requestingOrigin.startsWith('file://') && ((permission === 'media' && (audioOnlyRequest || videoOnlyRequest)) || permission === 'local-fonts');
     });
 
     session.defaultSession.webRequest.onBeforeSendHeaders(
-        { urls: ['https://www.youtube.com/*', 'https://youtube.com/*', 'https://www.youtube-nocookie.com/*'] },
-        (details, callback) => {
-            const requestHeaders = { ...details.requestHeaders };
-            requestHeaders.Referer = 'https://mediaguy.app/';
-            requestHeaders.Origin = 'https://mediaguy.app';
-            callback({ cancel: false, requestHeaders });
-        },
+        { urls: ['https://www.youtube.com/embed/*'] },
+        (details, callback) => callback({ requestHeaders: youtubePlayerServer.identifyEmbedRequest(details, require('./package.json').build.appId) }),
     );
     
     // Keep both the computer and display awake while Stage Timer is open.
@@ -508,7 +637,7 @@ app.on('ready', () => {
     mainWindow = new BrowserWindow({
         width: 1360,
         height: 900,
-        minWidth: 1180,
+        minWidth: 800,
         minHeight: 600,
         title: `MediaGuy - v${app.getVersion()}`,
         backgroundColor: '#111827',
@@ -521,6 +650,7 @@ app.on('ready', () => {
             webSecurity: true,
             cache: false,
             backgroundThrottling: false,
+            autoplayPolicy: 'no-user-gesture-required',
             preload: path.join(__dirname, 'preload.js')
         },
         icon: path.join(__dirname, 'public', 'icon.ico'),
@@ -598,7 +728,7 @@ function createMainWindow() {
     mainWindow = new BrowserWindow({
         width: 1360,
         height: 900,
-        minWidth: 1180,
+        minWidth: 800,
         minHeight: 600,
         title: `MediaGuy - v${app.getVersion()}`,
         backgroundColor: '#111827',
@@ -611,6 +741,7 @@ function createMainWindow() {
             webSecurity: true,
             cache: false,
             backgroundThrottling: false,
+            autoplayPolicy: 'no-user-gesture-required',
             preload: path.join(__dirname, 'preload.js'),
         },
         icon: path.join(__dirname, 'public', 'icon.ico'),
@@ -1589,9 +1720,11 @@ function createTimerWindow(display, windowId) {
     
     // Store the window reference
     timerWindow.displayId = display.id;
+    timerWindow.outputOwnerId = ownerId;
     timerWindows.set(windowId, timerWindow);
     setDisplayOutput(display.id, { kind: 'timer', status: 'opening', message: '', ownerId });
-    timerWindow.once('did-fail-load', (errorCode, errorDescription) => {
+    timerWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription, _url, isMainFrame) => {
+        if (!isMainFrame || errorCode === -3) return;
         setDisplayOutput(display.id, {
             kind: 'timer',
             status: 'error',
@@ -1599,14 +1732,15 @@ function createTimerWindow(display, windowId) {
         });
         publishDisplayUnavailable('timer-display-unavailable', errorDescription || 'The Timer display failed to load.');
     });
-    timerWindow.once('ready-to-show', () => {
-        setDisplayOutput(display.id, { kind: 'timer', status: 'live', message: '' });
+    timerWindow.webContents.once('did-finish-load', () => {
+        setDisplayOutput(display.id, { kind: timerWindow === bibleWindow ? displayOutputState.outputs[String(display.id)]?.kind || 'bible' : 'timer', status: 'live', message: '', ownerId });
     });
     
     // Clean up when window is closed
     timerWindow.on('closed', () => {
         if (timerWindows.get(windowId) === timerWindow) timerWindows.delete(windowId);
-        clearDisplayOutput(display.id, 'timer', ownerId);
+        clearDisplayOutput(display.id, ['timer', 'bible', 'song', 'video'], ownerId);
+        if (bibleWindow === timerWindow) { bibleWindow = null; bibleWindowDisplayId = null; bibleWindowOwnerId = null; bibleTimerRestore = null; }
     });
     
     return timerWindow;
@@ -1614,14 +1748,18 @@ function createTimerWindow(display, windowId) {
 
 function openTimerWindow(display, startupSplash = false, { allowReplace = false } = {}) {
     if (!allowReplace && bibleWindow && !bibleWindow.isDestroyed() && bibleWindowDisplayId === display.id) {
-        setDisplayOutput(display.id, {
-            kind: 'timer',
-            status: 'error',
-            message: 'Bible/Songs is already live on this display.',
-        });
         publishDisplayUnavailable('timer-display-unavailable', 'Bible/Songs is already live on this display. Present Timer from Display Settings to replace it.');
         return { ok: false, conflict: 'bible', message: 'Bible/Songs is already live on this display.' };
     }
+    if (bibleWindow && bibleWindow === getTimerWindowOnDisplay(display.id) && bibleWindowDisplayId === display.id) {
+        if (!allowReplace) return { ok: false, conflict: 'bible', message: 'Bible/Songs is already live on this display.' };
+        const ownerId = bibleWindow.outputOwnerId;
+        bibleWindow.webContents.send('display-handoff', 'timer');
+        bibleWindow = null; bibleWindowDisplayId = null; bibleWindowOwnerId = null; bibleTimerRestore = null;
+        setDisplayOutput(display.id, { kind: 'timer', status: 'live', message: '', ownerId });
+        return { ok: true };
+    }
+    if (secondWindow && !secondWindow.isDestroyed() && secondWindowDisplayId === display.id && bibleWindow !== secondWindow) return { ok: true };
     bibleTimerRestore = null;
     const ownerId = crypto.randomUUID();
     closeDisplayModules(display.id, 'timer');
@@ -1674,8 +1812,10 @@ function openTimerWindow(display, startupSplash = false, { allowReplace = false 
     secondWindow = createdTimerWindow;
 
     const timerWindow = secondWindow;
+    timerWindow.outputOwnerId = ownerId;
     const timerDisplayId = display.id;
-    timerWindow.once('did-fail-load', (errorCode, errorDescription) => {
+    timerWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription, _url, isMainFrame) => {
+        if (!isMainFrame || errorCode === -3) return;
         setDisplayOutput(timerDisplayId, {
             kind: 'timer',
             status: 'error',
@@ -1683,15 +1823,16 @@ function openTimerWindow(display, startupSplash = false, { allowReplace = false 
         });
         publishDisplayUnavailable('timer-display-unavailable', errorDescription || 'The Timer display failed to load.');
     });
-    timerWindow.once('ready-to-show', () => {
-        setDisplayOutput(timerDisplayId, { kind: 'timer', status: 'live', message: '' });
+    timerWindow.webContents.once('did-finish-load', () => {
+        setDisplayOutput(timerDisplayId, { kind: timerWindow === bibleWindow ? displayOutputState.outputs[String(timerDisplayId)]?.kind || 'bible' : 'timer', status: 'live', message: '', ownerId });
     });
     timerWindow.on('closed', () => {
         if (secondWindow !== timerWindow) return;
         secondWindow = null;
         secondWindowDisplayId = null;
         secondWindowOwnerId = null;
-        clearDisplayOutput(timerDisplayId, 'timer', ownerId);
+        clearDisplayOutput(timerDisplayId, ['timer', 'bible', 'song', 'video'], ownerId);
+        if (bibleWindow === timerWindow) { bibleWindow = null; bibleWindowDisplayId = null; bibleWindowOwnerId = null; bibleTimerRestore = null; }
         if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('timer-display-closed');
     });
     return { ok: true };
@@ -1707,6 +1848,8 @@ ipcMain.handle('save-selected-display', (event, displayId) => {
 
 // Close all secondary displays without quitting the app
 function closeAllDisplays() {
+    bibleTimerRestore = null;
+    if (confidenceWindow && !confidenceWindow.isDestroyed()) confidenceWindow.close();
     if (secondWindow && !secondWindow.isDestroyed()) {
         secondWindow.close();
     }
@@ -1794,6 +1937,7 @@ function setupMenu() {
                         if (mainWindow && mainWindow.webContents && !mainWindow.isDestroyed()) {
                             const session = mainWindow.webContents.session;
                             await session.clearCache();
+                            
                             await session.clearCodeCaches({});
                             mainWindow.webContents.reloadIgnoringCache();
                         }
@@ -1801,6 +1945,7 @@ function setupMenu() {
                         if (secondWindow && secondWindow.webContents && !secondWindow.isDestroyed()) {
                             const session = secondWindow.webContents.session;
                             await session.clearCache();
+                            
                             await session.clearCodeCaches({});
                             secondWindow.webContents.reloadIgnoringCache();
                         }
@@ -1809,6 +1954,7 @@ function setupMenu() {
                             if (window && window.webContents && !window.isDestroyed()) {
                                 const session = window.webContents.session;
                                 await session.clearCache();
+                                
                                 await session.clearCodeCaches({});
                                 window.webContents.reloadIgnoringCache();
                             }
@@ -2358,7 +2504,8 @@ ipcMain.handle('save-gemini-key', (event, key) => {
     if (typeof key !== 'string' || key.trim().length < 10) return { ok: false, error: 'Enter a valid Gemini API key.' };
     try {
         const keyPath = getProviderKeyPath('gemini');
-        writeFileSync(keyPath, key.trim(), { mode: 0o600 });
+        if (!isSecureStorageAvailable()) return { ok: false, error: 'Secure storage unavailable.' };
+        writeFileSync(keyPath, Buffer.concat([Buffer.from('MGSEC1:'), safeStorage.encryptString(key.trim())]), { mode: 0o600 });
         return { ok: true };
     } catch {
         return { ok: false, error: 'Could not save the key.' };
@@ -2369,7 +2516,8 @@ ipcMain.handle('save-openai-key', (event, key) => {
     if (typeof key !== 'string' || key.trim().length < 10) return { ok: false, error: 'Enter a valid OpenAI API key.' };
     try {
         const keyPath = getProviderKeyPath('openai');
-        writeFileSync(keyPath, key.trim(), { mode: 0o600 });
+        if (!isSecureStorageAvailable()) return { ok: false, error: 'Secure storage unavailable.' };
+        writeFileSync(keyPath, Buffer.concat([Buffer.from('MGSEC1:'), safeStorage.encryptString(key.trim())]), { mode: 0o600 });
         return { ok: true };
     } catch {
         return { ok: false, error: 'Could not save the key.' };
@@ -2380,7 +2528,8 @@ ipcMain.handle('save-openrouter-key', (event, key) => {
     if (typeof key !== 'string' || key.trim().length < 10) return { ok: false, error: 'Enter a valid OpenRouter API key.' };
     try {
         const keyPath = getProviderKeyPath('openrouter');
-        writeFileSync(keyPath, key.trim(), { mode: 0o600 });
+        if (!isSecureStorageAvailable()) return { ok: false, error: 'Secure storage unavailable.' };
+        writeFileSync(keyPath, Buffer.concat([Buffer.from('MGSEC1:'), safeStorage.encryptString(key.trim())]), { mode: 0o600 });
         return { ok: true };
     } catch {
         return { ok: false, error: 'Could not save the key.' };
@@ -2391,7 +2540,13 @@ const readProviderKey = (provider) => {
     const keyPath = getProviderKeyPath(provider);
     if (!existsSync(keyPath)) return null;
     try {
-        return readFileSync(keyPath, 'utf8');
+        const stored = readFileSync(keyPath);
+        const encrypted = stored.subarray(0, 7).toString() === 'MGSEC1:';
+        if (!isSecureStorageAvailable()) return null;
+        if (encrypted) return safeStorage.decryptString(stored.subarray(7));
+        const legacy = stored.toString('utf8');
+        writeFileSync(keyPath, Buffer.concat([Buffer.from('MGSEC1:'), safeStorage.encryptString(legacy)]), { mode: 0o600 });
+        return legacy;
     } catch {
         return null;
     }
@@ -2445,16 +2600,11 @@ ipcMain.handle('delete-prompt-template', (event, id) => {
 });
 
 // --- Settings Export/Import ---
-ipcMain.handle('export-settings', async () => {
+ipcMain.handle('export-settings', async (event) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== event.sender.mainFrame) return { ok: false, error: 'Unauthorized backup request.' };
     try {
-        const allSettings = {};
-        if (db) {
-            const rows = db.prepare('SELECT key, value FROM settings').all();
-            for (const row of rows) {
-                try { allSettings[row.key] = JSON.parse(row.value); }
-                catch { allSettings[row.key] = row.value; }
-            }
-        }
+        if (!db) throw new Error('Database unavailable');
+        const allSettings = Object.fromEntries(db.prepare('SELECT key, value FROM settings').all().filter(row => !/token|secret|api.?key|pin|credential|remoteConfig/i.test(row.key)).map(row => [row.key, (() => { try { return JSON.parse(row.value); } catch { return row.value; } })()]));
         const promptTemplates = readPromptTemplates();
         const providerKeys = {
             copilot: readGitHubModelsToken() ? '***configured***' : null,
@@ -2475,19 +2625,18 @@ ipcMain.handle('export-settings', async () => {
 });
 
 ipcMain.handle('import-settings', async (event, data) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== event.sender.mainFrame) return { ok: false, error: 'Unauthorized restore request.' };
     if (!data || typeof data !== 'object') return { ok: false, error: 'Invalid import data.' };
     try {
-        if (data.settings && typeof data.settings === 'object' && db) {
-            const insert = db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)');
-            const tx = db.transaction((entries) => {
-                for (const [key, value] of entries) {
-                    insert.run(key, typeof value === 'string' ? value : JSON.stringify(value));
-                }
-            });
-            tx(Object.entries(data.settings));
-        }
-        if (data.promptTemplates) {
-            writePromptTemplates(data.promptTemplates);
+        if (!db || ![1, 2].includes(data.version) || !data.settings || typeof data.settings !== 'object' || Array.isArray(data.settings)) throw new Error('Invalid workspace backup');
+        const rows = Object.entries(data.settings).filter(([key]) => /^[a-zA-Z0-9_.-]{1,128}$/.test(key) && !/token|secret|api.?key|pin|credential|remoteConfig/i.test(key));
+        if (JSON.stringify(rows).length > 50 * 1024 * 1024) throw new Error('Backup too large');
+        const backupPath = path.join(app.getPath('userData'), 'pre-restore-' + Date.now() + '.sqlite');
+        await db.backup(backupPath);
+        const stmt = db.prepare('INSERT OR REPLACE INTO settings (key,value) VALUES (?,?)');
+        db.transaction(() => { for (const [key,value] of rows) stmt.run(key, typeof value === 'string' ? value : JSON.stringify(value)); })();
+        if (Array.isArray(data.promptTemplates)) {
+            writePromptTemplates(data.promptTemplates.filter(item => item && typeof item.id === 'string' && typeof item.name === 'string' && typeof item.prompt === 'string'));
         }
         return { ok: true };
     } catch (err) {
@@ -2781,14 +2930,14 @@ let bibleWindowDisplayId = null;
 let bibleWindowOwnerId = null;
 let bibleTimerRestore = null;
 let scheduledVideoTimerRestore = null;
-const virtualCameraController = createVirtualCameraController({
+virtualCameraController = createVirtualCameraController({
     helperPath: path.join(__dirname, 'public', 'virtual-camera', 'MediaGuyVirtualCamera.exe'),
     sourceDllPath: path.join(__dirname, 'public', 'virtual-camera', 'SimpleMediaSource.dll'),
     sourceClsid: '{9812588D-5CE9-4E4C-ABC1-049138D10DCE}',
     getOutputWindow: () => {
         if (bibleWindow && !bibleWindow.isDestroyed()) return bibleWindow;
         if (secondWindow && !secondWindow.isDestroyed()) return secondWindow;
-        return mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+        return null;
     },
 });
 function isTimerWindowOpenOnDisplay(displayId) {
@@ -2827,11 +2976,11 @@ function closeDisplayModules(displayId, except = null) {
 function restoreTimerAfterBibleClose(displayId) {
     const replacement = consumeTimerDisplayReplacement(bibleTimerRestore, displayId);
     bibleTimerRestore = null;
-    if (!replacement) return;
+    if (quitting || !replacement) return;
 
     if (replacement.window && !replacement.window.isDestroyed()) {
         replacement.window.webContents.send('display-handoff', 'timer');
-        setDisplayOutput(displayId, { kind: 'timer', status: 'live', message: '' });
+        setDisplayOutput(displayId, { kind: 'timer', status: 'live', message: '', ownerId: replacement.window.outputOwnerId });
         return;
     }
 
@@ -2853,17 +3002,27 @@ function openBibleProjectionWindow(displayId, { allowReplace = false, kind = 'bi
         setDisplayOutput(displayId, { kind, status: 'error', message: 'The selected Bible/Songs display is unavailable.' });
         return { ok: false, message: 'The selected Bible/Songs display is unavailable.' };
     }
-    const timerWindow = kind === 'video' ? null : getTimerWindowOnDisplay(targetDisplay.id);
+    if (bibleWindow && !bibleWindow.isDestroyed() && bibleWindowDisplayId !== targetDisplay.id && bibleTimerRestore?.window === bibleWindow) {
+        bibleWindow.webContents.send('display-handoff', 'timer');
+        setDisplayOutput(bibleWindowDisplayId, { kind: 'timer', status: 'live', message: '', ownerId: bibleWindow.outputOwnerId });
+        bibleWindow = null; bibleWindowDisplayId = null; bibleWindowOwnerId = null; bibleTimerRestore = null;
+    }
+    let timerWindow = getTimerWindowOnDisplay(targetDisplay.id);
+    if (!timerWindow && shouldRestoreAssignedTimer(targetDisplay.id, localDisplayState.timerDisplayId, localDisplayState.timer)) {
+        const opened = openTimerWindow(targetDisplay, false, { allowReplace: true });
+        if (opened.ok) timerWindow = getTimerWindowOnDisplay(targetDisplay.id);
+    }
     bibleTimerRestore = timerWindow
         ? { ...captureTimerDisplayReplacement(targetDisplay.id, true), window: timerWindow }
         : null;
-    const ownerId = bibleWindowOwnerId || crypto.randomUUID();
+    const ownerId = timerWindow?.outputOwnerId || bibleWindowOwnerId || crypto.randomUUID();
     bibleWindowOwnerId = ownerId;
     setDisplayOutput(targetDisplay.id, { kind, status: 'opening', message: '', ownerId });
     if (timerWindow) {
         bibleWindow = timerWindow;
         bibleWindowDisplayId = targetDisplay.id;
         timerWindow.webContents.send('display-handoff', 'bible');
+        timerWindow.show();
         setDisplayOutput(targetDisplay.id, { kind, status: 'live', message: '', ownerId });
         return { ok: true };
     }
@@ -2897,8 +3056,7 @@ function openBibleProjectionWindow(displayId, { allowReplace = false, kind = 'bi
             frame: false,
             skipTaskbar: true,
             title: 'Bible Projection',
-            transparent: true,
-            backgroundColor: '#00000000',
+            backgroundColor: '#000000',
             webPreferences: {
                 nodeIntegration: false,
                 contextIsolation: true,
@@ -2930,7 +3088,8 @@ function openBibleProjectionWindow(displayId, { allowReplace = false, kind = 'bi
 
     const projectionWindow = bibleWindow;
     const projectionDisplayId = targetDisplay.id;
-    projectionWindow.once('did-fail-load', (errorCode, errorDescription) => {
+    projectionWindow.webContents.on('did-fail-load', (_event, errorCode, errorDescription, _url, isMainFrame) => {
+        if (!isMainFrame || errorCode === -3) return;
         setDisplayOutput(projectionDisplayId, {
             kind,
             status: 'error',
@@ -2938,7 +3097,7 @@ function openBibleProjectionWindow(displayId, { allowReplace = false, kind = 'bi
         });
         publishDisplayUnavailable('bible-projection-display-unavailable', errorDescription || 'The Bible/Songs display failed to load.');
     });
-    projectionWindow.once('ready-to-show', () => {
+    projectionWindow.webContents.once('did-finish-load', () => {
         const current = displayOutputState.outputs[String(projectionDisplayId)];
         setDisplayOutput(projectionDisplayId, { kind: current?.kind || kind, status: 'live', message: current?.message || '' });
     });
@@ -2958,9 +3117,10 @@ function openBibleProjectionWindow(displayId, { allowReplace = false, kind = 'bi
 }
 
 ipcMain.handle('open-bible-projection', (event, displayId, options = {}) => {
+    if (!isOperator(event)) return { ok: false, message: 'Unauthorized output request.' };
+    const kind = typeof options?.kind === 'string' && ['bible', 'song', 'video'].includes(options.kind) ? options.kind : 'bible';
     try {
         const allowReplace = Boolean(options && options.allowReplace === true);
-        const kind = typeof options?.kind === 'string' && ['bible', 'song', 'video'].includes(options.kind) ? options.kind : 'bible';
         const result = openBibleProjectionWindow(displayId, { allowReplace, kind });
         if (!result.ok) {
             publishDisplayUnavailable('bible-projection-display-unavailable', result.message);
@@ -2975,8 +3135,32 @@ ipcMain.handle('open-bible-projection', (event, displayId, options = {}) => {
 });
 
 ipcMain.handle('display-output-state', () => ({ ...displayOutputState }));
+let confidenceWindow = null;
+ipcMain.handle('open-confidence-monitor', event => {
+    if (!isOperator(event)) return { ok: false };
+    if (confidenceWindow && !confidenceWindow.isDestroyed()) { confidenceWindow.show(); confidenceWindow.focus(); return { ok: true }; }
+    confidenceWindow = new BrowserWindow({ width: 800, height: 450, minWidth: 400, minHeight: 240, title: 'MediaGuy Stage Confidence', autoHideMenuBar: true, backgroundColor: '#020617', webPreferences: { nodeIntegration: false, contextIsolation: true, preload: path.join(__dirname, 'preload.js') } });
+    confidenceWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    confidenceWindow.loadURL(url.format({ pathname: path.join(__dirname, 'public', 'index.html'), protocol: 'file:', slashes: true, hash: '/confidence' }));
+    confidenceWindow.on('closed', () => { confidenceWindow = null; });
+    return { ok: true };
+});
+ipcMain.handle('get-output-context', event => {
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (!win || win === mainWindow) return { displayId: null, route: 'timer' };
+    const displayId = win === bibleWindow ? bibleWindowDisplayId : win === secondWindow ? secondWindowDisplayId : win.displayId;
+    return { displayId: displayId ?? null, route: win === bibleWindow ? 'bible' : 'timer' };
+});
+let projectionScene = null;
+ipcMain.on('projection-scene', (event, scene) => {
+    if (event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame || (scene !== null && (typeof scene !== 'object' || JSON.stringify(scene).length > 2000000))) return;
+    projectionScene = scene;
+    broadcastToLocalWindows('projection-scene', scene);
+});
+ipcMain.handle('get-projection-scene', () => projectionScene);
 
 ipcMain.handle('open-scheduled-video-projection', (event, displayId, playbackId) => {
+    if (!isOperator(event)) return { ok: false, message: 'Unauthorized output request.' };
     if (typeof playbackId !== 'string' || !playbackId) {
         return { ok: false, message: 'The scheduled video cue is invalid.' };
     }
@@ -3043,7 +3227,8 @@ ipcMain.handle('stop-scheduled-video-projection', (event, playbackId) => {
     }
 });
 
-ipcMain.handle('close-bible-projection', () => {
+ipcMain.handle('close-bible-projection', event => {
+    if (!isOperator(event) && (!bibleWindow || event.sender !== bibleWindow.webContents || event.senderFrame !== event.sender.mainFrame)) return { ok: false, message: 'Unauthorized projection request.' };
     const displayId = bibleWindowDisplayId;
     const ownerId = bibleWindowOwnerId;
     const hasTimerReplacement = Boolean(bibleTimerRestore?.window);
@@ -3056,14 +3241,20 @@ ipcMain.handle('close-bible-projection', () => {
     if (scheduledVideoTimerRestore?.displayId === displayId) scheduledVideoTimerRestore = null;
     if (displayId !== null) clearDisplayOutput(displayId, ['bible', 'song', 'video'], ownerId);
     restoreTimerAfterBibleClose(displayId);
-    if (hasTimerReplacement && mainWindow && !mainWindow.isDestroyed()) {
+    if (!quitting && displayId !== null && !getTimerWindowOnDisplay(displayId) && shouldRestoreAssignedTimer(displayId, localDisplayState.timerDisplayId, localDisplayState.timer)) {
+        const target = getSecondaryDisplays().find(item => item.id === displayId);
+        if (target) openTimerWindow(target, false, { allowReplace: true });
+    }
+    projectionScene = null;
+    if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send('bible-projection-closed');
+        if (!mainWindow.isFocused()) mainWindow.focus();
     }
     return { ok: true };
 });
 
-ipcMain.handle('virtual-camera-start', () => virtualCameraController.start());
-ipcMain.handle('virtual-camera-stop', () => virtualCameraController.stop());
+ipcMain.handle('virtual-camera-start', event => isOperator(event) ? virtualCameraController.start() : { ok: false, running: false });
+ipcMain.handle('virtual-camera-stop', event => isOperator(event) ? virtualCameraController.stop() : { ok: false, running: false });
 ipcMain.handle('virtual-camera-status', () => virtualCameraController.status());
 
 ipcMain.on('navigate-bible-projection', (event, direction) => {
@@ -3079,6 +3270,7 @@ ipcMain.on('type-bible-projection-key', (event, key) => {
 });
 
 ipcMain.handle('open-timer-display', (event, displayId, startupSplash, options = {}) => {
+    if (!isOperator(event)) return { ok: false, message: 'Unauthorized output request.' };
     try {
         const targetDisplay = screen.getAllDisplays().find(d => d.id === displayId);
         if (!targetDisplay || targetDisplay.id === screen.getPrimaryDisplay().id) {
@@ -3097,7 +3289,8 @@ ipcMain.handle('open-timer-display', (event, displayId, startupSplash, options =
     }
 });
 
-ipcMain.handle('close-timer-display', () => {
+ipcMain.handle('close-timer-display', event => {
+    if (!isOperator(event)) return { ok: false, message: 'Unauthorized output request.' };
     const displayId = secondWindowDisplayId;
     const ownerId = secondWindowOwnerId;
     if (secondWindow && !secondWindow.isDestroyed()) secondWindow.close();
@@ -3260,9 +3453,30 @@ let localDisplayState = {};
 
 const isLocalSender = (event) => BrowserWindow.getAllWindows().some(window => !window.isDestroyed() && window.webContents.id === event.sender.id);
 
+ipcMain.on('media-relay', (event, message) => {
+    if (!isLocalSender(event) || event.senderFrame !== event.sender.mainFrame || !message || typeof message !== 'object') return;
+    if (typeof message.requestId !== 'string' || message.requestId.length > 80 || typeof message.sourceId !== 'string' || message.sourceId.length > 200 || JSON.stringify(message).length > 65536) return;
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    const host = mainWindow.webContents;
+    if (event.sender === host) {
+        if (!['answer', 'unavailable', 'candidate'].includes(message.type)) return;
+        const target = BrowserWindow.getAllWindows().find(win => !win.isDestroyed() && win.webContents.id === message.target && win.webContents !== host);
+        if (target) target.webContents.send('media-relay', { ...message, from: host.id });
+    } else if (['offer', 'close', 'quality', 'candidate'].includes(message.type)) {
+        if(message.type==='quality' && (!message.quality || ![message.quality.width,message.quality.height,message.quality.fps].every(Number.isFinite))) return;
+        host.send('media-relay', { ...message, from: event.sender.id });
+    }
+});
+
+const confidencePayload = state => Object.fromEntries(Object.entries(state).filter(([key]) => ['timer','timerDeadline','extraTime','nextProgram','clock','alert','auto'].includes(key)));
 const broadcastToLocalWindows = (channel, payload) => {
     BrowserWindow.getAllWindows().forEach(window => {
-        if (!window.isDestroyed()) window.webContents.send(channel, payload);
+        if (window.isDestroyed()) return;
+        if (window === confidenceWindow) {
+            if (channel !== 'local-display-state') return;
+            const filtered = confidencePayload(payload);
+            if (Object.keys(filtered).length) window.webContents.send(channel, filtered);
+        } else window.webContents.send(channel, payload);
     });
 };
 
@@ -3279,7 +3493,7 @@ remoteServer.setHandlers({
     },
     onSignal: (signal) => {
         if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('remote-signal', signal);
-        broadcastToLocalWindows('local-signal', signal);
+        if (signal.payload?.type !== 'video-frame' && signal.payload?.type !== 'audio-frame') broadcastToLocalWindows('local-signal', signal);
     },
 });
 
@@ -3418,6 +3632,12 @@ const startCloudflareTunnel = () => {
     return cloudflaredStartPromise;
 };
 
+ipcMain.handle('youtube-player-url', async event => {
+    if (!isLocalSender(event) || event.senderFrame !== event.sender.mainFrame || !event.sender.getURL().startsWith('file://')) return '';
+    try { return await youtubePlayerServer.start(); }
+    catch { return ''; }
+});
+
 ipcMain.handle('remote-tunnel-start', () => startCloudflareTunnel());
 ipcMain.handle('remote-tunnel-stop', () => ({ ok: true, ...stopCloudflareTunnel() }));
 ipcMain.handle('remote-tunnel-status', () => ({ ...cloudflareTunnelState }));
@@ -3440,7 +3660,8 @@ ipcMain.handle('remote-server-start', async () => {
     }
 });
 
-ipcMain.handle('remote-https-start', async () => {
+ipcMain.handle('remote-https-start', async (event, options) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== event.sender.mainFrame) return {ok:false,error:'Only the MediaGuy operator can change camera security.'};
     const config = readRemoteConfig();
     try {
         const status = remoteServer.status();
@@ -3458,13 +3679,35 @@ ipcMain.handle('remote-https-start', async () => {
                 cameraInviteToken: httpResult.cameraInviteToken,
             });
         }
-        const certificate = await ensureLocalHttpsCertificate(app.getPath('userData'), getLanAddresses());
+        let certificate;
+        let hostname = '';
+        if (options?.trusted) {
+            hostname = normalizeTrustedHostname(options.hostname);
+            let saved = config.trustedLan;
+            if (options.importFiles || !saved || saved.hostname !== hostname) {
+                const certFile = await dialog.showOpenDialog(mainWindow,{title:'Select the public certificate full chain (PEM)',properties:['openFile'],filters:[{name:'Certificate',extensions:['pem','crt','cer']}]});
+                if (certFile.canceled) throw new Error('Certificate selection cancelled.');
+                const keyFile = await dialog.showOpenDialog(mainWindow,{title:'Select the matching private key (PEM)',properties:['openFile'],filters:[{name:'Private key',extensions:['pem','key']}]});
+                if (keyFile.canceled) throw new Error('Private key selection cancelled.');
+                saved = { hostname, certPath:certFile.filePaths[0], keyPath:keyFile.filePaths[0] };
+            }
+            const trusted = await prepareTrustedLan(saved,getLanAddresses());
+            certificate = {serverKey:trusted.key, serverCert:trusted.cert};
+            saveRemoteConfig({trustedLan:saved});
+        } else {
+            certificate = await ensureLocalHttpsCertificate(app.getPath('userData'), getLanAddresses());
+        }
+        const activeHttps = remoteServer.status();
+        const leafFingerprint = new crypto.X509Certificate(certificate.serverCert).fingerprint256;
+        if(activeHttps.httpsRunning && activeHttps.certificateDetails?.leafFingerprint===leafFingerprint && Boolean(activeHttps.trustedLanUrl)===Boolean(hostname) && (!hostname || new URL(activeHttps.trustedLanUrl).hostname===hostname)) return {ok:true,...activeHttps};
+        remoteServer.stopHttps();
         const result = await remoteServer.startHttps({
             directory: path.join(__dirname, 'public'),
             port: config.httpsPort,
             key: certificate.serverKey,
             cert: certificate.serverCert,
             caCertDer: certificate.caDer,
+            hostname,
         });
         saveRemoteConfig({ httpsPort: result.httpsPort });
         return { ok: true, ...result };
@@ -3500,14 +3743,15 @@ ipcMain.handle('remote-server-set-pin', (event, pin) => {
 
 ipcMain.on('remote-publish-state', (event, partial) => {
     if (!partial || typeof partial !== 'object' || Array.isArray(partial)) return;
-    if (isLocalSender(event)) {
+    if (mainWindow && event.sender === mainWindow.webContents && event.senderFrame === event.sender.mainFrame) {
         localDisplayState = { ...localDisplayState, ...partial };
-        broadcastToLocalWindows('local-display-state', localDisplayState);
+        const { transcribe, songs, programs, categories, ...displayPatch } = partial;
+        if (Object.keys(displayPatch).length) broadcastToLocalWindows('local-display-state', displayPatch);
         remoteServer.publish(partial);
     }
 });
 
-ipcMain.handle('local-display-state', () => localDisplayState);
+ipcMain.handle('local-display-state', event => { const { transcribe, songs, programs, categories, ...displayState } = localDisplayState; return BrowserWindow.fromWebContents(event.sender) === confidenceWindow ? confidencePayload(displayState) : displayState; });
 
 ipcMain.on('remote-send-signal', (event, target, payload) => {
     if (isLocalSender(event)) remoteServer.sendSignal(target, payload);

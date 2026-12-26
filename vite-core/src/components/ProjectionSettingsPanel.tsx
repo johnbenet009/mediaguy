@@ -1,3 +1,4 @@
+import { ProjectionThemeStudio } from './ProjectionThemeStudio';
 import React, { useEffect, useState, type ReactNode } from 'react';
 import { X, Settings2, RotateCcw, Bold, Italic, Type, Ruler, Palette, Layers, Sparkles, Move, BookOpen, Eye, Square, type LucideIcon } from 'lucide-react';
 import { DEFAULT_PROJECTION_SETTINGS, projectionFontStack, textBoxBackground, type ProjectionSettings } from './projectionSettings';
@@ -85,8 +86,31 @@ export const ProjectionSettingsPanel: React.FC<Props> = ({ settings, onChange, o
 
   const previewShadow = settings.textShadow ? '0 2px 6px rgba(0,0,0,0.45)' : 'none';
 
+  const chooseBackground = async (type: 'image' | 'video') => {
+    try {
+      const files = await window.electronAPI?.selectCameraMedia?.(type);
+      if (files?.[0]) onChange(type === 'image' ? { backgroundType: 'image', bgImage: files[0].src } : { backgroundType: 'video', bgVideo: files[0].src });
+    } catch (error) { console.error('Could not import background', error); }
+  };
+
   const groups = (
     <>
+      <ProjectionThemeStudio settings={settings} onChange={onChange} />
+      <Group title="Background" subtitle="Follow mixer or select an independent background" icon={Layers} chipCls="border-cyan-800 bg-cyan-950 text-cyan-300" titleCls="text-cyan-300">
+        <select aria-label="Background source" className={selectCls} value={settings.backgroundType} onChange={event => onChange({ backgroundType: event.target.value as ProjectionSettings['backgroundType'] })}>
+          <option value="mixer">Follow live mixer</option><option value="color">Solid color</option><option value="image">Image</option><option value="video">Video</option><option value="transparent">Transparent layer</option>
+          {settings.backgroundType === 'camera' && <option value="camera">Legacy camera</option>}
+        </select>
+        <ColorRow label="Background color" value={settings.bgColor} onChange={value => onChange({ bgColor: value })} />
+        <div className="flex gap-2"><button type="button" className="rounded border border-slate-700 px-3 py-2 text-xs text-white" onClick={() => void chooseBackground('image')}>Choose image</button><button type="button" className="rounded border border-slate-700 px-3 py-2 text-xs text-white" onClick={() => void chooseBackground('video')}>Choose video</button></div>
+        <SliderRow label="Background dimming" display={`${settings.bgDim}%`} min={0} max={90} step={5} value={settings.bgDim} accentCls="accent-cyan-500" onChange={value => onChange({ bgDim: value })} />
+      </Group>
+      <Group title="Timer style" icon={Ruler} chipCls="border-blue-800 bg-blue-950 text-blue-300" titleCls="text-blue-300">
+        <ColorRow label="Running" value={settings.timerNormalColor} onChange={value => onChange({ timerNormalColor: value })} />
+        <ColorRow label="Warning" value={settings.timerWarningColor} onChange={value => onChange({ timerWarningColor: value })} />
+        <ColorRow label="Critical" value={settings.timerCriticalColor} onChange={value => onChange({ timerCriticalColor: value })} />
+        {toggle('reducedMotion', 'Reduce timer flashing')}
+      </Group>
       <div className="min-w-0 overflow-hidden rounded-xl border border-slate-800" aria-hidden="true">
         <div
           className="flex h-[86px] flex-col items-center justify-center gap-1 px-4 text-center transition-all duration-300"
@@ -128,6 +152,7 @@ export const ProjectionSettingsPanel: React.FC<Props> = ({ settings, onChange, o
       </Group>
 
       <Group title="Size & Spacing" subtitle="How big the words look" icon={Ruler} chipCls="border-blue-800/70 bg-blue-950/70 text-blue-300" titleCls="text-blue-300">
+        <SliderRow label="Safe area" display={`${settings.safeMargin}%`} min={2} max={15} step={1} value={settings.safeMargin} accentCls="accent-cyan-500" onChange={value => onChange({ safeMargin: value })} />
         <SliderRow label="Text size" display={`${settings.fontScale}%`} min={50} max={160} step={5} value={settings.fontScale} accentCls="accent-blue-500" onChange={value => onChange({ fontScale: value })} />
         <SliderRow label="Line spacing" display={settings.lineSpacing.toFixed(2)} min={1} max={2} step={0.05} value={settings.lineSpacing} accentCls="accent-sky-400" onChange={value => onChange({ lineSpacing: value })} />
       </Group>
@@ -233,7 +258,7 @@ export const ProjectionSettingsPanel: React.FC<Props> = ({ settings, onChange, o
       <div className="p-4">
         <p className="mb-3 flex items-center gap-2 rounded-lg border border-violet-900/70 bg-violet-950/30 px-3 py-2 text-[11px] leading-relaxed text-violet-200/90">
           <Settings2 size={13} className="shrink-0" />
-          Display backgrounds are controlled by the live Program feed in Display &amp; Background.
+          Choose a shared background or follow the live Program feed.
           <button type="button" onClick={() => onChange({ ...DEFAULT_PROJECTION_SETTINGS })} title="Reset to defaults" className="ml-auto inline-flex shrink-0 items-center gap-1 rounded-md border border-violet-800 bg-violet-950 px-2 py-1 text-[10px] font-bold text-violet-200 transition hover:bg-violet-900">
             <RotateCcw size={11} /> Reset style
           </button>
@@ -253,7 +278,7 @@ export const ProjectionSettingsPanel: React.FC<Props> = ({ settings, onChange, o
         </div>
       </div>
       <div className="flex-1 overflow-y-auto custom-scrollbar p-4 space-y-3">
-        <p className="text-[11px] leading-relaxed text-gray-500">Display backgrounds are controlled by the live Program feed in Display &amp; Background.</p>
+        <p className="text-[11px] leading-relaxed text-gray-500">Choose a shared background or follow the live Program feed.</p>
         {groups}
       </div>
     </div>

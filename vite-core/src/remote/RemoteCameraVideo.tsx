@@ -1,7 +1,11 @@
+import { YouTubePipPlayer } from '../components/YouTubePipPlayer';
+import { parseYouTubeSource } from '../components/youtubeSource.js';
+import { matchesYouTubeCue } from '../components/youtubePlayback.js';
+import { ReadyTransition } from '../components/ReadyTransition';
+import { useLocalMediaStream } from '../components/localMediaRelay';
 import { useEffect, useRef, useState } from 'react';
 import type { RemoteConnection } from './useRemoteState';
 import { MediaSourceVideo } from '../components/MediaSourceVideo';
-import { DEFAULT_DISPLAY_BACKGROUND_COLOR } from '../components/projectionSettings';
 import { getPipCameraFrame } from './pipFrame';
 
 const transitionNames: Record<string, string> = {
@@ -11,67 +15,53 @@ const transitionNames: Record<string, string> = {
 };
 
 export function RemoteCameraVideo({ conn, enabled, className = '', programVisible = true }: { conn: RemoteConnection; enabled: boolean; className?: string; programVisible?: boolean }) {
-	const [stream, setStream] = useState<MediaStream | null>(null);
+	const [streamState, setStream] = useState<{id: string; media: MediaStream} | null>(null);
 	const [devicePipStreams, setDevicePipStreams] = useState<Record<string, MediaStream>>({});
 	const [devicePipErrors, setDevicePipErrors] = useState<Record<string, string>>({});
-	const [frameSrc, setFrameSrc] = useState<string>('');
+	const [frameState, setFrameSrc] = useState<{id: string; src: string} | null>(null);
 	const peerRef = useRef<RTCPeerConnection | null>(null);
 	const candidatesRef = useRef<RTCIceCandidateInit[]>([]);
 	const { sendSignal, onSignal, clientId } = conn;
 	const cameraId = conn.state.cameraMixer?.programId;
+	const stream = streamState?.id === cameraId ? streamState?.media || null : null;
+	const frameSrc = frameState?.id === cameraId ? frameState?.src || '' : '';
 		const programRevision = conn.state.cameraMixer?.programRevision || 0;
 	const programSourceType = conn.state.cameraMixer?.programSourceType || 'remote';
 	const localDeviceId = conn.state.cameraMixer?.localDeviceId;
-	const solidColor = conn.state.cameraMixer?.programSolidColor || conn.state.cameraMixer?.solidColor || DEFAULT_DISPLAY_BACKGROUND_COLOR;
+	const solidColor = conn.state.cameraMixer?.programSolidColor || conn.state.cameraMixer?.solidColor || '#000000';
 	const transition = conn.state.cameraMixer?.transition || 'cut';
 	const cameraTransforms = conn.state.cameraMixer?.cameraTransforms || {};
+	const cameraDigitalZoom = conn.state.cameraMixer?.cameraDigitalZoom || {};
+	const zoomFor = (key: string) => {const value = cameraDigitalZoom[key];return Number.isFinite(value) ? Math.max(1,Math.min(3,value)) : 1;};
 	const pipSources = conn.state.cameraMixer?.pipSources || [];
 	const devicePipKey = JSON.stringify([...new Set(pipSources.filter(source => source.sourceType === 'device' && source.deviceId).map(source => source.deviceId as string))]);
 	const mediaSources = conn.state.cameraMixer?.mediaSources || [];
 	const programMediaId = conn.state.cameraMixer?.programMediaId;
 	const mediaSource = mediaSources.find(source => source.id === programMediaId);
+	const youtubeUrl=mediaSource?.items[mediaSource.activeIndex]?.src || '';
+	const isYoutube=programSourceType==='video'&&Boolean(parseYouTubeSource(youtubeUrl));
+	const youtubePlayback=conn.state.cameraMixer?.youtubePlayback;
+	const cue=mediaSource&&matchesYouTubeCue(youtubePlayback,mediaSource.id,youtubeUrl)?youtubePlayback:null;
 	const cameraFrame = conn.state.cameraFrame;
 	const cameraFrames = conn.state.cameraFrames || {};
 	const relayedFrame = cameraFrame && cameraFrame.cameraId === cameraId
 		? `data:image/jpeg;base64,${cameraFrame.frame}`
 		: '';
 	const programRelayFrame = programSourceType === 'remote' && cameraId
-		? cameraFrames[`program:${cameraId}`] || ''
+		? cameraFrames[cameraId] || cameraFrames[`program:${cameraId}`] || ''
 		: programSourceType === 'device' && localDeviceId
 			? cameraFrames[`program:device:${localDeviceId}`] || ''
 			: '';
+	const isLocalOutput = Boolean(window.electronAPI?.mediaRelay);
+	const localStream = useLocalMediaStream(programSourceType === 'device' && localDeviceId ? `device:${localDeviceId}` : cameraId || '', enabled && programVisible && isLocalOutput && ['device', 'remote'].includes(programSourceType));
+	const visibleStream = localStream || stream;
 	const audioMuted = conn.state.cameraMixer?.audioMuted ?? true;
 	const audioRef = useRef<HTMLAudioElement>(null);
-	const outputVideoRef = useRef<HTMLVideoElement | null>(null);
-	const outputImageRef = useRef<HTMLImageElement | null>(null);
-	const outgoingFrameRef = useRef('');
-	const previousSourceRef = useRef<string | null>(null);
-	const [outgoingFrame, setOutgoingFrame] = useState('');
-
-	useEffect(() => {
-		const interval = window.setInterval(() => {
-			const video = outputVideoRef.current;
-			const image = outputImageRef.current;
-			try {
-				const canvas = document.createElement('canvas');
-				if (video && video.readyState >= 2) {
-					canvas.width = video.videoWidth;
-					canvas.height = video.videoHeight;
-					canvas.getContext('2d')?.drawImage(video, 0, 0);
-				} else if (image?.complete && image.naturalWidth > 0) {
-					canvas.width = image.naturalWidth;
-					canvas.height = image.naturalHeight;
-					canvas.getContext('2d')?.drawImage(image, 0, 0);
-				}
-				if (canvas.width && canvas.height) outgoingFrameRef.current = canvas.toDataURL('image/jpeg', 0.8);
-			} catch { /* Keep the last frame if capture is temporarily unavailable. */ }
-		}, 250);
-		return () => window.clearInterval(interval);
-	}, []);
+	
 
 	useEffect(() => {
 		const deviceIds = JSON.parse(devicePipKey) as string[];
-		if (!enabled || deviceIds.length === 0) {
+		if (!enabled || isLocalOutput || deviceIds.length === 0) {
 			setDevicePipStreams({});
 			setDevicePipErrors({});
 			return;
@@ -104,32 +94,34 @@ export function RemoteCameraVideo({ conn, enabled, className = '', programVisibl
 		});
 		return () => {
 			active = false;
-			Object.entries(openedStreams).forEach(([deviceId, openedStream]) => {
+			Object.values(openedStreams).forEach(openedStream => {
 				openedStream.getTracks().forEach(track => track.stop());
 			});
 		};
-	}, [enabled, devicePipKey, programSourceType, localDeviceId]);
+	}, [enabled, devicePipKey, programSourceType, localDeviceId, isLocalOutput]);
 
 	useEffect(() => {
-		if (!enabled || !programVisible || programSourceType === 'device' || !cameraId || !clientId) {
+		if (!enabled || isLocalOutput || !programVisible || programSourceType !== 'remote' || !cameraId || !clientId) {
 			peerRef.current?.close();
 			peerRef.current = null;
 			setStream(null);
-			setFrameSrc('');
+			setFrameSrc(null);
 			return;
 		}
 		let alive = true;
+		candidatesRef.current = [];
 		const peer = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
 		const receivedStream = new MediaStream();
 		peerRef.current = peer;
 		peer.ontrack = event => {
 			if (!alive) return;
 			const nextStream = event.streams[0] || receivedStream;
-			if (!event.streams[0] && !nextStream.getTracks().includes(event.track)) nextStream.addTrack(event.track);
-			setStream(nextStream);
+			if (!receivedStream.getTracks().includes(event.track)) receivedStream.addTrack(event.track);
+			setStream({id:cameraId, media:nextStream});
 		};
 		peer.onconnectionstatechange = () => {
 			if (alive && ['failed', 'disconnected', 'closed'].includes(peer.connectionState)) setStream(null);
+			if (alive && peer.connectionState === 'connected' && receivedStream.getTracks().length) setStream({id:cameraId,media:receivedStream});
 		};
 		peer.onicecandidate = event => {
 			if (event.candidate) sendSignal(cameraId, { type: 'candidate', candidate: event.candidate.toJSON() });
@@ -137,7 +129,7 @@ export function RemoteCameraVideo({ conn, enabled, className = '', programVisibl
 		const stopListening = onSignal(async ({ from, payload }) => {
 			if (from !== cameraId) return;
 			if (payload.type === 'video-frame' && typeof payload.frame === 'string') {
-				setFrameSrc(`data:image/jpeg;base64,${payload.frame}`);
+				if(peer.connectionState !== 'connected') {setStream(null);setFrameSrc({id:cameraId,src:`data:image/jpeg;base64,${payload.frame}`});}
 				return;
 			}
 			if (peerRef.current !== peer) return;
@@ -158,32 +150,34 @@ export function RemoteCameraVideo({ conn, enabled, className = '', programVisibl
 		return () => {
 			alive = false;
 			stopListening();
+			sendSignal(cameraId, {type:'disconnect'});
 			peer.close();
 			if (peerRef.current === peer) peerRef.current = null;
 			setStream(null);
-			setFrameSrc('');
+			setFrameSrc(null);
 		};
-	}, [enabled, programVisible, programSourceType, cameraId, clientId, sendSignal, onSignal]);
+	}, [enabled, programVisible, programSourceType, cameraId, clientId, sendSignal, onSignal, isLocalOutput]);
 
 	useEffect(() => {
-		if (audioRef.current) audioRef.current.srcObject = stream;
-	}, [stream]);
+		if (audioRef.current) audioRef.current.srcObject = visibleStream;
+	}, [visibleStream]);
 
 	const sourceId = programSourceType === 'device'
 		? localDeviceId
 		: programSourceType === 'color'
 			? 'solid-color'
-			: programSourceType === 'network'
+			: ['network', 'image', 'video'].includes(programSourceType)
 				? programMediaId
 				: cameraId;
-	const sourceKey = `${programSourceType}:${sourceId}:${programRevision}`;
+	const sourceKey = `${programSourceType}:${sourceId}:${programRevision}:${mediaSource?.items[mediaSource.activeIndex]?.src || ''}:${programSourceType === 'color' ? solidColor : ''}`;
 	const transform = cameraTransforms[conn.state.cameraMixer?.programCameraKey || sourceId || ''] || { rotation: 0, flipX: false, flipY: false };
-	const transformStyle = { transform: `scaleX(${transform.flipX ? -1 : 1}) scaleY(${transform.flipY ? -1 : 1}) rotate(${transform.rotation}deg)` };
+	const transformStyle = { transform: `scaleX(${transform.flipX ? -1 : 1}) scaleY(${transform.flipY ? -1 : 1}) rotate(${transform.rotation}deg) scale(${zoomFor(conn.state.cameraMixer?.programCameraKey || sourceId || '')})` };
 	const animationName = transitionNames[transition];
 	const renderPipFeed = (pip: typeof pipSources[number]) => {
 		const pipTransform = cameraTransforms[pip.transformKey || pip.id] || { rotation: 0, flipX: false, flipY: false };
-		const pipStyle = { transform: `scaleX(${pipTransform.flipX ? -1 : 1}) scaleY(${pipTransform.flipY ? -1 : 1}) rotate(${pipTransform.rotation}deg)` };
+		const pipStyle = { transform: `scaleX(${pipTransform.flipX ? -1 : 1}) scaleY(${pipTransform.flipY ? -1 : 1}) rotate(${pipTransform.rotation}deg) scale(${zoomFor(pip.transformKey || pip.id)})` };
 		const pipFrame = getPipCameraFrame(cameraFrames, pip.sourceType, pip.cameraId, pip.deviceId);
+		if (isLocalOutput && (pip.sourceType === 'remote' || pip.sourceType === 'device')) return <LocalPip sourceId={pip.sourceType === 'device' ? `device:${pip.deviceId}` : pip.cameraId || ''} fallback={pipFrame} style={pipStyle} />;
 		if (pip.sourceType === 'remote' && pipFrame) return <img src={pipFrame} alt="PiP camera feed" style={pipStyle} className="absolute inset-0 h-full w-full object-cover" />;
 		if (pip.sourceType === 'device') {
 			const pipStream = pip.deviceId ? devicePipStreams[pip.deviceId] : null;
@@ -194,58 +188,48 @@ export function RemoteCameraVideo({ conn, enabled, className = '', programVisibl
 		if ((pip.sourceType === 'image' || pip.sourceType === 'video') && pip.mediaId) {
 			const media = mediaSources.find(source => source.id === pip.mediaId);
 			if (media?.type === 'image') return <img src={media.items[media.activeIndex]?.src} alt={media.name} className="absolute inset-0 h-full w-full object-cover" />;
-			if (media?.type === 'video') return <MediaSourceVideo source={media} mutedOverride className="absolute inset-0 h-full w-full" />;
+			if (media?.type === 'video') {
+                const url=media.items[media.activeIndex]?.src;
+                if(url&&parseYouTubeSource(url)){
+                    const mainCue=isYoutube&&media.id===programMediaId&&matchesYouTubeCue(youtubePlayback,media.id,url)?youtubePlayback:null;
+                    const pipCue=conn.state.cameraMixer?.pipYoutubePlayback?.[pip.id];
+                    return <YouTubePipPlayer source={media} url={url} mode="output" muted cue={mainCue||(matchesYouTubeCue(pipCue,media.id,url)?pipCue:null)} clockOffset={conn.serverOffset}/>;
+                }
+                return <MediaSourceVideo source={media} mutedOverride className="absolute inset-0 h-full w-full" />;
+            }
 		}
 		if (pip.sourceType === 'color') return <div style={{ ...pipStyle, backgroundColor: pip.color || solidColor }} className="absolute inset-0 h-full w-full" />;
 		if (pip.sourceType === 'remote') return <div className="absolute inset-0 grid place-items-center bg-slate-950 px-1 text-center text-[10px] text-slate-300">Camera unavailable</div>;
 		return <div className="absolute inset-0 bg-black" />;
 	};
-	useEffect(() => {
-		const cacheSolidColor = () => {
-			if (programSourceType !== 'color') return;
-			const canvas = document.createElement('canvas');
-			canvas.width = 1;
-			canvas.height = 1;
-			const context = canvas.getContext('2d');
-			if (context) {
-				context.fillStyle = solidColor;
-				context.fillRect(0, 0, 1, 1);
-				outgoingFrameRef.current = canvas.toDataURL('image/jpeg', 0.8);
-			}
-		};
-		if (previousSourceRef.current && previousSourceRef.current !== sourceKey && transition !== 'cut' && outgoingFrameRef.current) {
-			setOutgoingFrame(outgoingFrameRef.current);
-			const timeout = window.setTimeout(() => setOutgoingFrame(''), 460);
-			cacheSolidColor();
-			previousSourceRef.current = sourceKey;
-			return () => window.clearTimeout(timeout);
-		}
-		previousSourceRef.current = sourceKey;
-		setOutgoingFrame('');
-		cacheSolidColor();
-		return undefined;
-	}, [sourceKey, transition, programSourceType, solidColor]);
-	if (!enabled || (programVisible && programSourceType === 'remote' && !cameraId) || (programVisible && programSourceType === 'device' && !localDeviceId)) return null;
+	if (!enabled) return null;
 	return <div className={className}>
-		{programVisible && outgoingFrame && <img src={outgoingFrame} alt="Previous camera input" className="absolute inset-0 h-full w-full object-cover" />}
-		{programVisible && <div key={sourceKey} className="absolute inset-0" style={animationName ? { animation: `${animationName} 420ms ease both` } : undefined}>
+		{programVisible && (isYoutube && mediaSource ? <MediaSourceVideo key={sourceKey} source={mediaSource} youtubeMode="output" mutedOverride youtubeCue={cue} clockOffset={conn.serverOffset} className="absolute inset-0 h-full w-full"/> : <ReadyTransition sourceKey={sourceKey} animationName={animationName}>
 		{programSourceType === 'color' ? <div className="absolute inset-0" style={{ backgroundColor: solidColor }} /> : programSourceType === 'image' && mediaSource ? (
 			<img crossOrigin="anonymous" src={mediaSource.items[mediaSource.activeIndex]?.src} alt={mediaSource.name} className={`absolute inset-0 h-full w-full ${mediaSource.fit === 'boxed' ? 'p-[8%]' : ''}`} style={{ objectFit: mediaSource.fit === 'boxed' ? 'contain' : mediaSource.fit, backgroundColor: mediaSource.fit === 'boxed' ? '#000' : undefined }} />
-		) : programSourceType === 'video' && mediaSource ? (
+		) : (programSourceType === 'video' || programSourceType === 'network') && mediaSource ? (
 			<MediaSourceVideo source={mediaSource} className="absolute inset-0 h-full w-full" />
 		) : <>
-		{relayedFrame || frameSrc ? (
-			<img ref={outputImageRef} src={relayedFrame || frameSrc} alt="Camera Stream" style={transformStyle} className="absolute inset-0 h-full w-full object-cover" />
+		{visibleStream?.getVideoTracks().some(track => track.readyState === 'live') ? (
+				<video autoPlay muted playsInline ref={element => { if (element && element.srcObject !== visibleStream) element.srcObject = visibleStream; }} style={transformStyle} className="absolute inset-0 h-full w-full object-cover" />
+			) : relayedFrame || frameSrc ? (
+			<img src={relayedFrame || frameSrc} alt="Camera Stream" style={transformStyle} className="absolute inset-0 h-full w-full object-cover" />
 		) : stream?.getVideoTracks().some(track => track.readyState === 'live') ? (
-			<video autoPlay muted playsInline ref={element => { outputVideoRef.current = element; if (element && element.srcObject !== stream) element.srcObject = stream; }} style={transformStyle} className="absolute inset-0 h-full w-full object-cover" />
+			<video autoPlay muted playsInline ref={element => { if (element && element.srcObject !== stream) element.srcObject = stream; }} style={transformStyle} className="absolute inset-0 h-full w-full object-cover" />
 		) : programRelayFrame ? (
-			<img ref={outputImageRef} src={programRelayFrame} alt="Program camera feed" style={transformStyle} className="absolute inset-0 h-full w-full object-cover" />
+			<img src={programRelayFrame} alt="Program camera feed" style={transformStyle} className="absolute inset-0 h-full w-full object-cover" />
 		) : (
-			<video autoPlay muted playsInline ref={element => { outputVideoRef.current = element; if (element && element.srcObject !== stream) element.srcObject = stream; }} style={transformStyle} className="absolute inset-0 h-full w-full object-cover" />
+			<video autoPlay muted playsInline ref={element => { if (element && element.srcObject !== stream) element.srcObject = stream; }} style={transformStyle} className="absolute inset-0 h-full w-full object-cover" />
 		)}
-		<audio ref={audioRef} autoPlay muted={audioMuted} />
+		
 		</>}
-		</div>}
+		</ReadyTransition>)}
+		{programVisible && <audio ref={audioRef} autoPlay muted={audioMuted || isLocalOutput} />}
 		{pipSources.map(pip => <div key={pip.id} className="absolute overflow-hidden rounded border-2 border-white/80 bg-black shadow-xl" style={{ left: `${pip.x}%`, top: `${pip.y}%`, width: `${pip.width}%`, height: `${pip.height}%`, zIndex: 5 }}>{renderPipFeed(pip)}</div>)}
 	</div>;
+}
+
+function LocalPip({ sourceId, fallback, style }: { sourceId: string; fallback: string; style: React.CSSProperties }) {
+  const stream = useLocalMediaStream(sourceId, Boolean(sourceId));
+  return stream ? <video autoPlay muted playsInline ref={element => { if (element && element.srcObject !== stream) element.srcObject = stream; }} style={style} className="absolute inset-0 h-full w-full object-cover" /> : fallback ? <img src={fallback} alt="Camera fallback" style={style} className="absolute inset-0 h-full w-full object-cover" /> : <div className="absolute inset-0 grid place-items-center bg-black text-white text-xs">Connecting camera</div>;
 }

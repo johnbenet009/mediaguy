@@ -448,3 +448,13 @@ input.range-knob::-moz-range-track {
     animation: none;
   }
 }
+
+.display-settings-pages > section { display: none; }
+.display-settings-pages[data-section="ds-screens"] > #ds-screens,
+.display-settings-pages[data-section="ds-text"] > #ds-text,
+.display-settings-pages[data-section="ds-timer"] > #ds-timer,
+.display-settings-pages[data-section="ds-branding"] > #ds-branding { display: block; }
+.display-settings-shell button:focus-visible, .display-settings-shell select:focus-visible, .display-settings-shell input:focus-visible { outline: 2px solid #38bdf8; outline-offset: 2px; }
+.display-settings-shell button:disabled { cursor: not-allowed; }
+.display-settings-shell { color: #e2e8f0; color-scheme: dark; }
+.display-settings-shell .ds-section-in { animation: none; }

@@ -116,6 +116,8 @@ export const loadBundledBibleTranslation = async (
   id: string,
   books: BibleBookInfo[],
 ): Promise<StoredBibleTranslation> => {
+  const cached = await window.electronAPI?.bibleStoreRead?.(id).catch(() => null);
+  if (cached?.verses.length) return cached;
   if (!isBundledBibleTranslation(id)) throw new Error(`${id} is not a bundled Bible translation.`);
 
   const paths = id === 'KJV'
@@ -131,7 +133,11 @@ export const loadBundledBibleTranslation = async (
         continue;
       }
       const verses = parseBibleTranslationJson(await response.json(), books);
-      if (verses.length > 0) return { id, name: id, verses };
+      if (verses.length > 0) {
+        const translation = { id, name: id, verses };
+        void window.electronAPI?.bibleStoreSave?.(translation, true).catch(() => undefined);
+        return translation;
+      }
       lastError = new Error(`No ${id} verses were found in ${path}.`);
     } catch (error) {
       lastError = error;
@@ -141,7 +147,7 @@ export const loadBundledBibleTranslation = async (
   throw lastError instanceof Error ? lastError : new Error(`Could not load the bundled ${id} Bible.`);
 };
 
-export const loadBibleTranslationCatalog = async (): Promise<BibleTranslationMetadata[]> => {
+const loadLegacyCatalog = async (): Promise<BibleTranslationMetadata[]> => {
   const database = await openDatabase();
   try {
     return await new Promise((resolve, reject) => {
@@ -154,7 +160,7 @@ export const loadBibleTranslationCatalog = async (): Promise<BibleTranslationMet
   }
 };
 
-export const loadBibleTranslation = async (id: string): Promise<StoredBibleTranslation | null> => {
+const loadLegacyTranslation = async (id: string): Promise<StoredBibleTranslation | null> => {
   const database = await openDatabase();
   try {
     return await new Promise((resolve, reject) => {
@@ -167,7 +173,7 @@ export const loadBibleTranslation = async (id: string): Promise<StoredBibleTrans
   }
 };
 
-export const saveBibleTranslation = async (translation: StoredBibleTranslation): Promise<void> => {
+const saveLegacyTranslation = async (translation: StoredBibleTranslation): Promise<void> => {
   const database = await openDatabase();
   try {
     await new Promise<void>((resolve, reject) => {
@@ -181,4 +187,30 @@ export const saveBibleTranslation = async (translation: StoredBibleTranslation):
   } finally {
     database.close();
   }
+};
+
+export const loadBibleTranslationCatalog = async (): Promise<BibleTranslationMetadata[]> => {
+  const legacy = await loadLegacyCatalog().catch(() => []);
+  if (!window.electronAPI?.bibleStoreList) return legacy;
+  const saved = await window.electronAPI.bibleStoreList().catch(() => []);
+  for (const item of legacy.filter(item => !saved.some(entry => entry.id === item.id))) {
+    const translation = await loadLegacyTranslation(item.id).catch(() => null);
+    if (translation) await window.electronAPI.bibleStoreSave?.(translation, false).catch(() => undefined);
+  }
+  return [...new Map([...legacy, ...saved].map(item => [item.id, item])).values()];
+};
+export const loadBibleTranslation = async (id: string): Promise<StoredBibleTranslation | null> => {
+  const saved = await window.electronAPI?.bibleStoreRead?.(id).catch(() => null);
+  if (saved) return saved;
+  const legacy = await loadLegacyTranslation(id);
+  if (legacy) void window.electronAPI?.bibleStoreSave?.(legacy, false).catch(() => undefined);
+  return legacy;
+};
+export const saveBibleTranslation = async (translation: StoredBibleTranslation): Promise<void> => {
+  if (window.electronAPI?.bibleStoreSave) {
+    const result = await window.electronAPI.bibleStoreSave(translation, false);
+    if (!result.ok) throw new Error(result.error || 'Could not save Bible translation.');
+    return;
+  }
+  await saveLegacyTranslation(translation);
 };

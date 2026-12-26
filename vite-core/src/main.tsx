@@ -1,20 +1,21 @@
-import { StrictMode, useLayoutEffect } from 'react';
+import { StrictMode, Suspense, lazy, useLayoutEffect } from 'react';
 import { createRoot } from 'react-dom/client';
 import { HashRouter, Routes, Route, useLocation } from 'react-router-dom';
-import App from './App.tsx';
-import TimerDisplay from './TimerDisplay.tsx';
-import BibleProjection from './BibleProjection.tsx';
-import RemoteHome from './remote/RemoteHome.tsx';
-import RemoteTimerDisplay from './remote/RemoteTimerDisplay.tsx';
-import RemoteTimerControl from './remote/RemoteTimerControl.tsx';
-import RemoteTranscribeDisplay from './remote/RemoteTranscribeDisplay.tsx';
-import RemoteTranscribeControl from './remote/RemoteTranscribeControl.tsx';
-import RemoteBibleControl from './remote/RemoteBibleControl.tsx';
-import RemoteSongControl from './remote/RemoteSongControl.tsx';
-import RemoteCameraControl from './remote/RemoteCameraControl.tsx';
-import MetaCallback from './remote/MetaCallback.tsx';
+const ConfidenceMonitor = lazy(() => import('./components/ConfidenceMonitor'));
+const App = lazy(() => import('./App.tsx'));
+const TimerDisplay = lazy(() => import('./TimerDisplay.tsx'));
+const BibleProjection = lazy(() => import('./BibleProjection.tsx'));
+const RemoteHome = lazy(() => import('./remote/RemoteHome.tsx'));
+const RemoteTimerDisplay = lazy(() => import('./remote/RemoteTimerDisplay.tsx'));
+const RemoteTimerControl = lazy(() => import('./remote/RemoteTimerControl.tsx'));
+const RemoteTranscribeDisplay = lazy(() => import('./remote/RemoteTranscribeDisplay.tsx'));
+const RemoteTranscribeControl = lazy(() => import('./remote/RemoteTranscribeControl.tsx'));
+const RemoteBibleControl = lazy(() => import('./remote/RemoteBibleControl.tsx'));
+const RemoteSongControl = lazy(() => import('./remote/RemoteSongControl.tsx'));
+const RemoteCameraControl = lazy(() => import('./remote/RemoteCameraControl.tsx'));
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import './index.css';
+import { initializeDurableWorkspace } from './components/durableWorkspace';
 
 if (window.location.hash === '' || window.location.hash === '#/') {
   localStorage.removeItem('pendingTranscribeBibleReference');
@@ -30,13 +31,17 @@ export function ScrollToTop() {
   return null;
 }
 
-createRoot(document.getElementById('root')!).render(
+async function start() {
+  if (location.hash === '' || location.hash === '#/') await initializeDurableWorkspace();
+  createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <HashRouter>
       <ScrollToTop />
       <ErrorBoundary>
+      <Suspense fallback={<div className="fixed inset-0 bg-slate-950" />}>
       <Routes>
         <Route path="/" element={<App />} />
+        <Route path="/confidence" element={<ConfidenceMonitor />} />
         <Route path="/timer" element={<TimerDisplay />} />
         <Route path="/bible-projection" element={<BibleProjection />} />
         <Route path="/remote" element={<RemoteHome />} />
@@ -47,9 +52,11 @@ createRoot(document.getElementById('root')!).render(
         <Route path="/remote/bible/control" element={<RemoteBibleControl />} />
         <Route path="/remote/songs/control" element={<RemoteSongControl />} />
         <Route path="/remote/cameras" element={<RemoteCameraControl />} />
-        <Route path="/meta-callback" element={<MetaCallback />} />
       </Routes>
+      </Suspense>
       </ErrorBoundary>
     </HashRouter>
   </StrictMode>
 );
+}
+void start();

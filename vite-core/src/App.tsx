@@ -1,11 +1,17 @@
-﻿import React, { useState, useEffect, useRef } from 'react';
+import { TimerVisibilityButtons } from './components/TimerVisibilityButtons';
+import { CLOCK_MODES, type ClockMode } from './components/clockMode';
+import { BrandingOverlay } from './components/BrandingOverlay';
+import { useTimerOverlay, setTimerOverlay } from './components/timerOverlay';
+import { ServiceRundown } from './components/ServiceRundown';
+import { loadBibleTranslation, loadBundledBibleTranslation, CANONICAL_BIBLE_BOOKS, isBundledBibleTranslation } from './components/bibleTranslationStorage';
+import React, { useState, useEffect, useRef } from 'react';
 import { Timer } from './components/Timer';
 import { TimerControls } from './components/TimerControls';
 import { AlertBanner } from './components/AlertBanner';
 import { ProgramList } from './components/ProgramList';
 import { ExtraTimeTimer } from './components/ExtraTimeTimer';
 import { Program, TimerState, ExtraTimeState, Category, RemoteCommand } from './types';
-import { Play, Pause, RefreshCw, AlertTriangle, Clock, FolderPlus, FileText, HelpCircle, Plus, RotateCcw, Layout, Trash2, X, Minus, Square, SkipForward, Radio, GripVertical, Camera } from 'lucide-react';
+import { Play, Pause, RefreshCw, AlertTriangle, FolderPlus, FileText, HelpCircle, Plus, RotateCcw, Layout, Trash2, X, Minus, Square, SkipForward, Radio, GripVertical, Camera } from 'lucide-react';
 import { DisplaySettings } from './components/DisplaySettings';
 import { BibleSongsTab, SongSlide, Verse } from './components/BibleSongsTab';
 import { persistStoredSongsDurable, readStoredSongsDurable } from './songLibrary';
@@ -69,7 +75,7 @@ const isTimerHistoryEntry = (value: unknown): value is TimerHistoryEntry =>
 
 function App() {
   const [showSplash, setShowSplash] = useState(true);
-  const [appVersion, setAppVersion] = useState('1.0.4');
+  const [appVersion, setAppVersion] = useState('2.0.2');
   const [appUpdate, setAppUpdate] = useState<AppUpdateStatus>({ status: 'idle' });
   const [dismissedUpdateKey, setDismissedUpdateKey] = useState('');
   const [isTranscribing, setIsTranscribing] = useState(false);
@@ -191,8 +197,13 @@ function App() {
   const [textCase, setTextCase] = useState<'normal' | 'uppercase' | 'lowercase' | 'capitalize'>(() => {
     return (localStorage.getItem('textCase') as 'normal' | 'uppercase' | 'lowercase' | 'capitalize') || 'normal';
   });
+  const [unreadCameraCount,setUnreadCameraCount] = useState(0);
+  const [showRundown, setShowRundown] = useState(false);
   const [showDisplaySettings, setShowDisplaySettings] = useState(false);
-  const [showClock, setShowClock] = useState(false);
+  const [clockMode, setClockMode] = useState<ClockMode>('off');
+  const showClock = clockMode !== 'off';
+  const setShowClock = (show: boolean) => setClockMode(show ? 'brief' : 'off');
+  useEffect(() => { if (clockMode !== 'brief') return; const id = window.setTimeout(()=>setClockMode('off'),5000); return ()=>window.clearTimeout(id); },[clockMode]);
   const [currentTime, setCurrentTime] = useState('');
   const [use12HourFormat, setUse12HourFormat] = useState(() => {
     const stored = parseStoredValue<unknown>('use12HourFormat', localStorage.getItem('use12HourFormat'), false);
@@ -220,8 +231,9 @@ function App() {
 
   useEffect(() => {
     localStorage.setItem('showClock', JSON.stringify(showClock));
+    localStorage.setItem('clockMode', clockMode);
     window.dispatchEvent(new Event('storage'));
-  }, [showClock]);
+  }, [showClock, clockMode]);
 
   const [clockScale, setClockScale] = useState(100);
   const [programNameScale, setProgramNameScale] = useState(100);
@@ -247,6 +259,7 @@ function App() {
   const [isBibleProjected, setIsBibleProjected] = useState(false);
   const [displayOutputState, setDisplayOutputState] = useState<DisplayOutputState | null>(null);
   const [outputError, setOutputError] = useState('');
+  const timerOverlayMode = useTimerOverlay();
   const [timerBackgroundCleared, setTimerBackgroundCleared] = useState(false);
   const timerBackgroundSourceRef = useRef<string>((() => {
     try {
@@ -404,7 +417,8 @@ function App() {
   const [setupTab, setSetupTab] = useState<'timer' | 'extra'>('timer');
   const [timerHistory, setTimerHistory] = useState<TimerHistoryEntry[]>(() => {
     const saved = localStorage.getItem('timerHistory');
-    return saved ? JSON.parse(saved) : [];
+    const parsed = parseStoredValue<unknown>('timerCollection', saved, []);
+    return Array.isArray(parsed) ? parsed : [];
   });
   const [autoRun, setAutoRun] = useState(() => localStorage.getItem('autoTimerEnabled') === 'true');
   const [autoCooldownSec, setAutoCooldownSec] = useState(() => {
@@ -417,7 +431,8 @@ function App() {
   const [autoQueueCategoryId, setAutoQueueCategoryId] = useState(() => localStorage.getItem('autoTimerCategoryId') || '');
   const [autoQueueIds, setAutoQueueIds] = useState<string[]>(() => {
     const saved = localStorage.getItem('autoTimerQueue');
-    return saved ? JSON.parse(saved) : [];
+    const parsed = parseStoredValue<unknown>('timerCollection', saved, []);
+    return Array.isArray(parsed) ? parsed : [];
   });
   const [autoQueueIndex, setAutoQueueIndex] = useState(() => Number(localStorage.getItem('autoTimerQueueIndex') || 0));
   const [autoTransition, setAutoTransition] = useState<{ programId: string; programName: string; deadline: number } | null>(() => {
@@ -630,19 +645,9 @@ function App() {
     }
   };
 
-  const openTimerOutput = async () => {
-    const targetDisplay = availableDisplays.find(display => display.id === selectedTimerDisplay && !display.isPrimary);
-    if (!targetDisplay) {
-      setOutputError('Select an available external Timer display first.');
-      return false;
-    }
-    return openTimerOutputOn(targetDisplay.id);
-  };
-
   const changeNavigationTab = (nextTab: typeof activeTab) => {
     setActiveTab(nextTab);
-    const timerSharesBibleDisplay = selectedBibleDisplay !== null && selectedTimerDisplay === selectedBibleDisplay;
-    if (nextTab === 'main' && !(isBibleProjected && timerSharesBibleDisplay)) openTimerOutput();
+
   };
 
   const jumpToBibleSuggestion = (suggestion: TranscribeBibleSuggestion, autoProject: boolean, navigateToBible = true) => {
@@ -698,6 +703,7 @@ function App() {
     };
     localStorage.setItem('activeProjection', 'bible');
     localStorage.setItem('bibleProjectionData', JSON.stringify(projection));
+    window.electronAPI?.publishProjectionScene?.(projection);
     const opened = await openBibleOutputOn(displayId, { ...options, kind: options?.kind || 'bible' });
     if (!opened) restoreProjectionState();
     return opened;
@@ -730,6 +736,18 @@ function App() {
       description: '',
       themeOverride: settings || null,
     }, { kind: 'song' });
+  };
+
+  const projectRundownBible = async (reference: string) => {
+    const match = reference.trim().match(/^(.+?)\s+(\d+):(\d+)(?:-(\d+))?$/);
+    if (!match) return false;
+    const name = match[1].toLowerCase().replace(/[^a-z0-9]/g, '');
+    const book = CANONICAL_BIBLE_BOOKS.find(item => item.name.toLowerCase().replace(/[^a-z0-9]/g, '') === name);
+    if (!book) return false;
+    const id = localStorage.getItem('stageTimerBibleTranslation') || 'KJV';
+    const translation = isBundledBibleTranslation(id) ? await loadBundledBibleTranslation(id, CANONICAL_BIBLE_BOOKS) : await loadBibleTranslation(id);
+    const verses = translation?.verses.filter(verse => verse.book === book.id && verse.chapter === Number(match[2]) && verse.verse >= Number(match[3]) && verse.verse <= Number(match[4] || match[3])) || [];
+    return projectBibleVerses(verses, { translationName: translation?.name });
   };
 
   const scheduledVideoTarget = availableDisplays.find(display => display.id === selectedBibleDisplay && !display.isPrimary);
@@ -799,7 +817,13 @@ function App() {
     }
   };
 
-  const clearProjectionContent = () => {
+  const clearProjectionContent = async () => {
+    if (!localStorage.getItem('scheduledVideoPlayback')) {
+      await window.electronAPI?.closeBibleProjection?.().then(result => {
+        if (result.ok) { setIsBibleProjected(false); localStorage.setItem('activeProjection', 'none'); }
+        else setOutputError(result.message || 'Could not return to timer.');
+      }).catch(error => setOutputError(String(error)));
+    }
     const current = localStorage.getItem('bibleProjectionData');
     if (current) {
       try {
@@ -809,6 +833,7 @@ function App() {
         console.error('Could not clear Bible/Songs projection content:', error);
       }
     }
+    window.electronAPI?.publishProjectionScene?.(null);
     window.dispatchEvent(new Event('stage-timer-projection-content-cleared'));
   };
 
@@ -946,29 +971,6 @@ function App() {
   // REMOVED: Conflicting clock update effect that was causing blinking
   // The main effect above handles time updates consistently
 
-  // Smart clock display logic - when timer is running
-  useEffect(() => {
-    if (showClock && liveTimer.isRunning) {
-      const totalSeconds = liveTimer.minutes * 60 + liveTimer.seconds;
-      
-      if (totalSeconds < 60) {
-        // Timer is in final minute - hide clock to not interfere with time-up animation
-        setShowClock(false);
-        return;
-      }
-      
-      // Timer has more than 1 minute - show clock for 3 seconds then hide
-      const hideTimeout = setTimeout(() => {
-        setShowClock(false);
-      }, 3000); // Show clock for 3 seconds
-      
-      return () => clearTimeout(hideTimeout);
-    }
-  }, [liveTimer.isRunning, liveTimer.minutes, liveTimer.seconds, showClock]);
-
-  // Clock display automatically shows time when showClock is true
-  // with consistent 24-hour format from the main clock update effect
-
   // Keyboard shortcuts
   useEffect(() => {
     if (liveTimer.isRunning && liveTimer.minutes === 0 && liveTimer.seconds === 0) {
@@ -1105,6 +1107,7 @@ function App() {
     const currentDuration = setupTimer.minutes * 60 + setupTimer.seconds;
     const durationSec = currentDuration > 0 ? currentDuration : lastRunDurationSec;
     if (durationSec <= 0) return;
+    setTimerOverlay('auto');
     const minutes = Math.floor(durationSec / 60);
     const seconds = durationSec % 60;
     setLiveTimer({ minutes, seconds, isRunning: true, isPaused: false, isAttention: false, programName: liveTimer.programName });
@@ -1119,6 +1122,7 @@ function App() {
     if (!Number.isFinite(minutes) || !Number.isFinite(seconds) || minutes < 0 || minutes > 1439 || seconds < 0 || seconds > 59) return;
     const durationSec = minutes * 60 + seconds;
     if (durationSec <= 0) return;
+    setTimerOverlay('auto');
     if (autoRun) stopAutoRun();
     setSetupTimer(prev => ({ ...prev, minutes, seconds, isRunning: false, isPaused: false }));
     setLiveTimer({ minutes, seconds, isRunning: true, isPaused: false, isAttention: false, programName: undefined });
@@ -1149,6 +1153,7 @@ function App() {
   };
 
   const resetLiveTimer = () => {
+    setTimerOverlay('auto');
     setLiveTimer({
       minutes: 0,
       seconds: 0,
@@ -1173,6 +1178,7 @@ function App() {
   const restartLiveTimer = () => {
     const durationSec = lastRunDurationSec || (setupTimer.minutes * 60 + setupTimer.seconds);
     if (durationSec <= 0) return;
+    setTimerOverlay('auto');
     setLiveTimer({
       minutes: Math.floor(durationSec / 60),
       seconds: durationSec % 60,
@@ -1240,6 +1246,7 @@ function App() {
 
   const startExtraTime = () => {
     if (!liveTimer.isRunning || (liveTimer.minutes === 0 && liveTimer.seconds === 0)) {
+      setTimerOverlay('auto');
       setExtraTime(prev => ({ ...prev, isRunning: true, isPaused: false }));
       setLiveTimer({
         minutes: 0,
@@ -1256,6 +1263,9 @@ function App() {
   };
 
   const startProgram = (program: Program, fromQueue = false) => {
+    if (!fromQueue) setTimerOverlay('auto');
+    if (selectedTimerDisplay !== null && !isBibleProjected) void openTimerOutputOn(selectedTimerDisplay);
+
     setLiveTimer({
       minutes: program.duration,
       seconds: 0,
@@ -1511,6 +1521,8 @@ function App() {
   // ---- LAN remote access: publish state and apply remote commands ----
   useEffect(() => {
     window.electronAPI?.remotePublish?.({
+      timerDisplayId: selectedTimerDisplay,
+      timerDeadline,
       timer: {
         minutes: liveTimer.minutes,
         seconds: liveTimer.seconds,
@@ -1520,6 +1532,7 @@ function App() {
         isComplete: isTimerComplete,
         programName: liveTimer.programName || '',
         backgroundCleared: timerBackgroundCleared,
+        overlayMode: timerOverlayMode,
       },
       extraTime,
       programs,
@@ -1533,10 +1546,10 @@ function App() {
         cooldownSec: autoCooldownSec,
       },
       alert: { message: alertMessage, show: showAlert, flashing: isAlertFlashing },
-      clock: { time: currentTime, use12: use12HourFormat, show: showClock },
+      clock: { time: currentTime, use12: use12HourFormat, show: showClock, mode: clockMode },
       nextProgram: showNextProgram ? { name: showNextProgram.name, duration: showNextProgram.duration } : null,
     });
-  }, [liveTimer, isTimerComplete, extraTime, programs, categories, autoRun, autoQueueCategoryId, autoQueueIds, autoQueueIndex, autoTransition, autoCooldownSec, alertMessage, showAlert, isAlertFlashing, currentTime, use12HourFormat, showClock, showNextProgram, timerBackgroundCleared]);
+  }, [selectedTimerDisplay, timerDeadline, liveTimer, isTimerComplete, extraTime, programs, categories, autoRun, autoQueueCategoryId, autoQueueIds, autoQueueIndex, autoTransition, autoCooldownSec, alertMessage, showAlert, isAlertFlashing, currentTime, use12HourFormat, showClock, clockMode, showNextProgram, timerBackgroundCleared, timerOverlayMode]);
 
   const remoteCommandHandlerRef = useRef<(command: RemoteCommand) => void>(() => undefined);
   const runRemoteCommand = async (command: RemoteCommand) => {
@@ -1699,10 +1712,12 @@ function App() {
         localStorage.setItem('bibleProjectionData', JSON.stringify({ verses: [command.verseData], theme: selectedTheme, referenceOnly: false, description: '' }));
         localStorage.setItem('remoteBibleSelection', JSON.stringify({ bookId: command.bookId, chapter: command.chapter, verse: command.verse }));
         window.electronAPI?.remotePublish?.({ bible: { bookId: Number(command.bookId), chapter: Number(command.chapter), verse: Number(command.verse), presented: `${command.verseData.book_name} ${command.verseData.chapter}:${command.verseData.verse}`, isShowing: true } });
+        window.electronAPI?.publishProjectionScene?.({ verses: [command.verseData], theme: selectedTheme, referenceOnly: false, description: '' });
         await openBibleOutputOn(selectedBibleDisplay);
         return;
       }
       if (command.action === 'hide') {
+        clearProjectionContent();
         const current = localStorage.getItem('bibleProjectionData');
         if (current) {
           try {
@@ -1710,7 +1725,6 @@ function App() {
             localStorage.setItem('bibleProjectionData', JSON.stringify({ ...projection, verses: [], songTitle: '', songText: '', referenceOnly: false, description: '' }));
           } catch { /* ignore invalid projection data */ }
         }
-        localStorage.setItem('activeProjection', 'bible');
         window.electronAPI?.remotePublish?.({ bible: { ...(command.bible || {}), isShowing: false, presented: '' } });
         return;
       }
@@ -1927,13 +1941,15 @@ function App() {
               >
                 {tab.draggable && <GripVertical size={12} className="hidden text-gray-500 opacity-60 group-hover:opacity-100 sm:block" />}
                 <Icon size={16} />
-                <span>{tab.label}</span>
+                <span>{tab.label}</span>{tab.id==='cameras' && unreadCameraCount>0 && <span title="New phone camera messages" className="animate-pulse rounded-full bg-amber-500 px-1.5 py-0.5 text-[10px] text-black">{unreadCameraCount}</span>}
               </button>
             );
           })}
         </div>
 
         <div className="flex items-center space-x-4" style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties & { WebkitAppRegion: 'drag' | 'no-drag' }}>
+          <button type="button" onClick={() => setShowRundown(true)} title="Service rundown" className="rounded-lg border border-slate-600 bg-slate-800 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-700">Rundown</button>
+          <button type="button" onClick={() => void window.electronAPI?.openConfidenceMonitor?.()} title="Open stage confidence window" className="rounded-lg border border-slate-600 bg-slate-800 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-700">Stage</button>
           <HelpShortcut
             section={activeTab === 'cameras' ? 'cameras' : activeTab === 'songs' ? 'songs' : activeTab === 'bible' ? 'bible' : activeTab === 'main' ? 'timer' : 'start'}
           />
@@ -1980,6 +1996,8 @@ function App() {
           <BibleSongsTab
             availableDisplays={availableDisplays}
             selectedDisplay={selectedBibleDisplay}
+            sharedTimerDisplay={selectedTimerDisplay !== null && selectedTimerDisplay === selectedBibleDisplay}
+            onTimerVisibilityChange={()=>setTimerBackgroundCleared(false)}
             onRefreshDisplays={refreshProjectDisplays}
             onOpenDisplaySettings={() => setShowDisplaySettings(true)}
             projectionSettings={projectionSettings}
@@ -2112,21 +2130,15 @@ function App() {
             <div className="flex flex-col sm:flex-row justify-between items-center mb-4 gap-2">
               <h2 className="text-xl sm:text-2xl font-bold text-white">Live</h2>
               <div className="flex flex-wrap gap-1 justify-center sm:justify-end">
-                <button
-                  onClick={() => setShowClock(!showClock)}
-                  className={`${showClock ? 'bg-red-600 animate-pulse shadow-lg ring-2 ring-red-400' : 'bg-blue-600'} text-white px-3 py-2 rounded text-sm hover:bg-opacity-80 transition-all duration-300 flex items-center gap-1`}
-                >
-                  <Clock size={14} />
-                  Clock
-                </button>
+                <div role="group" aria-label="Clock display" className="flex flex-wrap items-center gap-1 rounded-lg border border-slate-700 bg-slate-950 p-1"><span className="px-1 text-xs font-semibold text-slate-400">Clock</span>{CLOCK_MODES.map(mode=><button type="button" key={mode.value} aria-pressed={clockMode===mode.value} onClick={()=>{setClockMode(mode.value);if(mode.value!=='off')setTimerBackgroundCleared(false);}} className={`rounded px-2 py-1.5 text-xs font-semibold ${clockMode===mode.value?'bg-cyan-700 text-white':'text-slate-300 hover:bg-slate-800'}`}>{mode.label}</button>)}</div>
               </div>
             </div>
             <div className={`relative isolate overflow-hidden rounded-lg ${isTimerComplete ? 'animate-[timerComplete_0.5s_ease-in-out_5]' : ''}`}>
               {!timerBackgroundCleared && <ProjectionBackground settings={projectionSettings} className="z-0" />}
               {showClock && (
-                <div className="absolute inset-0 flex items-center justify-center bg-black bg-opacity-90 z-10 pointer-events-none">
+                <div className="absolute inset-0 flex items-center justify-center z-20 pointer-events-none">
                   <span 
-                    className="font-bold text-white"
+                    className={`font-bold text-white ${clockMode==='flash' ? 'animate-pulse' : ''}`}
                     style={{
                       fontSize: `${2.5 * clockScale / 100}rem`, // Scale based on clock size setting
                       fontFamily: 'Arial, sans-serif',
@@ -2140,7 +2152,7 @@ function App() {
                   </span>
                 </div>
               )}
-              {!extraTime.isRunning ? (
+              {showClock ? <div className="h-48"/> : !extraTime.isRunning ? (
                 <>
                   <Timer
                     minutes={liveTimer.minutes}
@@ -2200,6 +2212,7 @@ function App() {
                   </span>
                 </div>
               )}
+              <BrandingOverlay />
               {autoRun && autoTransition && (
                 <AutoRunDisplay
                   programName={autoTransition.programName}
@@ -2256,6 +2269,7 @@ function App() {
                 </div>
               )}
 
+              <TimerVisibilityButtons onChange={()=>setTimerBackgroundCleared(false)} />
               {/* Live Timer Controls - Mobile Friendly Layout */}
             <div className="space-y-4">
               {/* Primary Controls */}
@@ -2562,6 +2576,7 @@ function App() {
         <div className={`h-full min-h-0 ${activeTab === 'cameras' ? 'block' : 'hidden'}`}>
           <RemoteCameraMixer
             active={activeTab === 'cameras'}
+            onUnreadChange={setUnreadCameraCount}
             onOpenDisplaySettings={() => setShowDisplaySettings(true)}
             scheduledVideoTargetLabel={scheduledVideoTarget?.label || 'No external Bible/Songs display'}
             scheduledVideoTargetError={scheduledVideoTargetError}
@@ -2572,6 +2587,7 @@ function App() {
       </div>
 
 
+      {showRundown && <ServiceRundown programs={programs} onStart={async program => { if (localStorage.getItem('scheduledVideoPlayback')) throw new Error('Stop the scheduled video first.'); await clearProjectionContent(); startProgram(program); if (selectedTimerDisplay !== null) await openTimerOutputOn(selectedTimerDisplay); }} onBible={projectRundownBible} onSong={projectSongSlide} onReturn={async () => { if (localStorage.getItem('scheduledVideoPlayback')) throw new Error('Stop the scheduled video first.'); await clearProjectionContent(); if (selectedTimerDisplay !== null) await openTimerOutputOn(selectedTimerDisplay); }} onClose={() => setShowRundown(false)} />}
       {showDisplaySettings && (
           <DisplaySettings 
             onClose={() => setShowDisplaySettings(false)} 

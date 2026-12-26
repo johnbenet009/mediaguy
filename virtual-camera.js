@@ -28,6 +28,7 @@ function createVirtualCameraController({
     let captureTimer = null;
     let startPromise = null;
     let running = false;
+    let captureInProgress = false;
 
     const connectPipe = () => {
         if (pipeSocket && !pipeSocket.destroyed) return;
@@ -42,25 +43,29 @@ function createVirtualCameraController({
     };
 
     const captureFrame = async () => {
+        if (!running || captureInProgress || (pipeSocket && pipeSocket.writableLength > FRAME_SIZE)) return;
         const outputWindow = getOutputWindow();
         if (!outputWindow || outputWindow.isDestroyed() || !pipeSocket || pipeSocket.destroyed) {
             connectPipe();
             return;
         }
+        captureInProgress = true;
+        const socket = pipeSocket;
         try {
             const image = await outputWindow.capturePage();
+            if (!running || socket !== pipeSocket || socket.destroyed) return;
             const resized = image.resize({ width: FRAME_WIDTH, height: FRAME_HEIGHT, quality: 'better' });
             const frame = resized.toBitmap();
             if (frame.length !== FRAME_SIZE) return;
             const [header, packetFrame] = buildFramePacket(frame);
-            pipeSocket.write(header);
-            pipeSocket.write(packetFrame);
+            socket.write(Buffer.concat([header, packetFrame]));
         } catch (error) {
             console.error('Could not capture the virtual camera frame:', error);
-        }
+        } finally { captureInProgress = false; }
     };
 
     const start = () => {
+        if (process.platform !== 'win32') return Promise.resolve({ ok: false, running: false, error: 'Virtual camera requires Windows.' });
         if (running) return Promise.resolve({ ok: true, running: true });
         if (startPromise) return startPromise;
         startPromise = new Promise((resolve, reject) => {
@@ -124,9 +129,11 @@ function createVirtualCameraController({
         if (pipeSocket) pipeSocket.destroy();
         pipeSocket = null;
         if (helperProcess && !helperProcess.killed) {
-            helperProcess.stdin.write('stop\n');
+            const stopping = helperProcess;
+            stopping.stdin.on('error', () => {});
+            stopping.stdin.write('stop\n');
             setTimeout(() => {
-                if (helperProcess && !helperProcess.killed) helperProcess.kill();
+                if (!stopping.killed && stopping.exitCode === null) stopping.kill();
             }, 3000).unref();
         }
         helperProcess = null;

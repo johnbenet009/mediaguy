@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { NewsTicker } from '../components/newsTickerState.js';
+import type { YouTubeCue } from '../components/youtubePlayback.js';
 import type { SongSlide } from '../types';
 
 export interface RemoteTimerState {
@@ -10,10 +12,15 @@ export interface RemoteTimerState {
 	isComplete: boolean;
 	programName: string;
 	backgroundCleared?: boolean;
+	overlayMode?: 'auto'|'hidden'|'shown';
 }
 
 export interface RemoteState {
 	serverTime?: number;
+	newsTicker?: NewsTicker;
+    timerDeadline?: number | null;
+    timerDisplayId?: number | null;
+    caption?: { enabled: boolean; text: string };
 	timer?: RemoteTimerState;
 	extraTime?: { isRunning: boolean; minutes: number; seconds: number };
 	programs?: Array<{ id: string; name: string; duration: number; categoryId?: string }>;
@@ -27,7 +34,7 @@ export interface RemoteState {
 		cooldownSec: number;
 	};
 	alert?: { message: string; show: boolean; flashing: boolean };
-	clock?: { time: string; use12: boolean; show: boolean };
+	clock?: { time: string; use12: boolean; show: boolean; mode?: 'off'|'brief'|'permanent'|'flash' };
 	nextProgram?: { id: string; name: string; duration: number } | null;
 	transcribe?: {
 		transcript: string;
@@ -51,6 +58,8 @@ export interface RemoteState {
 		cameras: Array<{ id: string; label: string }>;
 		programId: string | null;
 		programRevision?: number;
+        youtubePlayback?: YouTubeCue|null;
+        pipYoutubePlayback?: Record<string,YouTubeCue>;
 		programSourceType?: 'remote' | 'device' | 'color' | 'image' | 'video' | 'network';
 		localDeviceId?: string | null;
 		programMediaId?: string | null;
@@ -59,6 +68,7 @@ export interface RemoteState {
 		solidColor?: string;
 		programSolidColor?: string;
 		transition?: string;
+		cameraDigitalZoom?: Record<string, number>;
 		cameraTransforms?: Record<string, { rotation: 0 | 90 | 180 | 270; flipX: boolean; flipY: boolean }>;
 		pipSources?: Array<{ id: string; transformKey?: string; sourceType: 'remote' | 'device' | 'color' | 'image' | 'video'; cameraId?: string; deviceId?: string; mediaId?: string; color?: string; x: number; y: number; width: number; height: number }>;
 		audioMuted: boolean;
@@ -78,13 +88,18 @@ interface AuthInfo {
 type RemoteSignal = { from: string; payload: Record<string, unknown> };
 
 export function useRemoteState() {
-	const [state, setState] = useState<RemoteState>({});
+	const [state, setState] = useState<RemoteState>(() => {
+    if (location.protocol !== 'file:' || !window.electronAPI?.onLocalDisplayState) return {};
+    try { const mixer = JSON.parse(localStorage.getItem('remoteCameraMixer') || 'null'); return mixer && typeof mixer === 'object' ? { cameraMixer: mixer } : {}; } catch { return {}; }
+  });
 	const [connected, setConnected] = useState(false);
 	const [auth, setAuth] = useState<AuthInfo>({ required: false, ok: true });
 	const [serverOffset, setServerOffset] = useState(0);
 	const [clientId, setClientId] = useState('');
 	const wsRef = useRef<WebSocket | null>(null);
 	const retryRef = useRef(0);
+	const reconnectTimer = useRef<number | undefined>(undefined);
+	const generationRef = useRef(0);
 	const aliveRef = useRef(true);
 	const pinRef = useRef(sessionStorage.getItem('remotePin') || '');
 	const [cameraToken, setCameraToken] = useState(() => new URLSearchParams(location.hash.split('?')[1] || '').get('cameraToken') || '');
@@ -106,6 +121,7 @@ export function useRemoteState() {
 
 	const connect = useCallback(() => {
 		if (!aliveRef.current) return;
+		const generation = generationRef.current;
 		const open = async () => {
 			let socketUrl: string;
 			if (location.protocol === 'file:') {
@@ -116,7 +132,7 @@ export function useRemoteState() {
 				const proto = location.protocol === 'https:' ? 'wss' : 'ws';
 				socketUrl = `${proto}://${location.host}/ws`;
 			}
-			if (!aliveRef.current) return;
+			if (!aliveRef.current || generation !== generationRef.current) return;
 			const ws = new WebSocket(socketUrl);
 			wsRef.current = ws;
 			ws.onopen = () => {
@@ -145,8 +161,8 @@ export function useRemoteState() {
 						if (typeof message.clientId === 'string') setClientId(message.clientId);
 					} else if (message.type === 'signal' && typeof message.from === 'string' && message.payload) {
 					window.dispatchEvent(new CustomEvent('stage-remote-signal', { detail: { from: message.from, payload: message.payload } }));
-					} else if (message.type === 'state' && message.state) {
-					setState(message.state);
+					} else if ((message.type === 'state' || message.type === 'state-patch') && message.state) {
+					setState(previous => message.type === 'state-patch' ? {...previous,...message.state} : message.state);
 					if (typeof message.state.serverTime === 'number') setServerOffset(message.state.serverTime - Date.now());
 					}
 				} catch { /* ignore malformed frames */ }
@@ -157,29 +173,32 @@ export function useRemoteState() {
 				if (!aliveRef.current) return;
 				const delay = Math.min(8000, 500 * Math.pow(2, retryRef.current));
 				retryRef.current += 1;
-				setTimeout(connect, delay);
+				reconnectTimer.current = window.setTimeout(connect, delay);
 			};
 			ws.onerror = () => ws.close();
 		};
 		void open().catch(() => {
-			if (!aliveRef.current) return;
+			if (!aliveRef.current || generation !== generationRef.current) return;
 			const delay = Math.min(8000, 500 * Math.pow(2, retryRef.current));
 			retryRef.current += 1;
-			setTimeout(connect, delay);
+			reconnectTimer.current = window.setTimeout(connect, delay);
 		});
 	}, [cameraToken, refreshCameraToken]);
 
 	useEffect(() => {
 		aliveRef.current = true;
+		generationRef.current += 1;
 		if (localBridge) {
 			setConnected(true);
 			setAuth({ required: false, ok: true, role: 'remote' });
 			setClientId('local-display');
+			let receivedState = false;
 			void window.electronAPI?.getLocalDisplayState?.().then(snapshot => {
-				if (aliveRef.current && snapshot && typeof snapshot === 'object') setState(snapshot as RemoteState);
+				if (aliveRef.current && !receivedState && snapshot && typeof snapshot === 'object') setState(snapshot as RemoteState);
 			}).catch(() => undefined);
 			const unsubscribeState = window.electronAPI?.onLocalDisplayState?.(snapshot => {
-				if (snapshot && typeof snapshot === 'object') setState(snapshot as RemoteState);
+				receivedState = true;
+				if (snapshot && typeof snapshot === 'object') setState(previous => ({ ...previous, ...snapshot } as RemoteState));
 			});
 			const unsubscribeSignal = window.electronAPI?.onLocalSignal?.(signal => {
 				if (signal && typeof signal.from === 'string' && signal.payload) {
@@ -195,6 +214,8 @@ export function useRemoteState() {
 		connect();
 		return () => {
 			aliveRef.current = false;
+			generationRef.current += 1;
+			window.clearTimeout(reconnectTimer.current);
 			wsRef.current?.close();
 		};
 	}, [connect, localBridge]);
@@ -222,7 +243,7 @@ export function useRemoteState() {
 			return;
 		}
 		const ws = wsRef.current;
-		if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'signal', to, payload }));
+		if (ws && ws.readyState === WebSocket.OPEN && (!['video-frame','audio-frame'].includes(String(payload.type)) || ws.bufferedAmount < 180000)) ws.send(JSON.stringify({ type: 'signal', to, payload }));
 	}, [localBridge]);
 
 	const onSignal = useCallback((callback: (signal: RemoteSignal) => void) => {

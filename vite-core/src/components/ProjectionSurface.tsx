@@ -1,3 +1,4 @@
+import { sanitizeSongHtml } from './songHtml';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { SongSlide, Verse } from './BibleSongsTab';
 import { projectionFontStack, textBoxBackground, type ProjectionSettings } from './projectionSettings';
@@ -19,6 +20,8 @@ interface ProjectionSurfaceProps {
   translationName?: string;
   className?: string;
   backgroundOverlay?: React.ReactNode;
+  live?: boolean;
+  hideBackground?: boolean;
 }
 
 const splitHtmlLines = (html: string): string[] => {
@@ -52,15 +55,16 @@ const splitHtmlLines = (html: string): string[] => {
 // effect deps) oscillated 1 -> 0.18 -> 1 forever in small containers
 // (song-slide thumbnails) and tripped React error #185.
 const measureFitScale = (container: HTMLElement, content: HTMLElement, currentScale: number) => {
-  const availableHeight = container.clientHeight * 0.96;
-  const availableWidth = container.clientWidth * 0.96;
+  const style = getComputedStyle(container);
+  const availableHeight = container.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
+  const availableWidth = container.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
   if (availableHeight <= 0 || availableWidth <= 0 || content.scrollHeight <= 0 || content.scrollWidth <= 0) return null;
   const ratio = Math.min(availableHeight / content.scrollHeight, availableWidth / content.scrollWidth);
   return Math.max(0.18, Math.min(1, currentScale * ratio));
 };
 
 export const ProjectionSurface: React.FC<ProjectionSurfaceProps> = ({
-  settings, verses, songText, songStyle, editableSong = false, songEditorRef, songEditorSyncKey, songPlaceholder = '', onSongHtmlChange, onSongSelectionChange, blackout = false, referenceOnly = false, translationName = '', className = '', backgroundOverlay,
+  settings, verses, songText, songStyle, editableSong = false, songEditorRef, songEditorSyncKey, songPlaceholder = '', onSongHtmlChange, onSongSelectionChange, blackout = false, referenceOnly = false, translationName = '', className = '', backgroundOverlay, live = false, hideBackground = false,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
@@ -71,7 +75,7 @@ export const ProjectionSurface: React.FC<ProjectionSurfaceProps> = ({
   songTextRef.current = songText;
 
   const verseList = verses || [];
-  const contentKey = `${songEditorSyncKey ?? ''}:${songText || verseList.map(v => `${v.book_name}${v.chapter}:${v.verse}`).join('|')}:${songStyle?.fontSize ?? ''}:${songStyle?.useGlobalStyle ?? ''}:${songStyle?.color ?? ''}:${songStyle?.bold ?? ''}:${songStyle?.italic ?? ''}`;
+  const contentKey = `${songEditorSyncKey ?? ''}:${songText || verseList.map(v => `${v.book_name}${v.chapter}:${v.verse}:${v.text}`).join('|')}:${songStyle?.fontSize ?? ''}:${songStyle?.useGlobalStyle ?? ''}:${songStyle?.color ?? ''}:${songStyle?.bold ?? ''}:${songStyle?.italic ?? ''}`;
 
   useLayoutEffect(() => {
     if (!editableSong || !songEditorRef?.current) return;
@@ -87,7 +91,7 @@ export const ProjectionSurface: React.FC<ProjectionSurfaceProps> = ({
     const nextScale = measureFitScale(container, content, fitScaleRef.current);
     if (nextScale === null) return;
     setFitScale(current => Math.abs(current - nextScale) > 0.01 ? nextScale : current);
-  }, [editableSong, contentKey, settings.fontScale, settings.fontFamily, settings.bold, settings.italic, settings.uppercase, settings.lowercase, settings.lineSpacing, settings.showVerseNumbers, settings.showReference, settings.outlineSize, settings.shadowSize, settings.position, settings.referencePosition, settings.referenceFontScale, settings.align]);
+  }, [editableSong, contentKey, settings.fontScale, settings.fontFamily, settings.bold, settings.italic, settings.uppercase, settings.lowercase, settings.lineSpacing, settings.showVerseNumbers, settings.showReference, settings.outlineSize, settings.shadowSize, settings.position, settings.referencePosition, settings.referenceFontScale, settings.align, settings.safeMargin]);
 
   useEffect(() => {
     const container = containerRef.current;
@@ -107,8 +111,9 @@ export const ProjectionSurface: React.FC<ProjectionSurfaceProps> = ({
   const boxMode = settings.textBoxEnabled && settings.textBoxMode === 'box';
   const lineMode = settings.textBoxEnabled && settings.textBoxMode === 'line';
   const renderedSongHtml = useMemo(() => {
-    if (!lineMode || !songText) return songText || '';
-    return splitHtmlLines(songText).map(line => `<div style="background-color:${boxBackground};padding:0.35cqh 1.4cqw;border-radius:0.9cqh;margin:0.35cqh 0">${line || '<br>'}</div>`).join('');
+    const safeSongHtml = sanitizeSongHtml(songText || '');
+    if (!lineMode || !safeSongHtml) return safeSongHtml;
+    return splitHtmlLines(safeSongHtml).map(line => `<div style="background-color:${boxBackground};padding:0.35cqh 1.4cqw;border-radius:0.9cqh;margin:0.35cqh 0">${line || '<br>'}</div>`).join('');
   }, [lineMode, songText, boxBackground]);
 
   if (blackout) {
@@ -175,16 +180,16 @@ export const ProjectionSurface: React.FC<ProjectionSurfaceProps> = ({
     : {};
 
   const contentStyle: React.CSSProperties = editableSong
-    ? { width: '100%', height: '100%', overflow: 'auto', textAlign: 'left', ...boxStyle }
+    ? { width: '100%', height: '100%', overflow: 'auto', textAlign: 'left' }
     : sidePosition
     ? { width: '58%', marginLeft: settings.position === 'left' ? '0' : 'auto', marginRight: settings.position === 'right' ? '0' : 'auto', textAlign: settings.align, ...boxStyle }
     : { width: '100%', textAlign: settings.align, ...boxStyle };
 
   // Reserve space so the verse block doesn't slide under the reference bar.
   // The reference is absolutely positioned at 3% from top or bottom, with ~8% height for the label.
-  const refBarClearance = settings.showReference && reference ? '12%' : '4%';
-  const paddingTop = settings.showReference && reference && referenceIsTop ? refBarClearance : '4%';
-  const paddingBottom = settings.showReference && reference && !referenceIsTop ? refBarClearance : '4%';
+  const refBarClearance = settings.showReference && reference ? `${Math.max(12, settings.safeMargin + 6)}%` : `${settings.safeMargin}%`;
+  const paddingTop = settings.showReference && reference && referenceIsTop ? refBarClearance : `${settings.safeMargin}%`;
+  const paddingBottom = settings.showReference && reference && !referenceIsTop ? refBarClearance : `${settings.safeMargin}%`;
 
   const handleSongPaste = (event: React.ClipboardEvent<HTMLDivElement>) => {
     // Always paste plain text only: rich HTML/images from browsers or Word
@@ -215,8 +220,8 @@ export const ProjectionSurface: React.FC<ProjectionSurfaceProps> = ({
   };
 
   return (
-    <div className={`relative isolate overflow-hidden ${className}`} style={{ backgroundColor: settings.backgroundType === 'transparent' ? 'transparent' : settings.bgColor, containerType: 'size' }}>
-      <ProjectionBackground settings={settings} className="z-0" />
+    <div className={`relative isolate overflow-hidden ${className}`} style={{ backgroundColor: editableSong ? '#0f172a' : hideBackground || settings.backgroundType === 'transparent' ? 'transparent' : settings.bgColor, containerType: 'size' }}>
+      {!hideBackground && !editableSong && <ProjectionBackground settings={settings} live={live} className="z-0" />}
       {backgroundOverlay}
       {settings.showReference && reference && !songText && !editableSong && (
         <div style={referenceStyle}>
@@ -224,9 +229,9 @@ export const ProjectionSurface: React.FC<ProjectionSurfaceProps> = ({
           {referenceWithTranslation}
         </div>
       )}
-      <div ref={containerRef} className="absolute inset-0 z-10 flex flex-col px-[5%]" style={{ paddingTop, paddingBottom, justifyContent: justify, alignItems: sidePosition ? (settings.position === 'left' ? 'flex-start' : 'flex-end') : 'center' }}>
+      <div ref={containerRef} className="absolute inset-0 z-10 flex flex-col px-[5%]" style={editableSong ? {padding:0,justifyContent:'flex-start',alignItems:'stretch'} : { paddingTop, paddingBottom, paddingLeft: `${settings.safeMargin}%`, paddingRight: `${settings.safeMargin}%`, justifyContent: justify, alignItems: sidePosition ? (settings.position === 'left' ? 'flex-start' : 'flex-end') : 'center' }}>
         <div ref={contentRef} style={contentStyle}>
-          {editableSong ? <div ref={songEditorRef} contentEditable suppressContentEditableWarning onPaste={handleSongPaste} onInput={event => { onSongHtmlChange?.(event.currentTarget.innerHTML, event.currentTarget.innerText, event.currentTarget); onSongSelectionChange?.(); }} onMouseUp={onSongSelectionChange} onKeyUp={onSongSelectionChange} data-placeholder={songPlaceholder} aria-label="Edit song lyrics on slide preview" className={`song-document-editor whitespace-pre-wrap break-words outline-none ${songStyle?.useGlobalStyle !== false ? 'projection-global-song' : ''}`} style={{ ...textStyle, fontFamily: songStyle?.useGlobalStyle === false ? songStyle.fontFamily : textStyle.fontFamily, fontSize: '16px', color: songStyle?.useGlobalStyle === false ? songStyle.color : textStyle.color, fontWeight: songStyle?.useGlobalStyle === false ? (songStyle.bold ? 700 : 400) : 400, fontStyle: songStyle?.useGlobalStyle === false && songStyle.italic ? 'italic' : 'normal', lineHeight: 1.35 }} /> : songText ? <div className={`whitespace-pre-wrap break-words ${songStyle?.useGlobalStyle !== false ? 'projection-global-song' : ''}`} style={{ ...textStyle, lineHeight: 1.15, fontFamily: songStyle?.useGlobalStyle === false ? songStyle.fontFamily : textStyle.fontFamily, fontSize: `${fontBase * (songStyle?.useGlobalStyle === false ? songStyle.fontSize / 44 : 1)}cqh`, color: songStyle?.useGlobalStyle === false ? songStyle.color : textStyle.color, fontWeight: songStyle?.useGlobalStyle === false ? (songStyle.bold ? 700 : 400) : textStyle.fontWeight, fontStyle: songStyle?.useGlobalStyle === false && songStyle.italic ? 'italic' : textStyle.fontStyle, margin: '0.6cqh 0' }} dangerouslySetInnerHTML={{ __html: renderedSongHtml }} /> : !referenceOnly && verseList.map(v => (
+          {editableSong ? <div ref={songEditorRef} contentEditable suppressContentEditableWarning onPaste={handleSongPaste} onInput={event => { onSongHtmlChange?.(event.currentTarget.innerHTML, event.currentTarget.innerText, event.currentTarget); onSongSelectionChange?.(); }} onMouseUp={onSongSelectionChange} onKeyUp={onSongSelectionChange} data-placeholder={songPlaceholder} aria-label="Edit song lyrics on slide preview" className="song-document-editor whitespace-pre-wrap break-words outline-none" style={{fontFamily:'Arial, sans-serif',fontSize:'15px',color:'#e2e8f0',fontWeight:400,fontStyle:'normal',lineHeight:1.7,textAlign:'left',textTransform:'none',textShadow:'none',WebkitTextStroke:'0px'}} /> : songText ? <div className={`whitespace-pre-wrap break-words ${songStyle?.useGlobalStyle !== false ? 'projection-global-song' : ''}`} style={{ ...textStyle, lineHeight: 1.15, fontFamily: songStyle?.useGlobalStyle === false ? songStyle.fontFamily : textStyle.fontFamily, fontSize: `${fontBase * (songStyle?.useGlobalStyle === false ? songStyle.fontSize / 44 : 1)}cqh`, color: songStyle?.useGlobalStyle === false ? songStyle.color : textStyle.color, fontWeight: songStyle?.useGlobalStyle === false ? (songStyle.bold ? 700 : 400) : textStyle.fontWeight, fontStyle: songStyle?.useGlobalStyle === false && songStyle.italic ? 'italic' : textStyle.fontStyle, margin: '0.6cqh 0' }} dangerouslySetInnerHTML={{ __html: renderedSongHtml }} /> : !referenceOnly && verseList.map(v => (
             <p key={`${v.book}-${v.chapter}-${v.verse}`} className="break-words" style={{ ...textStyle, ...(lineMode ? lineBoxStyle : {}), fontSize: `${fontBase}cqh`, margin: lineMode ? '0.35cqh 0' : '0.6cqh 0' }}>
               {settings.showVerseNumbers && (
                 <sup style={{ fontSize: '0.45em', opacity: 0.75, marginRight: '0.35em', fontWeight: 700 }}>{v.verse}</sup>

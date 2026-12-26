@@ -1,3 +1,5 @@
+import { NewsTickerOverlay } from '../components/NewsTickerOverlay';
+import { timerOverlayVisible } from '../components/timerOverlayState.js';
 import { useEffect, useRef, useState } from 'react';
 import { useRemoteState } from './useRemoteState';
 import { PinGate, BackgroundLayer, DisplayChrome, useRemoteBackground } from './RemoteShell';
@@ -31,6 +33,7 @@ export default function RemoteTimerDisplay() {
 						<RemoteCameraVideo conn={conn} enabled className="absolute inset-0 h-full w-full object-cover" />
 					</>}
 				<TimerFeed conn={conn} showCooldownInfo={showCooldownInfo} />
+                <NewsTickerOverlay ticker={conn.state.newsTicker}/>
 				<DisplayChrome
 					connected={conn.connected}
 					bg={bg}
@@ -80,11 +83,12 @@ export function TimerFeed({ conn, compact = false, showCooldownInfo = true }: { 
 	const cooldownSec = transition ? Math.max(0, Math.ceil((transition.deadline - serverNow) / 1000)) : 0;
 	const handoff = handoffUntil !== null && now < handoffUntil;
 
+	const visible = compact || timerOverlayVisible(timer?.overlayMode || 'auto', {minutes,seconds}, Boolean(extra?.isRunning), showCooldown || handoff);
 	const digitSize = compact ? 'min(18vw, 22vh)' : 'min(25vw, 50vh)';
 
 	return (
 		<div className="absolute inset-0">
-			{(showCooldown || handoff) ? (
+			{visible && !state.clock?.show && ((showCooldown || handoff) ? (
 				<div className={`absolute inset-0 z-20 flex flex-col items-center justify-center text-center text-white overflow-hidden ${compact ? 'px-3 py-2' : showCooldownInfo ? 'px-6 pb-20 pt-10' : 'px-4'} ${handoff && !showCooldown ? 'animate-handoff-out' : 'animate-handoff-in'}`}>
 					{showCooldownInfo ? <div className="w-full max-w-[94vw] animate-next-program-enter">
 						<p className={`font-black uppercase tracking-[0.25em] text-amber-300 ${compact ? 'text-[10px]' : 'text-sm sm:text-xl'}`}>Next Program</p>
@@ -128,16 +132,17 @@ export function TimerFeed({ conn, compact = false, showCooldownInfo = true }: { 
 					{timer?.isPaused && (
 						<div className={`absolute font-bold uppercase tracking-[0.3em] text-white/60 ${compact ? 'bottom-2 text-[10px]' : 'bottom-[8vh] text-xl'}`}>Paused</div>
 					)}
+
+				</div>
+			))}
+
 					{state.clock?.show && state.clock.time && (
-						<div className="absolute inset-0 z-10 flex items-center justify-center bg-black/90">
-							<span className="font-bold text-white" style={{ fontSize: 'min(18vw, 30vh)', whiteSpace: 'nowrap', letterSpacing: '0.05em', textShadow: '4px 4px 8px rgba(0,0,0,0.8)' }}>
+						<div className="absolute inset-0 z-10 flex items-center justify-center ">
+							<span className={`font-bold text-white ${state.clock.mode==='flash' ? 'animate-pulse' : ''}`} style={{ fontSize: 'min(18vw, 30vh)', whiteSpace: 'nowrap', letterSpacing: '0.05em', textShadow: '4px 4px 8px rgba(0,0,0,0.8)' }}>
 								{state.clock.time}
 							</span>
 						</div>
 					)}
-				</div>
-			)}
-
 			{(alert?.show || alert?.flashing) && alert.message && (
 				<div className="absolute bottom-0 left-0 right-0 z-30">
 					<div className={`w-full text-center font-bold text-white px-4 ${compact ? 'py-1.5 text-xs' : 'py-4 text-[3vw]'} ${alert.flashing ? 'animate-pulse bg-red-600' : 'bg-red-600/90'}`} style={{ textShadow: '1px 1px 3px rgba(0,0,0,0.7)' }}>
