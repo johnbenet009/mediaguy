@@ -6,17 +6,22 @@ MediaGuy brings service timing, presentation, remote operation, and camera workf
 
 > **Project status:** The desktop app is the primary application. Bible presentation, song editing and projection, transcription, reference detection, display backgrounds, and remote camera workflows are available and continue to evolve. The Android companion is an early camera-only implementation; it sends video frames but no audio.
 >
-> **Current desktop version:** 1.0.4
+> **Current desktop version:** 1.0.3
 
 [![MediaGuy timer dashboard](docs/screenshots/timer-dashboard.png)](docs/screenshots/timer-dashboard.png)
 
 | Bible workspace | Song editor and slide previews | Auto Detect | Display & Background |
 |---|---|---|---|
-| [![Bible workspace](docs/screenshots/bible.png)](docs/screenshots/bible.png) | [![Song editor](docs/screenshots/songs.png)](docs/screenshots/songs.png) | [![Auto Detect panel](docs/screenshots/transcribe.png)](docs/screenshots/transcribe.png) | [![Display and background mixer](docs/screenshots/cameras.png)](docs/screenshots/cameras.png) |
+| <img width="1919" height="1033" alt="image" src="https://github.com/user-attachments/assets/5bef41ac-1a11-4707-a9f9-cf827f58985f" />
+ | <img width="1919" height="1035" alt="image" src="https://github.com/user-attachments/assets/9762bf8f-3358-4e92-8d50-d08ac6311599" />
+ |<img width="1919" height="1035" alt="image" src="https://github.com/user-attachments/assets/6c4d0d49-ef25-411d-bc0a-b9b4ca7ee0e9" />
+ | <img width="1912" height="1024" alt="image" src="https://github.com/user-attachments/assets/9ce964f6-883f-40d0-b975-82e1d486dfd5" />
+ |
 
 Auto Detect also offers an optional, cancellable Auto Project cue while transcription is live:
 
-[![Auto Project prompt](docs/screenshots/auto-project.png)](docs/screenshots/auto-project.png)
+<img width="1499" height="1031" alt="image" src="https://github.com/user-attachments/assets/3f5858d8-1d6e-4d99-841f-a39b586ff361" />
+
 
 ## Features
 
