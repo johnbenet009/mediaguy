@@ -1,11 +1,43 @@
-.cache/
+# Dependencies
 node_modules/
-dist/
 vite-core/node_modules/
+
+# Build outputs
+dist/
+build/
 vite-core/dist/
+
+# Generated public frontend bundles (rebuilt by npm run build / build-copy.js)
+public/assets/index-*.js
+public/assets/index-*.css
+
+# Logs and local scratch
+*.log
 npm-debug.log
 /keep_save.md
 use.txt
 toto.txt
 todo.md
 use.md
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+
+# Local environment / machine-specific
+.env
+.env.*
+local.properties
+
+# Sensitive/bulky local artifacts (do not commit)
+*.pfx
+*.p12
+*.zip
+upx-4.2.2-win64/
+
+# Worktrees / local tooling
+.kilo/worktrees/
+
+# Caches
+.cache/

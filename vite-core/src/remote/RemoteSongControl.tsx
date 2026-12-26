@@ -196,6 +196,10 @@ export default function RemoteSongControl() {
 								<span className="mb-1 block text-[10px] font-bold uppercase tracking-wide text-emerald-300">Stanza {index + 1}</span>
 								<span className="block whitespace-pre-line text-xs leading-relaxed text-slate-200">{stanza}</span>
 							</button>)}
+							{stanzas.length > 0 && <button type="button" onClick={() => saveSong(stanzas.length)} className="block min-h-12 w-full rounded border border-slate-700 bg-slate-900 px-3 py-2 text-left hover:border-emerald-600 hover:bg-slate-800">
+								<span className="block text-[10px] font-bold uppercase tracking-wide text-emerald-300">End of song · blank output</span>
+								<span className="block text-xs text-slate-400">Save and project the final blank slide</span>
+							</button>}
 						</div>}
 						<p className="text-[11px] leading-relaxed text-slate-500">Songs are saved to the main computer’s library. Open the Songs tab there to continue editing with the full desktop editor.</p>
 					</section>

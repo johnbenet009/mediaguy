@@ -77,6 +77,8 @@ const PRESETS: Array<{ label: string; color: string }> = [
 	{ label: 'Magenta', color: '#ff00ff' },
 ];
 
+// Kept exported here so existing remote screen imports keep working; a dedicated hook module would require changing those screens.
+// eslint-disable-next-line react-refresh/only-export-components -- shared hook export required by existing consumers
 export function useRemoteBackground(storageKey: string) {
 	const [bg, setBg] = useState<BgSettings>(() => {
 		try {

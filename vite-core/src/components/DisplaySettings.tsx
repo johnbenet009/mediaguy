@@ -1,5 +1,5 @@
-import React, { useRef, useState, useEffect } from 'react';
-import { X, Image, RefreshCw, ZoomIn, ZoomOut, FastForward, Rewind, Monitor, Clock3, BookOpen, Play } from 'lucide-react';
+﻿import React, { useRef, useState, useEffect, type ReactNode } from 'react';
+import { X, Image, RefreshCw, Minus, Plus, Monitor, Clock3, BookOpen, Play, Type, Timer, Palette, Eye, EyeOff, Check, type LucideIcon } from 'lucide-react';
 import { DisplaySizeSettings } from '../types';
 import { ProjectionSettingsPanel } from './ProjectionSettingsPanel';
 import type { ProjectionSettings } from './projectionSettings';
@@ -8,7 +8,7 @@ import { HelpShortcut } from './HowToGuide';
 interface DisplaySettingsProps {
   onClose: () => void;
   onClearCache?: () => void;
-  onTimeFormatChange?: (use12Hour: boolean) => void; // notify parent when user toggles 12/24 hour format
+  onTimeFormatChange?: (use12Hour: boolean) => void;
   displays: Array<{ id: number; label: string; isPrimary: boolean; isUsedByMainTimer: boolean }>;
   timerDisplay: number | null;
   bibleDisplay: number | null;
@@ -28,6 +28,38 @@ const DEFAULT_SIZES: DisplaySizeSettings = {
   programName: 100,
   showProgramName: true,
 };
+
+function Section({ id, title, subtitle, icon: Icon, headerCls, chipCls, right, children, delay = 0 }: { id: string; title: string; subtitle: string; icon: LucideIcon; headerCls: string; chipCls: string; right?: ReactNode; children: ReactNode; delay?: number }) {
+  return (
+    <section id={id} className="ds-section-in scroll-mt-4 overflow-hidden rounded-2xl border border-slate-800 bg-slate-950/60 shadow-lg shadow-black/20" style={{ animationDelay: `${delay}ms` }}>
+      <header className={`flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/80 bg-gradient-to-r px-4 py-3 ${headerCls}`}>
+        <div className="flex min-w-0 items-center gap-3">
+          <span className={`grid h-9 w-9 shrink-0 place-items-center rounded-xl border shadow-lg ${chipCls}`}><Icon size={17} /></span>
+          <div className="min-w-0">
+            <h3 className="text-sm font-bold text-white">{title}</h3>
+            <p className="mt-0.5 text-[11px] leading-snug text-slate-400">{subtitle}</p>
+          </div>
+        </div>
+        {right}
+      </header>
+      {children}
+    </section>
+  );
+}
+
+function Stepper({ label, value, dotCls, onDecrease, onIncrease, extra }: { label: string; value: number; dotCls: string; onDecrease: () => void; onIncrease: () => void; extra?: ReactNode }) {
+  const btnCls = 'grid h-8 w-8 shrink-0 place-items-center rounded-lg border border-slate-700 bg-slate-900 text-slate-300 transition-all duration-200 hover:border-slate-500 hover:bg-slate-800 hover:text-white active:scale-90';
+  return (
+    <div className="flex min-w-0 items-center gap-2 rounded-xl border border-slate-800 bg-slate-900/80 px-3 py-2.5 transition-colors duration-200 hover:border-slate-700">
+      <span className={`h-2 w-2 shrink-0 rounded-full ${dotCls}`} />
+      <span className="min-w-0 flex-1 truncate text-xs font-semibold text-slate-200">{label}</span>
+      {extra}
+      <button type="button" onClick={onDecrease} className={btnCls} title={`Decrease ${label.toLowerCase()} size`}><Minus size={14} /></button>
+      <span className="w-12 shrink-0 text-center text-sm font-bold tabular-nums text-white">{value}%</span>
+      <button type="button" onClick={onIncrease} className={btnCls} title={`Increase ${label.toLowerCase()} size`}><Plus size={14} /></button>
+    </div>
+  );
+}
 
 export function DisplaySettings({
   onClose,
@@ -52,6 +84,7 @@ export function DisplaySettings({
       onTimeFormatChange(use12HourFormat);
     }
   }, [onTimeFormatChange, use12HourFormat]);
+
   const [sizes, setSizes] = useState<DisplaySizeSettings>(() => {
     const savedSizes = localStorage.getItem('displaySizes');
     const parsedSizes = savedSizes ? JSON.parse(savedSizes) : {};
@@ -65,13 +98,12 @@ export function DisplaySettings({
       showProgramName: parsedSizes.showProgramName !== undefined ? parsedSizes.showProgramName : DEFAULT_SIZES.showProgramName,
     };
   });
-  
+
   const splashInputRef = useRef<HTMLInputElement>(null);
   const logoInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     localStorage.setItem('displaySizes', JSON.stringify(sizes));
-    // Dispatch storage event for real-time updates
     window.dispatchEvent(new Event('storage'));
   }, [sizes]);
 
@@ -118,364 +150,234 @@ export function DisplaySettings({
     window.dispatchEvent(new Event('storage'));
   };
 
+  const secondaryDisplays = displays.filter(display => !display.isPrimary);
+  const scrollTo = (id: string) => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+
+  const navChip = (id: string, label: string, cls: string) => (
+    <button type="button" onClick={() => scrollTo(id)} className={`rounded-full border px-3 py-1.5 text-[11px] font-bold transition-all duration-200 hover:-translate-y-px hover:shadow-lg active:translate-y-0 ${cls}`}>{label}</button>
+  );
+
+  const assignedPill = (assigned: boolean) => (
+    <span className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[10px] font-bold ${assigned ? 'bg-emerald-950 text-emerald-300' : 'bg-slate-800 text-slate-400'}`}>
+      <span className={`h-1.5 w-1.5 rounded-full ${assigned ? 'animate-pulse bg-emerald-400' : 'bg-slate-500'}`} />
+      {assigned ? 'Assigned' : 'Not assigned'}
+    </span>
+  );
+
   return (
-    <div 
-      className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50"
+    <div
+      className="ds-backdrop-in fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 backdrop-blur-sm sm:p-6"
       onClick={(e) => {
         if (e.target === e.currentTarget) {
           onClose();
         }
       }}
     >
-      <div className="bg-gray-800 p-4 sm:p-6 rounded-lg w-[min(96vw,1100px)] max-h-[92vh] overflow-y-auto custom-scrollbar">
-        <div className="flex justify-between items-center mb-6">
-          <div>
-            <h2 className="text-xl font-bold text-white">Display &amp; Background</h2>
-            <p className="mt-1 text-xs text-gray-400">One place for screen assignments, projection backgrounds, and display styling.</p>
-          </div>
-          <div className="flex items-center gap-2">
-            <HelpShortcut section="cameras" label="Display and background help" />
-            <button onClick={onClose} aria-label="Close display settings" className="grid h-9 w-9 place-items-center text-gray-400 hover:text-white">
-              <X size={20} />
-            </button>
-          </div>
-        </div>
-
-        <div className="space-y-4">
-          <section className="overflow-hidden rounded-xl border border-slate-700 bg-slate-900/80">
-            <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 px-4 py-3">
-              <div className="flex min-w-0 items-center gap-3">
-                <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg border border-cyan-800/70 bg-cyan-950/70 text-cyan-300"><Monitor size={17} /></span>
-                <div className="min-w-0">
-                  <h3 className="text-sm font-bold text-white">Screen assignments</h3>
-                  <p className="mt-0.5 text-xs text-slate-400">Choose a display for each output. A shared screen shows whichever output is active.</p>
-                </div>
+      <div className="ds-modal-in flex max-h-full w-full max-w-[1320px] flex-col overflow-hidden rounded-2xl border border-slate-700 bg-slate-900 shadow-2xl shadow-black/60">
+        <header className="shrink-0 border-b border-slate-800 bg-slate-950/80 px-5 pb-3.5 pt-4">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex min-w-0 items-center gap-3">
+              <span className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-gradient-to-br from-cyan-500 via-blue-600 to-violet-600 text-white shadow-lg shadow-blue-950/60">
+                <Monitor size={21} />
+              </span>
+              <div className="min-w-0">
+                <h2 className="truncate text-lg font-bold text-white">Display &amp; Background</h2>
+                <p className="mt-0.5 text-xs text-slate-400">Screens, projection style, timer sizes and branding - changes apply instantly.</p>
               </div>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <HelpShortcut section="cameras" label="Display and background help" />
+              <button type="button" onClick={onClose} aria-label="Close display settings" className="grid h-9 w-9 place-items-center rounded-lg border border-slate-800 text-slate-400 transition-all duration-200 hover:rotate-90 hover:border-slate-600 hover:bg-slate-800 hover:text-white">
+                <X size={18} />
+              </button>
+            </div>
+          </div>
+          <nav className="mt-3 flex flex-wrap gap-1.5" aria-label="Display settings sections">
+            {navChip('ds-screens', 'ðŸ–¥ Screens', 'border-cyan-800/80 bg-cyan-950/60 text-cyan-200 hover:bg-cyan-900/70')}
+            {navChip('ds-text', 'Aa Text style', 'border-violet-800/80 bg-violet-950/60 text-violet-200 hover:bg-violet-900/70')}
+            {navChip('ds-timer', 'â± Timer sizes', 'border-amber-800/80 bg-amber-950/60 text-amber-200 hover:bg-amber-900/70')}
+            {navChip('ds-branding', 'ðŸ–¼ Branding', 'border-pink-800/80 bg-pink-950/60 text-pink-200 hover:bg-pink-900/70')}
+          </nav>
+        </header>
+
+        <div className="custom-scrollbar flex-1 space-y-4 overflow-y-auto px-5 py-4">
+          <Section
+            id="ds-screens"
+            title="Screen Assignments"
+            subtitle="Choose which physical screen shows the timer, and which shows Bible & Songs."
+            icon={Monitor}
+            headerCls="from-cyan-950/70 via-slate-950 to-slate-950"
+            chipCls="border-cyan-800/70 bg-cyan-950/70 text-cyan-300 shadow-cyan-950/50"
+            delay={0}
+            right={(
               <div className="flex items-center gap-2">
-                <span className="rounded-full border border-slate-700 bg-slate-950 px-2.5 py-1 text-[10px] font-semibold text-slate-400">{displays.filter(display => !display.isPrimary).length} secondary</span>
-                <button type="button" onClick={onRefreshDisplays} className="inline-flex min-h-8 items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-2.5 text-[11px] font-semibold text-slate-200 transition hover:border-cyan-700 hover:bg-slate-700">
+                <span className="rounded-full border border-slate-700 bg-slate-950 px-2.5 py-1 text-[10px] font-semibold text-slate-400">{secondaryDisplays.length} secondary</span>
+                <button type="button" onClick={onRefreshDisplays} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-cyan-800 bg-cyan-950/70 px-2.5 text-[11px] font-semibold text-cyan-100 transition-all duration-200 hover:bg-cyan-900 active:scale-95">
                   <RefreshCw size={12} /> Detect
                 </button>
               </div>
-            </header>
-            <div className="grid gap-2.5 p-3 sm:grid-cols-2">
-              <section className="min-w-0 rounded-lg border border-slate-700/80 bg-slate-950/50 p-3">
-                <div className="mb-2 flex items-center gap-2">
-                  <Clock3 size={15} className="text-blue-300" />
-                  <h4 className="flex-1 text-xs font-bold text-slate-100">Timer</h4>
-                  <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${timerDisplay !== null ? 'bg-emerald-950 text-emerald-300' : 'bg-slate-800 text-slate-400'}`}>{timerDisplay !== null ? 'Assigned' : 'Not assigned'}</span>
+            )}
+          >
+            <div className="grid gap-3 p-3.5 sm:grid-cols-2">
+              <div className="min-w-0 rounded-xl border border-blue-800/60 bg-blue-950/20 p-3.5 transition-colors duration-200 hover:border-blue-700">
+                <div className="mb-2.5 flex items-center gap-2">
+                  <span className="grid h-7 w-7 place-items-center rounded-lg bg-blue-600/25 text-blue-300"><Clock3 size={14} /></span>
+                  <h4 className="flex-1 text-xs font-bold text-slate-100">Timer Display</h4>
+                  {assignedPill(timerDisplay !== null)}
                 </div>
                 <select aria-label="Timer display" value={timerDisplay ?? ''} onChange={event => onTimerDisplayChange(event.target.value ? Number(event.target.value) : null)} className="h-9 w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 text-xs font-semibold text-white outline-none transition focus:border-cyan-500">
                   <option value="">Choose a secondary screen</option>
-                  {displays.filter(display => !display.isPrimary).map(display => <option key={display.id} value={display.id}>{display.label}</option>)}
+                  {secondaryDisplays.map(display => <option key={display.id} value={display.id}>{display.label}</option>)}
                 </select>
-                <button type="button" disabled={timerDisplay === null} onClick={() => { if (timerDisplay !== null) window.electronAPI?.testDisplay?.(timerDisplay, 'timer'); }} className="mt-2 inline-flex min-h-8 items-center gap-1.5 rounded-md border border-slate-700 px-2.5 text-[11px] font-semibold text-slate-300 transition hover:border-blue-700 hover:bg-blue-950/40 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"><Play size={11} /> Test Timer display</button>
-              </section>
-              <section className="min-w-0 rounded-lg border border-slate-700/80 bg-slate-950/50 p-3">
-                <div className="mb-2 flex items-center gap-2">
-                  <BookOpen size={15} className="text-cyan-300" />
-                  <h4 className="flex-1 text-xs font-bold text-slate-100">Bible &amp; Songs</h4>
-                  <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${bibleDisplay !== null ? 'bg-emerald-950 text-emerald-300' : 'bg-slate-800 text-slate-400'}`}>{bibleDisplay !== null ? 'Assigned' : 'Not assigned'}</span>
+                <button type="button" disabled={timerDisplay === null} onClick={async () => { if (timerDisplay !== null) { const r = await window.electronAPI?.testDisplay?.(timerDisplay, 'timer'); if (r && r.ok === false) alert(r.message || 'Could not test the Timer display.'); } }} className="mt-2.5 inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-blue-800/70 bg-blue-950/50 px-2.5 text-[11px] font-semibold text-blue-200 transition-all duration-200 hover:bg-blue-900/60 hover:text-white active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"><Play size={11} /> Test Timer display</button>
+              </div>
+              <div className="min-w-0 rounded-xl border border-cyan-800/60 bg-cyan-950/20 p-3.5 transition-colors duration-200 hover:border-cyan-700">
+                <div className="mb-2.5 flex items-center gap-2">
+                  <span className="grid h-7 w-7 place-items-center rounded-lg bg-cyan-600/25 text-cyan-300"><BookOpen size={14} /></span>
+                  <h4 className="flex-1 text-xs font-bold text-slate-100">Bible &amp; Songs Display</h4>
+                  {assignedPill(bibleDisplay !== null)}
                 </div>
                 <select aria-label="Bible and Songs display" value={bibleDisplay ?? ''} onChange={event => onBibleDisplayChange(event.target.value ? Number(event.target.value) : null)} className="h-9 w-full rounded-lg border border-slate-700 bg-slate-900 px-2.5 text-xs font-semibold text-white outline-none transition focus:border-cyan-500">
                   <option value="">Choose a secondary screen</option>
-                  {displays.filter(display => !display.isPrimary).map(display => <option key={display.id} value={display.id}>{display.label}</option>)}
+                  {secondaryDisplays.map(display => <option key={display.id} value={display.id}>{display.label}</option>)}
                 </select>
-                <button type="button" disabled={bibleDisplay === null} onClick={() => { if (bibleDisplay !== null) window.electronAPI?.testDisplay?.(bibleDisplay, 'bible'); }} className="mt-2 inline-flex min-h-8 items-center gap-1.5 rounded-md border border-slate-700 px-2.5 text-[11px] font-semibold text-slate-300 transition hover:border-cyan-700 hover:bg-cyan-950/40 hover:text-white disabled:cursor-not-allowed disabled:opacity-40"><Play size={11} /> Test Bible &amp; Songs display</button>
-              </section>
-            </div>
-            {displays.filter(display => !display.isPrimary).length === 0 && <p role="status" className="border-t border-slate-800 px-4 py-2.5 text-xs text-amber-200">No secondary display detected. Connect one and choose Detect.</p>}
-          </section>
-
-          <ProjectionSettingsPanel settings={projectionSettings} onChange={onProjectionSettingsChange} embedded />
-
-          {/* Splash Screen Settings */}
-          <div className="space-y-4">
-            <h3 className="text-lg font-semibold text-white mb-2">Startup Splash Screen</h3>
-            
-            <div className="grid grid-cols-2 gap-3">
-            <button 
-              onClick={() => splashInputRef.current?.click()}
-                className="bg-indigo-600 text-white px-4 py-2 rounded hover:bg-indigo-500 flex items-center justify-center text-sm"
-              >
-                <Image className="mr-2" size={16} />
-                Upload Splash
-              </button>
-              
-              <button 
-                onClick={() => {
-                  localStorage.removeItem('splashImage');
-                  alert('Splash screen reset to default gradient background');
-                }}
-                className="bg-gray-600 text-white px-4 py-2 rounded hover:bg-gray-500 flex items-center justify-center text-sm"
-              >
-                <RefreshCw className="mr-2" size={16} />
-                Reset Default
-            </button>
-            </div>
-            <input
-              ref={splashInputRef}
-              type="file"
-              accept="image/*"
-              className="hidden"
-              onChange={handleSplashUpload}
-            />
-            
-            <p className="text-xs text-gray-400 text-center">
-              Custom splash images will override the default gradient background. 
-              The gradient provides a modern, professional look.
-            </p>
-          </div>
-
-          {/* Church Logo Settings */}
-          <div className="space-y-4">
-            <h3 className="text-lg font-semibold text-white mb-2">Church Logo</h3>
-            
-            <div className="grid grid-cols-2 gap-3">
-              <button 
-                onClick={() => logoInputRef.current?.click()}
-                className="bg-purple-600 text-white px-4 py-2 rounded hover:bg-purple-500 flex items-center justify-center text-sm"
-              >
-                <Image className="mr-2" size={16} />
-                Upload Logo
-              </button>
-              
-              <button 
-                onClick={() => {
-                  localStorage.removeItem('churchLogo');
-                  // Force storage event to update all components
-                  window.dispatchEvent(new StorageEvent('storage', {
-                    key: 'churchLogo',
-                    newValue: null,
-                    oldValue: localStorage.getItem('churchLogo')
-                  }));
-                  alert('Church logo removed successfully!');
-                }}
-                className="bg-gray-600 text-white px-4 py-2 rounded hover:bg-gray-500 flex items-center justify-center text-sm"
-              >
-                <RefreshCw className="mr-2" size={16} />
-                Remove Logo
-              </button>
-            </div>
-            <input
-              ref={logoInputRef}
-              type="file"
-              accept="image/*"
-              onChange={handleLogoUpload}
-              className="hidden"
-            />
-            
-            <p className="text-xs text-gray-400 text-center">
-              Upload your church logo to display on timer screens
-            </p>
-          </div>
-
-          {/* Size Controls */}
-          <div className="space-y-4">
-            <h3 className="text-lg font-semibold text-white mb-2">Size Controls</h3>
-            
-            {/* Grid Layout for Size Controls */}
-            <div className="grid grid-cols-2 gap-3">
-            {/* Timer Size */}
-              <div className="bg-gradient-to-br from-gray-700 to-gray-800 p-4 rounded-lg border border-gray-600 shadow-lg">
-                <div className="text-white text-sm mb-3 font-medium">Timer Size</div>
-                <div className="flex items-center justify-center space-x-3">
-                <button
-                  onClick={() => adjustSize('timer', -10)}
-                    className="bg-gradient-to-r from-red-500 to-red-600 hover:from-red-600 hover:to-red-700 text-white p-2 rounded-lg shadow-lg transition-all duration-200 hover:shadow-xl"
-                    title="Decrease timer size"
-                >
-                    <ZoomOut size={16} />
-                </button>
-                  <div className="bg-gray-900 px-3 py-2 rounded-lg border border-gray-600 min-w-[50px] text-center">
-                    <span className="text-white text-sm font-bold">{sizes.timer}%</span>
-                  </div>
-                <button
-                  onClick={() => adjustSize('timer', 10)}
-                    className="bg-gradient-to-r from-green-500 to-green-600 hover:from-green-600 hover:to-green-700 text-white p-2 rounded-lg shadow-lg transition-all duration-200 hover:shadow-xl"
-                    title="Increase timer size"
-                >
-                    <ZoomIn size={16} />
-                </button>
+                <button type="button" disabled={bibleDisplay === null} onClick={async () => { if (bibleDisplay !== null) { const r = await window.electronAPI?.testDisplay?.(bibleDisplay, 'bible'); if (r && r.ok === false) alert(r.message || 'Could not test the Bible/Songs display.'); } }} className="mt-2.5 inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-cyan-800/70 bg-cyan-950/50 px-2.5 text-[11px] font-semibold text-cyan-200 transition-all duration-200 hover:bg-cyan-900/60 hover:text-white active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"><Play size={11} /> Test Bible &amp; Songs display</button>
               </div>
             </div>
-
-            {/* Alert Size */}
-              <div className="bg-gradient-to-br from-gray-700 to-gray-800 p-4 rounded-lg border border-gray-600 shadow-lg">
-                <div className="text-white text-sm mb-3 font-medium">Alert Size</div>
-                <div className="flex items-center justify-center space-x-3">
-                <button
-                  onClick={() => adjustSize('alert', -10)}
-                    className="bg-gradient-to-r from-red-500 to-red-600 hover:from-red-600 hover:to-red-700 text-white p-2 rounded-lg shadow-lg transition-all duration-200 hover:shadow-xl"
-                    title="Decrease alert size"
-                >
-                    <ZoomOut size={16} />
-                </button>
-                  <div className="bg-gray-900 px-3 py-2 rounded-lg border border-gray-600 min-w-[50px] text-center">
-                    <span className="text-white text-sm font-bold">{sizes.alert}%</span>
-                  </div>
-                <button
-                  onClick={() => adjustSize('alert', 10)}
-                    className="bg-gradient-to-r from-green-500 to-green-600 hover:from-green-600 hover:to-green-700 text-white p-2 rounded-lg shadow-lg transition-all duration-200 hover:shadow-xl"
-                    title="Increase alert size"
-                >
-                    <ZoomIn size={16} />
-                </button>
-              </div>
+            <div className="mx-3.5 mb-3.5 flex flex-wrap items-center gap-3 rounded-xl border border-dashed border-slate-700 bg-slate-900 px-3 py-2.5 text-[11px] text-slate-400">
+              <span className="h-6 w-11 shrink-0 rounded-md border border-slate-600 shadow-inner" style={{ backgroundColor: projectionSettings.bgColor }} aria-hidden="true" />
+              <span><span className="font-bold text-slate-200">Background:</span> the live Program feed (camera / image / video) chosen in the Display &amp; Background tab.</span>
+              <span className="ml-auto rounded-md border border-slate-700 bg-slate-950 px-2 py-1 font-mono text-[10px] text-slate-300">Base colour {projectionSettings.bgColor}</span>
             </div>
+            {secondaryDisplays.length === 0 && <p role="status" className="mx-3.5 mb-3.5 rounded-xl border border-amber-800/70 bg-amber-950/40 px-3 py-2.5 text-xs text-amber-200">No secondary display detected. Connect one, then choose Detect.</p>}
+          </Section>
 
-            {/* Alert Speed */}
-              <div className="bg-gradient-to-br from-gray-700 to-gray-800 p-4 rounded-lg border border-gray-600 shadow-lg">
-                <div className="text-white text-sm mb-3 font-medium">Alert Speed</div>
-                <div className="flex items-center justify-center space-x-3">
-                <button
-                  onClick={() => adjustSize('alertSpeed', -10)}
-                    className="bg-gradient-to-r from-orange-500 to-orange-600 hover:from-orange-600 hover:to-orange-700 text-white p-2 rounded-lg shadow-lg transition-all duration-200 hover:shadow-xl"
-                    title="Decrease alert speed"
-                >
-                    <FastForward size={16} />
-                </button>
-                  <div className="bg-gray-900 px-3 py-2 rounded-lg border border-gray-600 min-w-[50px] text-center">
-                    <span className="text-white text-sm font-bold">{sizes.alertSpeed}%</span>
-                  </div>
-                <button
-                  onClick={() => adjustSize('alertSpeed', 10)}
-                    className="bg-gradient-to-r from-blue-500 to-blue-600 hover:from-blue-600 hover:to-blue-700 text-white p-2 rounded-lg shadow-lg transition-all duration-200 hover:shadow-xl"
-                    title="Increase alert speed"
-                >
-                    <Rewind size={16} />
-                </button>
-              </div>
-            </div>
+          <Section
+            id="ds-text"
+            title="Projection Text Style"
+            subtitle="Fonts, colours, outline, shadow and placement for Bible verses and song lyrics."
+            icon={Type}
+            headerCls="from-violet-950/70 via-slate-950 to-slate-950"
+            chipCls="border-violet-800/70 bg-violet-950/70 text-violet-300 shadow-violet-950/50"
+            delay={60}
+          >
+            <ProjectionSettingsPanel settings={projectionSettings} onChange={onProjectionSettingsChange} embedded />
+          </Section>
 
-            {/* Next Program Size */}
-              <div className="bg-gradient-to-br from-gray-700 to-gray-800 p-4 rounded-lg border border-gray-600 shadow-lg">
-                <div className="text-white text-sm mb-3 font-medium">Up Next Size</div>
-                <div className="flex items-center justify-center space-x-3">
-                <button
-                  onClick={() => adjustSize('nextProgram', -10)}
-                    className="bg-gradient-to-r from-red-500 to-red-600 hover:from-red-600 hover:to-red-700 text-white p-2 rounded-lg shadow-lg transition-all duration-200 hover:shadow-xl"
-                    title="Decrease up next size"
-                >
-                    <ZoomOut size={16} />
-                </button>
-                  <div className="bg-gray-900 px-3 py-2 rounded-lg border border-gray-600 min-w-[50px] text-center">
-                    <span className="text-white text-sm font-bold">{sizes.nextProgram}%</span>
-                  </div>
-                <button
-                  onClick={() => adjustSize('nextProgram', 10)}
-                    className="bg-gradient-to-r from-green-500 to-green-600 hover:from-green-600 hover:to-green-700 text-white p-2 rounded-lg shadow-lg transition-all duration-200 hover:shadow-xl"
-                    title="Increase up next size"
-                >
-                    <ZoomIn size={16} />
-                </button>
-              </div>
-            </div>
-
-              {/* Clock Size */}
-              <div className="bg-gradient-to-br from-gray-700 to-gray-800 p-4 rounded-lg border border-gray-600 shadow-lg">
-                <div className="text-white text-sm mb-3 font-medium">Clock Size</div>
-                <div className="flex items-center justify-center space-x-3">
-                  <button
-                    onClick={() => adjustSize('clock', -10)}
-                    className="bg-gradient-to-r from-red-500 to-red-600 hover:from-red-600 hover:to-red-700 text-white p-2 rounded-lg shadow-lg transition-all duration-200 hover:shadow-xl"
-                    title="Decrease clock size"
-                  >
-                    <ZoomOut size={16} />
-                  </button>
-                  <div className="bg-gray-900 px-3 py-2 rounded-lg border border-gray-600 min-w-[50px] text-center">
-                    <span className="text-white text-sm font-bold">{sizes.clock}%</span>
-                  </div>
-                  <button
-                    onClick={() => adjustSize('clock', 10)}
-                    className="bg-gradient-to-r from-green-500 to-green-600 hover:from-green-600 hover:to-green-700 text-white p-2 rounded-lg shadow-lg transition-all duration-200 hover:shadow-xl"
-                    title="Increase clock size"
-                  >
-                    <ZoomIn size={16} />
-                  </button>
-                </div>
-              </div>
-
-              {/* Program Name Size */}
-              <div className="bg-gradient-to-br from-gray-700 to-gray-800 p-4 rounded-lg border border-gray-600 shadow-lg">
-                <div className="flex justify-between items-center mb-3">
-                  <div className="text-white text-sm font-medium">Program Name</div>
-                  <button
-                    onClick={() => setSizes(prev => ({ ...prev, showProgramName: !prev.showProgramName }))}
-                    className={`p-1 rounded transition-colors ${sizes.showProgramName ? 'bg-blue-600 text-white' : 'bg-gray-600 text-gray-400'}`}
-                    title={sizes.showProgramName ? "Hide program name" : "Show program name"}
-                  >
-                    <Monitor size={14} />
-                  </button>
-                </div>
-                <div className="flex items-center justify-center space-x-3">
-                  <button
-                    onClick={() => adjustSize('programName', -10)}
-                    className="bg-gradient-to-r from-red-500 to-red-600 hover:from-red-600 hover:to-red-700 text-white p-2 rounded-lg shadow-lg transition-all duration-200 hover:shadow-xl"
-                    title="Decrease program name size"
-                  >
-                    <ZoomOut size={16} />
-                  </button>
-                  <div className="bg-gray-900 px-3 py-2 rounded-lg border border-gray-600 min-w-[50px] text-center">
-                    <span className="text-white text-sm font-bold">{sizes.programName}%</span>
-                  </div>
-                  <button
-                    onClick={() => adjustSize('programName', 10)}
-                    className="bg-gradient-to-r from-green-500 to-green-600 hover:from-green-600 hover:to-green-700 text-white p-2 rounded-lg shadow-lg transition-all duration-200 hover:shadow-xl"
-                    title="Increase program name size"
-                  >
-                    <ZoomIn size={16} />
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            {/* Time Format Setting */}
-            <div className="bg-gradient-to-br from-gray-700 to-gray-800 p-4 rounded-lg border border-gray-600 shadow-lg">
-              <div className="flex justify-between items-center mb-3">
-                <div className="text-white text-sm font-medium">Clock Format</div>
-                <span className="text-xs text-gray-400">{use12HourFormat ? '12-Hour Format' : '24-Hour Format'}</span>
-              </div>
-              <button
-                onClick={toggleTimeFormat}
-                className={`w-full py-2 px-4 rounded-lg font-medium transition-all duration-200 ${
-                  use12HourFormat
-                    ? 'bg-gradient-to-r from-blue-500 to-blue-600 hover:from-blue-600 hover:to-blue-700 text-white'
-                    : 'bg-gradient-to-r from-purple-500 to-purple-600 hover:from-purple-600 hover:to-purple-700 text-white'
-                }`}
-                title="Toggle between 12-hour and 24-hour format"
-              >
-                {use12HourFormat ? '🕐 12-Hour (AM/PM)' : '⏰ 24-Hour Format'}
-              </button>
-              <p className="text-xs text-gray-400 mt-3 text-center">
-                Click to toggle between 12-hour (AM/PM) and 24-hour time format
-              </p>
-            </div>
-
-            {/* Action Buttons */}
-            <div className="grid grid-cols-2 gap-3">
-            <button
-              onClick={resetSizes}
-                className="bg-gradient-to-r from-gray-600 to-gray-700 hover:from-gray-700 hover:to-gray-800 text-white px-4 py-3 rounded-lg shadow-lg transition-all duration-200 hover:shadow-xl flex items-center justify-center font-medium"
-            >
-                <RefreshCw className="mr-2" size={18} />
-                Reset Sizes
-            </button>
-            
-            {onClearCache && (
-              <button
-                onClick={onClearCache}
-                  className="bg-gradient-to-r from-purple-600 to-purple-700 hover:from-purple-700 hover:to-purple-800 text-white px-4 py-3 rounded-lg shadow-lg transition-all duration-200 hover:shadow-xl flex items-center justify-center font-medium"
-                title="Clear cache and refresh"
-              >
-                  <RefreshCw className="mr-2" size={18} />
-                Clear Cache
+          <Section
+            id="ds-timer"
+            title="Timer Display Sizes"
+            subtitle="How big each element looks on the stage (timer) screen."
+            icon={Timer}
+            headerCls="from-amber-950/70 via-slate-950 to-slate-950"
+            chipCls="border-amber-800/70 bg-amber-950/70 text-amber-300 shadow-amber-950/50"
+            delay={120}
+            right={(
+              <button type="button" onClick={resetSizes} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-amber-800 bg-amber-950/70 px-2.5 text-[11px] font-semibold text-amber-100 transition-all duration-200 hover:bg-amber-900 active:scale-95">
+                <RefreshCw size={12} /> Reset sizes
               </button>
             )}
+          >
+            <div className="space-y-3 p-3.5">
+              <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-3">
+                <Stepper label="Timer Size" value={sizes.timer} dotCls="bg-blue-400" onDecrease={() => adjustSize('timer', -10)} onIncrease={() => adjustSize('timer', 10)} />
+                <Stepper label="Alert Size" value={sizes.alert} dotCls="bg-rose-400" onDecrease={() => adjustSize('alert', -10)} onIncrease={() => adjustSize('alert', 10)} />
+                <Stepper label="Alert Speed" value={sizes.alertSpeed} dotCls="bg-orange-400" onDecrease={() => adjustSize('alertSpeed', -10)} onIncrease={() => adjustSize('alertSpeed', 10)} />
+                <Stepper label="Up Next Size" value={sizes.nextProgram} dotCls="bg-violet-400" onDecrease={() => adjustSize('nextProgram', -10)} onIncrease={() => adjustSize('nextProgram', 10)} />
+                <Stepper label="Clock Size" value={sizes.clock} dotCls="bg-emerald-400" onDecrease={() => adjustSize('clock', -10)} onIncrease={() => adjustSize('clock', 10)} />
+                <Stepper
+                  label="Program Name"
+                  value={sizes.programName}
+                  dotCls="bg-cyan-400"
+                  onDecrease={() => adjustSize('programName', -10)}
+                  onIncrease={() => adjustSize('programName', 10)}
+                  extra={(
+                    <button
+                      type="button"
+                      onClick={() => setSizes(prev => ({ ...prev, showProgramName: !prev.showProgramName }))}
+                      className={`grid h-8 w-8 shrink-0 place-items-center rounded-lg border transition-all duration-200 active:scale-90 ${sizes.showProgramName ? 'border-cyan-700 bg-cyan-950 text-cyan-200' : 'border-slate-700 bg-slate-900 text-slate-500'}`}
+                      title={sizes.showProgramName ? 'Hide program name' : 'Show program name'}
+                      aria-label={sizes.showProgramName ? 'Hide program name' : 'Show program name'}
+                    >
+                      {sizes.showProgramName ? <Eye size={14} /> : <EyeOff size={14} />}
+                    </button>
+                  )}
+                />
+              </div>
+
+              <div className="flex flex-wrap items-center gap-3 rounded-xl border border-slate-800 bg-slate-900/80 px-3 py-2.5">
+                <span className="flex items-center gap-2 text-xs font-semibold text-slate-200"><Clock3 size={14} className="text-emerald-300" /> Clock Format</span>
+                <div className="flex flex-1 gap-1.5 sm:max-w-sm" role="group" aria-label="Clock format">
+                  <button type="button" onClick={() => { if (!use12HourFormat) toggleTimeFormat(); }} aria-pressed={use12HourFormat} className={`h-9 flex-1 rounded-lg text-xs font-bold transition-all duration-200 active:scale-[0.98] ${use12HourFormat ? 'bg-gradient-to-r from-blue-500 to-blue-600 text-white shadow-lg shadow-blue-950/50' : 'border border-slate-700 bg-slate-950 text-slate-400 hover:text-white'}`}>ðŸ• 12-Hour (AM/PM)</button>
+                  <button type="button" onClick={() => { if (use12HourFormat) toggleTimeFormat(); }} aria-pressed={!use12HourFormat} className={`h-9 flex-1 rounded-lg text-xs font-bold transition-all duration-200 active:scale-[0.98] ${!use12HourFormat ? 'bg-gradient-to-r from-violet-500 to-purple-600 text-white shadow-lg shadow-purple-950/50' : 'border border-slate-700 bg-slate-950 text-slate-400 hover:text-white'}`}>â° 24-Hour</button>
+                </div>
+                <span className="text-[11px] text-slate-500">{use12HourFormat ? '12-Hour Format' : '24-Hour Format'}</span>
+                {onClearCache && (
+                  <button type="button" onClick={onClearCache} title="Clear cache and refresh" className="ml-auto inline-flex h-8 items-center gap-1.5 rounded-lg border border-purple-800 bg-purple-950/60 px-2.5 text-[11px] font-semibold text-purple-100 transition-all duration-200 hover:bg-purple-900 active:scale-95">
+                    <RefreshCw size={12} /> Clear Cache
+                  </button>
+                )}
+              </div>
             </div>
-          </div>
+          </Section>
+
+          <Section
+            id="ds-branding"
+            title="Branding"
+            subtitle="Startup splash screen and your church logo on the timer screens."
+            icon={Palette}
+            headerCls="from-pink-950/70 via-slate-950 to-slate-950"
+            chipCls="border-pink-800/70 bg-pink-950/70 text-pink-300 shadow-pink-950/50"
+            delay={180}
+          >
+            <div className="grid gap-3 p-3.5 sm:grid-cols-2">
+              <div className="rounded-xl border border-indigo-800/60 bg-indigo-950/20 p-3.5 transition-colors duration-200 hover:border-indigo-700">
+                <h4 className="flex items-center gap-2 text-xs font-bold text-slate-100"><Image size={14} className="text-indigo-300" /> Startup Splash Screen</h4>
+                <p className="mt-1.5 text-[11px] leading-relaxed text-slate-400">Shown briefly when a display window opens. Your image replaces the default gradient.</p>
+                <div className="mt-3 flex gap-2">
+                  <button type="button" onClick={() => splashInputRef.current?.click()} className="inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-lg bg-gradient-to-r from-indigo-500 to-indigo-600 px-3 text-xs font-bold text-white shadow-lg shadow-indigo-950/50 transition-all duration-200 hover:brightness-110 active:scale-[0.98]">
+                    <Image size={14} /> Upload Splash
+                  </button>
+                  <button type="button" onClick={() => { localStorage.removeItem('splashImage'); alert('Splash screen reset to default gradient background'); }} className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 text-xs font-semibold text-slate-300 transition-all duration-200 hover:border-slate-500 hover:text-white active:scale-[0.98]">
+                    <RefreshCw size={13} /> Reset Default
+                  </button>
+                </div>
+                <input ref={splashInputRef} type="file" accept="image/*" className="hidden" onChange={handleSplashUpload} />
+              </div>
+              <div className="rounded-xl border border-fuchsia-800/60 bg-fuchsia-950/20 p-3.5 transition-colors duration-200 hover:border-fuchsia-700">
+                <h4 className="flex items-center gap-2 text-xs font-bold text-slate-100"><Image size={14} className="text-fuchsia-300" /> Church Logo</h4>
+                <p className="mt-1.5 text-[11px] leading-relaxed text-slate-400">Displayed on the timer (stage) screens alongside the service timer.</p>
+                <div className="mt-3 flex gap-2">
+                  <button type="button" onClick={() => logoInputRef.current?.click()} className="inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-lg bg-gradient-to-r from-fuchsia-500 to-purple-600 px-3 text-xs font-bold text-white shadow-lg shadow-fuchsia-950/50 transition-all duration-200 hover:brightness-110 active:scale-[0.98]">
+                    <Image size={14} /> Upload Logo
+                  </button>
+                  <button type="button" onClick={() => {
+                    localStorage.removeItem('churchLogo');
+                    window.dispatchEvent(new StorageEvent('storage', {
+                      key: 'churchLogo',
+                      newValue: null,
+                      oldValue: localStorage.getItem('churchLogo')
+                    }));
+                    alert('Church logo removed successfully!');
+                  }} className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-rose-800/80 bg-rose-950/40 px-3 text-xs font-semibold text-rose-200 transition-all duration-200 hover:bg-rose-950 active:scale-[0.98]">
+                    <RefreshCw size={13} /> Remove Logo
+                  </button>
+                </div>
+                <input ref={logoInputRef} type="file" accept="image/*" onChange={handleLogoUpload} className="hidden" />
+              </div>
+            </div>
+          </Section>
         </div>
+
+        <footer className="flex shrink-0 flex-wrap items-center gap-3 border-t border-slate-800 bg-slate-950/80 px-5 py-3">
+          <p className="flex items-center gap-1.5 text-[11px] text-slate-500"><Check size={13} className="text-emerald-400" /> Changes apply instantly to both displays - no restart needed.</p>
+          <button type="button" onClick={onClose} className="ml-auto inline-flex h-9 items-center gap-1.5 rounded-lg bg-gradient-to-r from-cyan-500 to-blue-600 px-5 text-xs font-bold text-white shadow-lg shadow-blue-950/50 transition-all duration-200 hover:brightness-110 active:scale-[0.98]">
+            <Check size={14} /> Done
+          </button>
+        </footer>
       </div>
     </div>
   );
 }
+
+

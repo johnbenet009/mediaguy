@@ -10,10 +10,15 @@ import { useProjectionSettings } from './components/projectionSettings';
 import { ProjectionBackground } from './components/ProjectionBackground';
 import { DisplayLaunchSplash } from './components/DisplayLaunchSplash';
 import { useDisplayLaunchSplash } from './components/useDisplayLaunchSplash';
+import BibleProjection from './BibleProjection';
+import { parseTimerDisplayValue, timerDisplayStateChanged } from './components/timerDisplayState.js';
 
 function TimerDisplay() {
     const remote = useRemoteState();
-  const showLaunchSplash = useDisplayLaunchSplash();
+  const [suppressLaunchSplash, setSuppressLaunchSplash] = useState(false);
+  const showLaunchSplash = useDisplayLaunchSplash(suppressLaunchSplash);
+  const [showBibleProjection, setShowBibleProjection] = useState(false);
+  const [timerHandoffRevision, setTimerHandoffRevision] = useState(0);
   const [projectionSettings] = useProjectionSettings();
   const [timerState, setTimerState] = useState({
     minutes: 0,
@@ -24,6 +29,18 @@ function TimerDisplay() {
     isComplete: false,
     programName: '',
   });
+
+  useEffect(() => window.electronAPI?.onDisplayHandoff?.(route => {
+    setSuppressLaunchSplash(true);
+    setShowBibleProjection(route === 'bible');
+    if (route === 'timer') setTimerHandoffRevision(revision => revision + 1);
+  }), []);
+
+  useEffect(() => window.electronAPI?.onBibleProjectionClosed?.(() => {
+    setSuppressLaunchSplash(true);
+    setShowBibleProjection(false);
+    setTimerHandoffRevision(revision => revision + 1);
+  }), []);
   const [timerDeadline, setTimerDeadline] = useState<number | null>(() => {
     const s = localStorage.getItem('timerDeadline');
     return s ? Number(s) : null;
@@ -112,6 +129,27 @@ function TimerDisplay() {
     };
 
     loadInitialStates();
+
+    const syncTimerState = () => {
+      const storedTimerState = localStorage.getItem('timerState');
+      setTimerState(previous => timerDisplayStateChanged(previous, storedTimerState)
+        ? parseTimerDisplayValue(storedTimerState, previous)
+        : previous);
+      const storedDeadline = localStorage.getItem('timerDeadline');
+      if (storedDeadline) {
+        const nextDeadline = Number(storedDeadline);
+        if (Number.isFinite(nextDeadline)) setTimerDeadline(previous => previous === nextDeadline ? previous : nextDeadline);
+      }
+      const storedExtraTime = localStorage.getItem('extraTime');
+      setExtraTime(previous => timerDisplayStateChanged(previous, storedExtraTime)
+        ? parseTimerDisplayValue(storedExtraTime, previous)
+        : previous);
+      const storedAutoTimerDisplay = localStorage.getItem('autoTimerDisplay');
+      setAutoTimerDisplay(previous => timerDisplayStateChanged(previous, storedAutoTimerDisplay)
+        ? parseTimerDisplayValue(storedAutoTimerDisplay, previous)
+        : previous);
+    };
+    const syncInterval = window.setInterval(syncTimerState, 250);
     
     const handleStorageChange = (e: StorageEvent) => {
       if (!e.key) {
@@ -181,8 +219,11 @@ function TimerDisplay() {
     };
 
     window.addEventListener('storage', handleStorageChange);
-    return () => window.removeEventListener('storage', handleStorageChange);
-  }, [autoTimerDisplay.deadline]);
+    return () => {
+      window.clearInterval(syncInterval);
+      window.removeEventListener('storage', handleStorageChange);
+    };
+  }, [autoTimerDisplay.deadline, timerHandoffRevision]);
 
   useEffect(() => {
     if ((!autoTimerDisplay.enabled || !autoTimerDisplay.deadline) && !handoffFadeUntil) return;
@@ -347,6 +388,11 @@ function TimerDisplay() {
         </div>
       )}
       {showLaunchSplash && <DisplayLaunchSplash />}
+      {showBibleProjection && (
+        <div className="fixed inset-0 z-[100]">
+          <BibleProjection suppressLaunchSplash />
+        </div>
+      )}
     </div>
   );
 }

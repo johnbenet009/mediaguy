@@ -4,6 +4,8 @@ import { Activity, AlertTriangle, Check, Copy, Download, Loader2, Mic, MicOff, S
 import JSZip from 'jszip';
 import defaultBibleReferenceIndex from '../data/bible-reference-index.json';
 import { buildBibleReferenceIndex, findAllBibleReferences, type BibleReferenceIndex } from '../bibleReferenceDetector.js';
+import { findBibleNavigationIntents } from '../bibleNavigationIntent.js';
+import { getSpeechHealth, shouldAutoRestartSpeech, type SpeechHealth } from '../speechRecognitionHealth.js';
 import { HelpShortcut } from './HowToGuide';
 import {
   CANONICAL_BIBLE_BOOKS,
@@ -412,6 +414,7 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
   const [inputLevel, setInputLevel] = useState(0);
   const [inputDb, setInputDb] = useState(-60);
   const [inputLabel, setInputLabel] = useState('Microphone not connected');
+  const [speechHealth, setSpeechHealth] = useState<SpeechHealth>('waiting');
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
   const [selectedDeviceId, setSelectedDeviceId] = useState('');
   const [isListening, setIsListening] = useState(false);
@@ -475,6 +478,8 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
   const transcriptEndRef = useRef<HTMLDivElement>(null);
   const transcriptTextareaRef = useRef<HTMLTextAreaElement>(null);
   const transcriptRef = useRef(transcript);
+  const bibleAutoDetectEnabledRef = useRef(bibleAutoDetectEnabled);
+  bibleAutoDetectEnabledRef.current = bibleAutoDetectEnabled;
   const initialTranscriptRef = useRef(transcript);
   const lastScannedTranscriptRef = useRef(transcript);
   const bibleReferenceContextRef = useRef<{ book: string; chapter: number } | null>(null);
@@ -483,18 +488,35 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
   const audioContextRef = useRef<AudioContext | null>(null);
   const animationRef = useRef<number | null>(null);
   const meterGainRef = useRef(meterGain);
+  const inputDbRef = useRef(inputDb);
+  inputDbRef.current = inputDb;
+  const isPreparingRef = useRef(isPreparing);
+  isPreparingRef.current = isPreparing;
+  const lastSpeechResultAtRef = useRef(Date.now());
+  const lastAutomaticRestartAtRef = useRef(0);
+  const restartSpeechRef = useRef<(reason: string) => Promise<void>>(async () => undefined);
   const networkCheckIntervalRef = useRef<NodeJS.Timeout | null>(null);
   const restartTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const isRestartingRef = useRef(false);
   const transcriptionAttemptRef = useRef(0);
   const liveStatusCallbackRef = useRef(onLiveStatusChange);
   liveStatusCallbackRef.current = onLiveStatusChange;
+  const metaOAuthCallbackRef = useRef<(code: string) => void>(() => undefined);
+  const checkInternetRef = useRef<() => void>(() => undefined);
+  const customVocabularyRef = useRef(customVocabulary);
+  customVocabularyRef.current = customVocabulary;
+  const speakerSegmentsRef = useRef(speakerSegments);
+  speakerSegmentsRef.current = speakerSegments;
+  const transcriptChunksLengthRef = useRef(transcriptChunks.length);
+  transcriptChunksLengthRef.current = transcriptChunks.length;
+  const setBibleAutoDetectEnabledRef = useRef<(enabled: boolean) => void>(() => undefined);
 
   const setBibleAutoDetectEnabled = (enabled: boolean) => {
     localStorage.setItem('stageTimerBibleAutoDetect', String(enabled));
     if (onBibleAutoDetectChange) onBibleAutoDetectChange(enabled);
     else setLocalBibleAutoDetectEnabled(enabled);
   };
+  setBibleAutoDetectEnabledRef.current = setBibleAutoDetectEnabled;
 
   useEffect(() => {
     let active = true;
@@ -634,7 +656,7 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
     const handleMessage = (event: MessageEvent) => {
       if (event.origin !== window.location.origin) return;
       if (event.data.type === 'META_OAUTH_CODE') {
-        void handleMetaOAuthCallback(event.data.code);
+        void metaOAuthCallbackRef.current(event.data.code);
       } else if (event.data.type === 'META_OAUTH_ERROR') {
         setMetaError(event.data.error || 'Meta connection failed');
         setMetaConnecting(false);
@@ -649,7 +671,7 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
   }, [meterGain]);
 
   useEffect(() => {
-    void checkInternet();
+    checkInternetRef.current();
   }, []);
 
   useEffect(() => {
@@ -674,13 +696,16 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
         setIsListening(true);
         setStatus('Listening in Google Chrome');
         setError('');
+        lastSpeechResultAtRef.current = Date.now();
+        setSpeechHealth('receiving');
         isRestartingRef.current = false;
       } else if (event.type === 'end') {
         if (!isRestartingRef.current) {
           setIsListening(false);
-          setBibleAutoDetectEnabled(false);
+          setBibleAutoDetectEnabledRef.current(false);
           setInterim('');
           setStatus('Stopped');
+          setSpeechHealth('waiting');
           stopMeter();
         }
       } else if (event.type === 'error') {
@@ -689,58 +714,53 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
         if (isTransient) {
           setError(`Speech service interrupted (${event.error}). Reconnecting…`);
           setStatus('Reconnecting speech service');
-          if (!isRestartingRef.current) {
-            isRestartingRef.current = true;
+          if (!isRestartingRef.current && !restartTimeoutRef.current) {
             restartTimeoutRef.current = setTimeout(() => {
-              isRestartingRef.current = false;
-              if (isListening && !isPreparing) {
-                void startTranscription();
-              }
+              restartTimeoutRef.current = null;
+              void restartSpeechRef.current(`Speech service interrupted (${event.error}). Reconnecting…`);
             }, 2000);
           }
         } else if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
           setError('Google Chrome microphone permission was denied. Allow microphone access and try again.');
           setIsListening(false);
-          setBibleAutoDetectEnabled(false);
-          setInterim('');
+          setBibleAutoDetectEnabledRef.current(false);
           setInterim('');
           setStatus('Permission denied');
+          setSpeechHealth('waiting');
           stopMeter();
         } else {
           setError(`Google Chrome speech recognition error: ${event.error || 'unknown error'}`);
-          if (!isTransient) {
-            setIsListening(false);
-            setBibleAutoDetectEnabled(false);
-            setInterim('');
-            setInterim('');
-            setStatus('Chrome recognition error');
-            stopMeter();
-          } else {
-            if (!isRestartingRef.current) {
-              isRestartingRef.current = true;
-              restartTimeoutRef.current = setTimeout(() => {
-                isRestartingRef.current = false;
-                if (isListening && !isPreparing) {
-                  void startTranscription();
-                }
-              }, 2000);
-            }
-          }
+          setIsListening(false);
+          setBibleAutoDetectEnabledRef.current(false);
+          setInterim('');
+          setStatus('Chrome recognition error');
+          setSpeechHealth('waiting');
+          stopMeter();
         }
       } else if (event.type === 'result') {
         const finalText = event.finalText?.trim() || '';
         const interimText = event.interimText?.trim() || '';
+        if (finalText || interimText) {
+          lastSpeechResultAtRef.current = Date.now();
+          setSpeechHealth('receiving');
+        }
         
         if (finalText) {
           setInterim('');
           // Apply custom vocabulary
-          const vocabText = applyCustomVocabulary(finalText, customVocabulary);
+          const vocabText = applyCustomVocabulary(finalText, customVocabularyRef.current);
           // Auto-punctuate
           const punctuatedText = autoPunctuate(vocabText);
+          if (bibleAutoDetectEnabledRef.current) {
+            const intents = findBibleNavigationIntents(punctuatedText);
+            const latestIntent = intents[intents.length - 1];
+            if (latestIntent) window.dispatchEvent(new CustomEvent('stage-timer-bible-navigation-request', { detail: latestIntent }));
+          }
           
           // Detect speaker
-          const chunkIndex = transcriptChunks.length;
-          const previousSpeaker = speakerSegments.length > 0 ? speakerSegments[speakerSegments.length - 1].speaker : 'Preacher';
+          const chunkIndex = transcriptChunksLengthRef.current;
+          const currentSpeakerSegments = speakerSegmentsRef.current;
+          const previousSpeaker = currentSpeakerSegments.length > 0 ? currentSpeakerSegments[currentSpeakerSegments.length - 1].speaker : 'Preacher';
           const speaker = detectSpeaker(punctuatedText, previousSpeaker, chunkIndex);
           
           // Add segment with timestamp
@@ -765,58 +785,79 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
     // Periodic network check and auto-restart
     networkCheckIntervalRef.current = setInterval(() => {
       if (isListening && internetStatus === 'offline') {
-        void checkInternet();
+        checkInternetRef.current();
       }
     }, 10000);
     
     return () => {
       unsubscribe?.();
+      if (networkCheckIntervalRef.current) clearInterval(networkCheckIntervalRef.current);
+      networkCheckIntervalRef.current = null;
     };
   }, [bibleReferenceIndex, isListening, internetStatus]);
 
   useEffect(() => () => {
-    void window.electronAPI?.stopChromeSpeechRecognition?.();
+    void window.electronAPI?.stopChromeSpeechRecognition?.().catch(error => console.error('Could not stop speech recognition during cleanup:', error));
     if (animationRef.current !== null) cancelAnimationFrame(animationRef.current);
     if (networkCheckIntervalRef.current) clearInterval(networkCheckIntervalRef.current);
     if (restartTimeoutRef.current) clearTimeout(restartTimeoutRef.current);
     streamRef.current?.getTracks().forEach(track => track.stop());
-    void audioContextRef.current?.close();
+    void audioContextRef.current?.close().catch(() => undefined);
   }, []);
 
   const startMeter = async () => {
     if (streamRef.current) return;
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        ...(selectedDeviceId ? { deviceId: { exact: selectedDeviceId } } : {}),
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
-      },
-    });
-    streamRef.current = stream;
-    setInputLabel(stream.getAudioTracks()[0]?.label || 'Default microphone');
-    void navigator.mediaDevices.enumerateDevices().then(list => setDevices(list.filter(device => device.kind === 'audioinput'))).catch(() => undefined);
-    const audioContext = new AudioContext();
-    audioContextRef.current = audioContext;
-    const source = audioContext.createMediaStreamSource(stream);
-    const analyser = audioContext.createAnalyser();
-    analyser.fftSize = 1024;
-    source.connect(analyser);
-    const samples = new Uint8Array(analyser.fftSize);
-    const sample = () => {
-      analyser.getByteTimeDomainData(samples);
-      let sum = 0;
-      for (const value of samples) {
-        const normalized = (value - 128) / 128;
-        sum += normalized * normalized;
+    let stream: MediaStream | null = null;
+    let audioContext: AudioContext | null = null;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          ...(selectedDeviceId ? { deviceId: { exact: selectedDeviceId } } : {}),
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+      streamRef.current = stream;
+      setInputLabel(stream.getAudioTracks()[0]?.label || 'Default microphone');
+      void navigator.mediaDevices.enumerateDevices().then(list => setDevices(list.filter(device => device.kind === 'audioinput'))).catch(() => undefined);
+      audioContext = new AudioContext();
+      audioContextRef.current = audioContext;
+      const source = audioContext.createMediaStreamSource(stream);
+      const analyser = audioContext.createAnalyser();
+      analyser.fftSize = 1024;
+      source.connect(analyser);
+      const samples = new Uint8Array(analyser.fftSize);
+      const sample = () => {
+        analyser.getByteTimeDomainData(samples);
+        let sum = 0;
+        for (const value of samples) {
+          const normalized = (value - 128) / 128;
+          sum += normalized * normalized;
+        }
+        const rms = Math.sqrt(sum / samples.length) * meterGainRef.current;
+        setInputLevel(Math.min(1, rms * 3.4));
+        const rawRms = Math.sqrt(sum / samples.length);
+        const decibels = rawRms > 0 ? Math.max(-60, Math.round(20 * Math.log10(rawRms))) : -60;
+        inputDbRef.current = decibels;
+        setInputDb(decibels);
+        animationRef.current = requestAnimationFrame(sample);
+      };
+      sample();
+    } catch (error) {
+      if (animationRef.current !== null) cancelAnimationFrame(animationRef.current);
+      animationRef.current = null;
+      stream?.getTracks().forEach(track => track.stop());
+      streamRef.current = null;
+      if (audioContext && audioContext !== audioContextRef.current) {
+        void audioContext.close().catch(() => undefined);
       }
-      const rms = Math.sqrt(sum / samples.length) * meterGainRef.current;
-      setInputLevel(Math.min(1, rms * 3.4));
-      const rawRms = Math.sqrt(sum / samples.length);
-      setInputDb(rawRms > 0 ? Math.max(-60, Math.round(20 * Math.log10(rawRms))) : -60);
-      animationRef.current = requestAnimationFrame(sample);
-    };
-    sample();
+      if (audioContextRef.current) {
+        void audioContextRef.current.close().catch(() => undefined);
+      }
+      audioContextRef.current = null;
+      throw error;
+    }
   };
 
   const stopMeter = () => {
@@ -824,9 +865,10 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
     animationRef.current = null;
     streamRef.current?.getTracks().forEach(track => track.stop());
     streamRef.current = null;
-    void audioContextRef.current?.close();
+    void audioContextRef.current?.close().catch(() => undefined);
     audioContextRef.current = null;
     setInputLevel(0);
+    inputDbRef.current = -60;
     setInputDb(-60);
     setInputLabel('Microphone not connected');
   };
@@ -834,6 +876,9 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
   const startTranscription = async () => {
     const attemptId = ++transcriptionAttemptRef.current;
     const wasCancelled = () => transcriptionAttemptRef.current !== attemptId;
+    if (!isListening) lastAutomaticRestartAtRef.current = 0;
+    lastSpeechResultAtRef.current = Date.now();
+    setSpeechHealth('waiting');
     setBibleAutoDetectEnabled(true);
     setError('');
     setIsPreparing(true);
@@ -888,10 +933,53 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
       stopMeter();
       setStatus('Transcription unavailable');
       setError(lastError?.message || 'Could not start Google Chrome speech recognition after multiple attempts. Check Chrome installation and microphone permission.');
+      setIsListening(false);
+      setBibleAutoDetectEnabled(false);
+      setInterim('');
+      setSpeechHealth('waiting');
     } finally {
       if (!wasCancelled()) setIsPreparing(false);
     }
   };
+
+  const restartSpeechRecognition = async (reason: string) => {
+    if (!isListening || isPreparing || isRestartingRef.current) return;
+    isRestartingRef.current = true;
+    setStatus('Refreshing speech recognition');
+    setError(reason);
+    lastSpeechResultAtRef.current = Date.now();
+    const attemptId = transcriptionAttemptRef.current;
+    try {
+      await window.electronAPI?.stopChromeSpeechRecognition?.();
+      if (attemptId !== transcriptionAttemptRef.current) return;
+      await startTranscription();
+    } catch (cause) {
+      setIsListening(false);
+      setBibleAutoDetectEnabled(false);
+      setStatus('Speech recognition unavailable');
+      setError(cause instanceof Error ? cause.message : 'Could not restart speech recognition.');
+      setSpeechHealth('waiting');
+      stopMeter();
+    } finally {
+      isRestartingRef.current = false;
+    }
+  };
+  restartSpeechRef.current = restartSpeechRecognition;
+
+  useEffect(() => {
+    if (!isListening) return;
+    const interval = window.setInterval(() => {
+      const now = Date.now();
+      const health = getSpeechHealth(inputDbRef.current, lastSpeechResultAtRef.current, now);
+      setSpeechHealth(previous => previous === health ? previous : health);
+      if (shouldAutoRestartSpeech(health, lastAutomaticRestartAtRef.current, now) &&
+        !isPreparingRef.current && !isRestartingRef.current && !restartTimeoutRef.current) {
+        lastAutomaticRestartAtRef.current = now;
+        void restartSpeechRef.current('Microphone input is active, but speech recognition has returned no text. Reconnecting; check the selected microphone, internet connection, and Windows audio enhancements if this continues.');
+      }
+    }, 1000);
+    return () => window.clearInterval(interval);
+  }, [isListening]);
 
   const toggleMicrophoneTest = async () => {
     if (streamRef.current) {
@@ -910,13 +998,38 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
 
   const stopTranscription = () => {
     transcriptionAttemptRef.current += 1;
-    void window.electronAPI?.stopChromeSpeechRecognition?.();
+    if (restartTimeoutRef.current) clearTimeout(restartTimeoutRef.current);
+    restartTimeoutRef.current = null;
+    isRestartingRef.current = false;
+    void window.electronAPI?.stopChromeSpeechRecognition?.().catch(error => console.error('Could not stop speech recognition:', error));
     stopMeter();
     setIsPreparing(false);
     setIsListening(false);
     setBibleAutoDetectEnabled(false);
     setInterim('');
     setStatus('Stopped');
+    setSpeechHealth('waiting');
+  };
+
+  const clearTranscript = () => {
+    updateTranscript('');
+    lastScannedTranscriptRef.current = '';
+    bibleReferenceContextRef.current = null;
+    setDetectedBibleReference(null);
+    setTranscriptChunks([]);
+    setSpeakerSegments([]);
+    setInterim('');
+    setSearchQuery('');
+    setSearchMatchIndex(-1);
+    setUserScrolledUp(false);
+    setTranscriptCopyStatus('idle');
+    setAnalysis('');
+    setAnalysisError('');
+    setSocialGraphics([]);
+    setSelectedGraphicDay(null);
+    setPreviewGraphic(null);
+    setGraphicError('');
+    window.dispatchEvent(new CustomEvent('stage-timer-bible-suggestion-cancel'));
   };
 
   const remoteTranscribeHandlerRef = useRef<(command: { action?: string; text?: string }) => void>(() => undefined);
@@ -929,8 +1042,7 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
         if (isListening || isPreparing) stopTranscription();
         break;
       case 'clear':
-        updateTranscript('');
-        setInterim('');
+        clearTranscript();
         break;
       case 'set':
         if (!isListening && typeof command.text === 'string') updateTranscript(command.text);
@@ -959,18 +1071,11 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
         setError('');
         // Auto-restart transcription if it was listening and network recovered
         if (isListening && !isPreparing && !isRestartingRef.current) {
-          isRestartingRef.current = true;
+            if (restartTimeoutRef.current) clearTimeout(restartTimeoutRef.current);
           setStatus('Network restored, restarting transcription…');
-          // Small delay to let network stabilize
           restartTimeoutRef.current = setTimeout(() => {
-            if (isListening) {
-              void window.electronAPI?.stopChromeSpeechRecognition?.();
-              setTimeout(() => {
-                if (isListening) {
-                  void startTranscription();
-                }
-              }, 500);
-            }
+              restartTimeoutRef.current = null;
+              void restartSpeechRef.current('Internet access has returned. Reconnecting speech recognition…');
           }, 1000);
         }
       } else {
@@ -987,7 +1092,6 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
     }
   };
 
-  const checkInternetRef = useRef<() => void>(() => undefined);
   checkInternetRef.current = () => { void checkInternet(); };
   useEffect(() => {
     const requestCheck = () => checkInternetRef.current();
@@ -1213,6 +1317,7 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
       setMetaConnecting(false);
     }
   };
+  metaOAuthCallbackRef.current = (code) => { void handleMetaOAuthCallback(code); };
 
   const initiateMetaOAuth = () => {
     if (!metaAppId || !metaAppSecret) {
@@ -1563,14 +1668,53 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
             <button type="button" onClick={() => { setActiveSettingsTab('general'); setShowSettingsModal(true); }} className="inline-flex h-8 items-center justify-center gap-1.5 px-3 text-xs font-bold text-white bg-slate-800 hover:bg-slate-700 border border-slate-700 transition-colors" aria-label="Settings">
               <Settings2 size={13} /> Settings
             </button>
-            <button type="button" onClick={() => void copyTranscript()} disabled={!transcript} title="Copy transcript" aria-label="Copy transcript" className="grid h-8 w-8 place-items-center text-slate-400 hover:bg-slate-800 hover:text-white disabled:opacity-30">
+            <button type="button" onClick={() => void copyTranscript()} disabled={!transcript} title="Copy transcript to clipboard" aria-label="Copy transcript" className="inline-flex h-8 items-center justify-center gap-1.5 border border-slate-700 px-2 text-xs font-semibold text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-30">
               {transcriptCopyStatus === 'copied' ? <Check size={14} /> : transcriptCopyStatus === 'failed' ? <AlertTriangle size={14} /> : <Copy size={14} />}
+              {transcriptCopyStatus === 'copied' ? 'Copied' : transcriptCopyStatus === 'failed' ? 'Copy failed' : 'Copy'}
             </button>
-            {embedded && onClose && <button type="button" onClick={onClose} aria-label="Close auto detect panel" className="grid h-8 w-8 place-items-center text-slate-400 hover:bg-slate-800 hover:text-white"><X size={15} /></button>}
-            <button type="button" onClick={downloadTranscript} disabled={!transcript} title="Download transcript" aria-label="Download transcript" className="grid h-8 w-8 place-items-center text-slate-400 hover:bg-slate-800 hover:text-white disabled:opacity-30"><Download size={14} /></button>
-            <button type="button" onClick={() => { updateTranscript(''); setInterim(''); setAnalysis(''); setSocialGraphics([]); setSelectedGraphicDay(null); setPreviewGraphic(null); }} disabled={!transcript && !analysis} title="Clear transcript and saved copy" aria-label="Clear transcript" className="grid h-8 w-8 place-items-center text-slate-400 hover:bg-slate-800 hover:text-white disabled:opacity-30"><X size={14} /></button>
+            {embedded && onClose && <button type="button" onClick={onClose} aria-label="Close auto detect panel" title="Close Auto Detect panel" className="grid h-8 w-8 place-items-center text-slate-400 hover:bg-slate-800 hover:text-white"><X size={15} /></button>}
+            <button type="button" onClick={downloadTranscript} disabled={!transcript} title="Download transcript" aria-label="Download transcript" className="inline-flex h-8 items-center justify-center gap-1.5 border border-slate-700 px-2 text-xs font-semibold text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-30"><Download size={14} /> Download</button>
+            <button type="button" onClick={clearTranscript} disabled={!transcript && !interim && !analysis && transcriptChunks.length === 0 && speakerSegments.length === 0 && !searchQuery && !detectedBibleReference && !analysisError && !graphicError} title="Clear transcript, saved copy, and transcript analysis" aria-label="Clear transcript" className="inline-flex h-8 items-center justify-center gap-1.5 border border-red-900/70 px-2 text-xs font-semibold text-red-200 hover:bg-red-950/60 hover:text-white disabled:opacity-30"><X size={14} /> Clear transcript</button>
           </div>
         </header>
+
+        {embedded && (
+          <div className="shrink-0 border-b border-slate-800 bg-slate-950/60 px-3 py-1.5">
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="flex min-w-0 flex-1 items-center gap-1.5 text-[10px] text-slate-400" title={inputLabel}>
+                <Mic size={12} className={`shrink-0 ${isListening ? 'text-emerald-300' : 'text-slate-500'}`} />
+                <span className="max-w-40 truncate">{inputLabel}</span>
+                <span className="shrink-0 font-mono">{inputDb} dB</span>
+              </span>
+              <div className="flex h-2 w-24 shrink-0 gap-0.5" role="meter" aria-label="Microphone input level" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(inputLevel * 100)}>
+                {Array.from({ length: 12 }, (_, index) => {
+                  const active = index < Math.round(inputLevel * 12);
+                  const color = index > 9 ? 'bg-red-500' : index > 7 ? 'bg-amber-400' : 'bg-emerald-500';
+                  return <span key={index} className={`flex-1 ${active ? color : 'bg-slate-800'}`} />;
+                })}
+              </div>
+              {!isListening && !isPreparing && (
+                <button type="button" onClick={() => void toggleMicrophoneTest()} className="h-7 shrink-0 border border-slate-700 px-2 text-[10px] font-semibold text-slate-300 hover:bg-slate-800">
+                  {streamRef.current ? 'Stop mic test' : 'Test mic'}
+                </button>
+              )}
+              {isListening && speechHealth !== 'receiving' && (
+                <>
+                  <span role="status" aria-live="polite" className={`min-w-0 flex-1 text-[10px] ${speechHealth === 'stalled' ? 'text-amber-300' : 'text-slate-400'}`}>
+                    {speechHealth === 'stalled'
+                      ? 'Mic signal is active, but no speech text arrived. Reconnecting…'
+                      : 'No mic signal detected. Check the selected input and Windows microphone privacy.'}
+                  </span>
+                  {speechHealth === 'stalled' && (
+                    <button type="button" onClick={() => void restartSpeechRecognition('Manually reconnecting speech recognition…')} disabled={isPreparing || isRestartingRef.current} className="h-7 shrink-0 border border-amber-700 px-2 text-[10px] font-semibold text-amber-200 hover:bg-amber-950 disabled:opacity-40">
+                      Reconnect
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        )}
 
         {embedded && (
           <div className="shrink-0 border-b border-slate-800 bg-slate-950/80 px-3 py-2">

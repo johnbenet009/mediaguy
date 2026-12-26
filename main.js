@@ -1,4 +1,4 @@
-const { app, BrowserWindow, screen, dialog, nativeTheme, Menu, shell, powerSaveBlocker, ipcMain, safeStorage, session, net, protocol } = require('electron');
+﻿const { app, BrowserWindow, screen, dialog, nativeTheme, Menu, shell, powerSaveBlocker, ipcMain, safeStorage, session, net, protocol } = require('electron');
 protocol.registerSchemesAsPrivileged([{ scheme: 'mediaguy-media', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } }]);
 const path = require('path');
 const crypto = require('crypto');
@@ -10,6 +10,12 @@ const puppeteer = require('puppeteer-core');
 const Database = require('better-sqlite3');
 const { autoUpdater } = require('electron-updater');
 const remoteServer = require('./remote-server');
+const { ensureLocalHttpsCertificate, getLanAddresses } = require('./local-https');
+const { createVirtualCameraController } = require('./virtual-camera');
+const {
+    captureTimerDisplayReplacement,
+    consumeTimerDisplayReplacement,
+} = require('./timer-display-replacement');
 const updatePublishConfig = { provider: 'github', owner: 'johnbenet009', repo: 'mediaguy', releaseType: 'release' };
 const updateRepository = updatePublishConfig;
 
@@ -26,6 +32,59 @@ const publishAppUpdateState = (patch) => {
         if (!window.isDestroyed()) window.webContents.send('app-update-status', appUpdateState);
     });
     return appUpdateState;
+};
+
+let displayOutputState = {
+    revision: 0,
+    outputs: {},
+    lastError: null,
+    updatedAt: Date.now(),
+};
+
+const publishDisplayOutputState = (patch = {}) => {
+    displayOutputState = {
+        ...displayOutputState,
+        ...patch,
+        revision: displayOutputState.revision + 1,
+        updatedAt: Date.now(),
+    };
+    BrowserWindow.getAllWindows().forEach(window => {
+        if (!window.isDestroyed()) window.webContents.send('display-output-state', displayOutputState);
+    });
+    try {
+        remoteServer.publish({ displayOutputState });
+    } catch {
+        // Remote access is optional; local output state must work without it.
+    }
+    return displayOutputState;
+};
+
+const setDisplayOutput = (displayId, patch) => {
+    const key = String(displayId);
+    const previous = displayOutputState.outputs[key] || { kind: 'blank', status: 'closed', displayId, label: '' };
+    const outputs = { ...displayOutputState.outputs, [key]: { ...previous, ...patch, displayId } };
+    const nextError = patch.status === 'error' ? (patch.message || null) : (displayOutputState.lastError && displayOutputState.outputs[key] && displayOutputState.outputs[key].message === displayOutputState.lastError ? null : displayOutputState.lastError);
+    return publishDisplayOutputState({ outputs, lastError: nextError });
+};
+
+const clearDisplayOutput = (displayId, expectedKind = null, expectedOwnerId = null) => {
+    const outputs = { ...displayOutputState.outputs };
+    const key = String(displayId);
+    const current = outputs[key];
+    const kindMatches = expectedKind === null ||
+        (Array.isArray(expectedKind) ? expectedKind.includes(current?.kind) : current?.kind === expectedKind);
+    if (!kindMatches || (expectedOwnerId && current?.ownerId !== expectedOwnerId)) {
+        return displayOutputState;
+    }
+    delete outputs[key];
+    const lastError = displayOutputState.lastError && current?.message === displayOutputState.lastError
+        ? null
+        : displayOutputState.lastError;
+    return publishDisplayOutputState({ outputs, lastError });
+};
+
+const publishDisplayUnavailable = (channel, message) => {
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, message);
 };
 
 const formatReleaseNotes = (notes) => {
@@ -120,7 +179,7 @@ const checkLatestGithubRelease = () => {
 
 const checkForAppUpdates = async () => {
     if (['checking', 'downloading', 'downloaded'].includes(appUpdateState.status)) return appUpdateState;
-    publishAppUpdateState({ status: 'checking', message: 'Checking GitHub Releases…' });
+    publishAppUpdateState({ status: 'checking', message: 'Checking GitHub Releasesâ€¦' });
     if (getUpdateInstallMode() === 'manual') return checkLatestGithubRelease();
     try {
         await autoUpdater.checkForUpdates();
@@ -131,7 +190,7 @@ const checkForAppUpdates = async () => {
     return appUpdateState;
 };
 
-autoUpdater.on('checking-for-update', () => publishAppUpdateState({ status: 'checking', message: 'Checking GitHub Releases…' }));
+autoUpdater.on('checking-for-update', () => publishAppUpdateState({ status: 'checking', message: 'Checking GitHub Releasesâ€¦' }));
 autoUpdater.on('update-available', info => publishAppUpdateState({
     status: 'available',
     version: info.version,
@@ -150,7 +209,7 @@ autoUpdater.on('download-progress', progress => publishAppUpdateState({
     percent: Math.round(progress.percent),
     transferred: progress.transferred,
     total: progress.total,
-    message: `Downloading update… ${Math.round(progress.percent)}%`,
+    message: `Downloading updateâ€¦ ${Math.round(progress.percent)}%`,
 }));
 autoUpdater.on('update-downloaded', info => publishAppUpdateState({
     status: 'downloaded',
@@ -178,7 +237,7 @@ ipcMain.handle('app-update-current', () => appUpdateState);
 ipcMain.handle('app-update-check', () => checkForAppUpdates());
 ipcMain.handle('app-update-download', async () => {
     if (appUpdateState.status !== 'available') return appUpdateState;
-    publishAppUpdateState({ status: 'downloading', percent: 0, message: 'Starting download…' });
+    publishAppUpdateState({ status: 'downloading', percent: 0, message: 'Starting downloadâ€¦' });
     try {
         await autoUpdater.downloadUpdate();
     } catch (error) {
@@ -343,12 +402,17 @@ ipcMain.handle('startup-display-request', () => requestStartupDisplay());
 let mainWindow;
 let secondWindow;
 let secondWindowDisplayId = null;
+let secondWindowOwnerId = null;
 let timerWindows = new Map(); // Store multiple timer windows
 let speechBrowser = null;
 let speechPage = null;
 let speechServer = null;
+let speechBrowserPromise = null;
 let keepAwakeBlockerId = null;
 let cloudflaredProcess = null;
+let cloudflaredStartPromise = null;
+let cloudflaredStartCancel = null;
+let cloudflaredStartGeneration = 0;
 let cloudflareTunnelState = { running: false, url: '', error: '', accessPin: '', stage: 'idle' };
 const updateCloudflareTunnelState = (patch) => {
     cloudflareTunnelState = { ...cloudflareTunnelState, ...patch };
@@ -365,7 +429,7 @@ app.commandLine.appendSwitch('disable-background-timer-throttling');
 const gotTheLock = app.requestSingleInstanceLock();
 
 app.on('before-quit', () => {
-    if (speechBrowser) void speechBrowser.close();
+    if (speechBrowser) void speechBrowser.close().catch(error => console.error('Could not close the speech browser:', error));
     if (speechServer?.listening) speechServer.close();
     remoteServer.stop();
     stopCloudflareTunnel();
@@ -388,6 +452,25 @@ if (!gotTheLock) {
   });
 }
 
+// If a renderer crashes (OOM, GPU failure, uncaught error), reload just
+// that window instead of leaving a blank frameless screen the operator
+// cannot close. Throttled per window so a persistent crash cannot loop.
+const rendererCrashReloadAt = new Map();
+app.on('render-process-gone', (event, webContents, details) => {
+    const reason = details?.reason || '';
+    console.error(`Renderer gone (window ${webContents.id}, reason: ${reason}); attempting recovery reload.`);
+    if (reason === 'clean-exit' || webContents.isDestroyed()) return;
+    const now = Date.now();
+    const lastReload = rendererCrashReloadAt.get(webContents.id) || 0;
+    if (now - lastReload < 15000) return;
+    rendererCrashReloadAt.set(webContents.id, now);
+    try {
+        webContents.reload();
+    } catch (error) {
+        console.error('Could not reload crashed renderer:', error);
+    }
+});
+
 app.on('ready', () => {
     // Set Dark Theme
     nativeTheme.themeSource = 'dark';
@@ -408,6 +491,16 @@ app.on('ready', () => {
         const videoOnlyRequest = details?.mediaType === 'video';
         return requestingOrigin.startsWith('file://') && ((permission === 'media' && (audioOnlyRequest || videoOnlyRequest)) || permission === 'local-fonts');
     });
+
+    session.defaultSession.webRequest.onBeforeSendHeaders(
+        { urls: ['https://www.youtube.com/*', 'https://youtube.com/*', 'https://www.youtube-nocookie.com/*'] },
+        (details, callback) => {
+            const requestHeaders = { ...details.requestHeaders };
+            requestHeaders.Referer = 'https://mediaguy.app/';
+            requestHeaders.Origin = 'https://mediaguy.app';
+            callback({ cancel: false, requestHeaders });
+        },
+    );
     
     // Keep both the computer and display awake while Stage Timer is open.
     keepAwakeBlockerId = powerSaveBlocker.start('prevent-display-sleep');
@@ -453,10 +546,14 @@ app.on('ready', () => {
     });
 
     // Clear cache and load the built React app
-    mainWindow.webContents.session.clearCache().then(() => {
-        const indexPath = path.join(__dirname, 'public', 'index.html');
-        mainWindow.loadFile(indexPath);
-    });
+    const primaryWindow = mainWindow;
+    void primaryWindow.webContents.session.clearCache()
+        .catch(error => console.error('Could not clear the app cache before startup:', error))
+        .finally(() => {
+            if (primaryWindow.isDestroyed()) return;
+            const indexPath = path.join(__dirname, 'public', 'index.html');
+            void primaryWindow.loadFile(indexPath).catch(error => console.error('Could not load the MediaGuy workspace:', error));
+        });
 
     // Customize scrollbar
     mainWindow.webContents.on('did-finish-load', () => {
@@ -481,7 +578,7 @@ app.on('ready', () => {
 
 
     mainWindow.on('closed', () => {
-        app.quit();
+        if (process.platform !== 'darwin') app.quit();
     });
 });
 
@@ -502,18 +599,47 @@ function createMainWindow() {
         width: 1360,
         height: 900,
         minWidth: 1180,
+        minHeight: 600,
         title: `MediaGuy - v${app.getVersion()}`,
+        backgroundColor: '#111827',
+        darkTheme: true,
+        frame: false,
         webPreferences: {
             nodeIntegration: false,
             contextIsolation: true,
+            enableRemoteModule: false,
+            webSecurity: true,
+            cache: false,
+            backgroundThrottling: false,
+            preload: path.join(__dirname, 'preload.js'),
         },
         icon: path.join(__dirname, 'public', 'icon.ico'),
-        maximizable: false,
-        resizable: false
+        maximizable: true,
+        resizable: true
+    });
+
+    mainWindow.webContents.setWindowOpenHandler(({ url: targetUrl }) => {
+        try {
+            const parsed = new URL(targetUrl);
+            if (parsed.protocol === 'http:' || parsed.protocol === 'https:') void shell.openExternal(parsed.toString());
+        } catch {}
+        return { action: 'deny' };
+    });
+    mainWindow.webContents.on('will-navigate', (event, targetUrl) => {
+        try {
+            const parsed = new URL(targetUrl);
+            if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+                event.preventDefault();
+                void shell.openExternal(parsed.toString());
+            }
+        } catch {}
     });
 
     const indexPath = path.join(__dirname, 'public', 'index.html');
-    mainWindow.loadFile(indexPath);
+    void mainWindow.loadFile(indexPath).catch(error => console.error('Could not reload the MediaGuy workspace:', error));
+    mainWindow.on('closed', () => {
+        if (process.platform !== 'darwin') app.quit();
+    });
 }
 
 function createSecondWindow() {
@@ -528,7 +654,6 @@ function createSecondWindow() {
             const options = secondaryDisplays.map((display, index) => `Secondary Display ${index + 1}: ${display.bounds.width}x${display.bounds.height}`);
             
             // Create a custom dialog with dark theme
-            const { BrowserWindow } = require('electron');
             const dialogWindow = new BrowserWindow({
                 width: 450,
                 height: 300,
@@ -538,8 +663,9 @@ function createSecondWindow() {
                 frame: false,
                 backgroundColor: '#1a1a1a',
                 webPreferences: {
-                    nodeIntegration: true,
-                    contextIsolation: false
+                    nodeIntegration: false,
+                    contextIsolation: true,
+                    preload: path.join(__dirname, 'modal-preload.js'),
                 }
             });
             
@@ -650,13 +776,13 @@ function createSecondWindow() {
                 </head>
                 <body>
                     <div class="header">
-                        <div class="title">🖥️ Select Secondary Display</div>
+                        <div class="title">ðŸ–¥ï¸ Select Secondary Display</div>
                         <div class="message">Choose which secondary display to show the timer on:</div>
                     </div>
                     <div class="options">
                         ${options.map((option, index) => `
                             <div class="option-btn" onclick="selectDisplay(${index})">
-                                📺 ${option}
+                                ðŸ“º ${option}
                             </div>
                         `).join('')}
                     </div>
@@ -665,7 +791,7 @@ function createSecondWindow() {
                         <button class="cancel-btn" onclick="closeDialog()">Cancel</button>
                     </div>
                     <script>
-                        const { ipcRenderer } = require('electron');
+                        const ipcRenderer = window.modalAPI;
                         function selectDisplay(index) {
                             ipcRenderer.send('display-selected', index);
                         }
@@ -693,7 +819,7 @@ function createSecondWindow() {
             ipcMain.once('display-selected', (event, index) => {
                 try {
                     targetDisplay = secondaryDisplays[index];
-                    openTimerWindow(targetDisplay);
+                    openTimerWindow(targetDisplay, false, { allowReplace: true });
                     if (dialogWindow && !dialogWindow.isDestroyed()) {
                         dialogWindow.close();
                     }
@@ -741,8 +867,9 @@ function showNoSecondaryScreenModal() {
         resizable: true,
         frame: false,
         webPreferences: {
-            nodeIntegration: true,
-            contextIsolation: false,
+            nodeIntegration: false,
+            contextIsolation: true,
+            preload: path.join(__dirname, 'modal-preload.js'),
         },
         icon: path.join(__dirname, 'public', 'icon.ico'),
     });
@@ -995,14 +1122,14 @@ function showNoSecondaryScreenModal() {
         <body>
             <div class="header">
                 <div class="title">
-                    <span>⚠️</span>
+                    <span>âš ï¸</span>
                     <span>No Secondary Screen Detected</span>
                 </div>
                 <button class="close-btn" onclick="closeModal()" title="Close">&times;</button>
             </div>
             
             <div class="content">
-                <div class="icon">🖥️</div>
+                <div class="icon">ðŸ–¥ï¸</div>
                 <div class="message">No Secondary Screen Detected!</div>
                 <div class="description">
                     For optimal experience, please connect a secondary screen and restart the application. 
@@ -1010,28 +1137,28 @@ function showNoSecondaryScreenModal() {
                 </div>
                 
                 <div class="warning">
-                    ⚠️ <strong>Important:</strong> Without a secondary screen, you cannot display the timer on a separate display. 
+                    âš ï¸ <strong>Important:</strong> Without a secondary screen, you cannot display the timer on a separate display.
                     The timer display feature requires an external monitor or projector.
                 </div>
                 
                 <div class="buttons">
                     <button class="btn btn-refresh" onclick="refreshDisplays()" title="Check for displays">
-                        <span>🔄</span>
+                        <span>ðŸ”„</span>
                         <span>Refresh</span>
                     </button>
                     <button class="btn btn-close" onclick="closeApp()" title="Close application">
-                        <span>🚪</span>
+                        <span>ðŸšª</span>
                         <span>Close</span>
                     </button>
                     <button class="btn btn-continue" onclick="continueSingleDisplay()" title="Continue with single display">
-                        <span>▶️</span>
+                        <span>â–¶ï¸</span>
                         <span>Continue</span>
                     </button>
                 </div>
             </div>
             
             <script>
-                const { ipcRenderer } = require('electron');
+                const ipcRenderer = window.modalAPI;
                 
                 function closeModal() {
                     ipcRenderer.send('modal-closed');
@@ -1055,7 +1182,6 @@ function showNoSecondaryScreenModal() {
                         closeModal();
                     }
                 });
-                
                 // Handle escape key
                 document.addEventListener('keydown', (e) => {
                     if (e.key === 'Escape') {
@@ -1146,8 +1272,9 @@ function showAdvancedMultiScreenModal() {
         resizable: false,
         frame: false,
         webPreferences: {
-            nodeIntegration: true,
-            contextIsolation: false
+            nodeIntegration: false,
+            contextIsolation: true,
+            preload: path.join(__dirname, 'modal-preload.js'),
         },
         icon: path.join(__dirname, 'public', 'icon.ico'),
     });
@@ -1301,13 +1428,13 @@ function showAdvancedMultiScreenModal() {
         </head>
         <body>
              <div class="header">
-                 <div class="title">🖥️ Display Options</div>
+                 <div class="title">ðŸ–¥ï¸ Display Options</div>
                  <div class="message">Choose how you want to display the timer:</div>
              </div>
             
              <div class="options">
                  <div class="option-btn" onclick="selectOption('single')">
-                     <div class="option-icon">📺</div>
+                     <div class="option-icon">ðŸ“º</div>
                      <div class="option-text">
                          <div class="option-title">Single Display</div>
                          <div class="option-desc">Display timer on one secondary screen only</div>
@@ -1315,7 +1442,7 @@ function showAdvancedMultiScreenModal() {
                  </div>
                  
                  <div class="option-btn" onclick="selectOption('duplicate')">
-                     <div class="option-icon">🔄</div>
+                     <div class="option-icon">ðŸ”„</div>
                      <div class="option-text">
                          <div class="option-title">Duplicate Display</div>
                          <div class="option-desc">Mirror the same timer to multiple screens</div>
@@ -1328,7 +1455,7 @@ function showAdvancedMultiScreenModal() {
             </div>
             
             <script>
-                const { ipcRenderer } = require('electron');
+                const ipcRenderer = window.modalAPI;
                 
                 function selectOption(option) {
                     ipcRenderer.send('multi-screen-option-selected', option);
@@ -1421,12 +1548,19 @@ function showDuplicateDisplaySelector(displays) {
     // Create the same timer window on multiple displays
     displays.forEach((display, index) => {
         setTimeout(() => {
-            createTimerWindow(display, `duplicate-${index}`);
+            try {
+                createTimerWindow(display, `duplicate-${index}`);
+            } catch (error) {
+                const message = error instanceof Error ? error.message : 'Could not open the duplicate Timer display.';
+                setDisplayOutput(display.id, { kind: 'timer', status: 'error', message });
+                console.error('Could not open duplicate Timer display:', error);
+            }
         }, index * 500);
     });
 }
 
 function createTimerWindow(display, windowId) {
+    const ownerId = crypto.randomUUID();
     const timerWindow = new BrowserWindow({
         x: display.bounds.x,
         y: display.bounds.y,
@@ -1456,61 +1590,119 @@ function createTimerWindow(display, windowId) {
     // Store the window reference
     timerWindow.displayId = display.id;
     timerWindows.set(windowId, timerWindow);
+    setDisplayOutput(display.id, { kind: 'timer', status: 'opening', message: '', ownerId });
+    timerWindow.once('did-fail-load', (errorCode, errorDescription) => {
+        setDisplayOutput(display.id, {
+            kind: 'timer',
+            status: 'error',
+            message: `Timer display failed to load (${errorDescription || errorCode}).`,
+        });
+        publishDisplayUnavailable('timer-display-unavailable', errorDescription || 'The Timer display failed to load.');
+    });
+    timerWindow.once('ready-to-show', () => {
+        setDisplayOutput(display.id, { kind: 'timer', status: 'live', message: '' });
+    });
     
     // Clean up when window is closed
     timerWindow.on('closed', () => {
-        timerWindows.delete(windowId);
+        if (timerWindows.get(windowId) === timerWindow) timerWindows.delete(windowId);
+        clearDisplayOutput(display.id, 'timer', ownerId);
     });
     
     return timerWindow;
 }
 
-function openTimerWindow(display) {
+function openTimerWindow(display, startupSplash = false, { allowReplace = false } = {}) {
+    if (!allowReplace && bibleWindow && !bibleWindow.isDestroyed() && bibleWindowDisplayId === display.id) {
+        setDisplayOutput(display.id, {
+            kind: 'timer',
+            status: 'error',
+            message: 'Bible/Songs is already live on this display.',
+        });
+        publishDisplayUnavailable('timer-display-unavailable', 'Bible/Songs is already live on this display. Present Timer from Display Settings to replace it.');
+        return { ok: false, conflict: 'bible', message: 'Bible/Songs is already live on this display.' };
+    }
+    bibleTimerRestore = null;
+    const ownerId = crypto.randomUUID();
     closeDisplayModules(display.id, 'timer');
-    if (secondWindow) {
+    if (secondWindow && !secondWindow.isDestroyed()) {
         secondWindow.close();
     }
+    secondWindowOwnerId = ownerId;
 
     secondWindowDisplayId = display.id;
     saveLastSelectedDisplay(display.id);
+    setDisplayOutput(display.id, { kind: 'timer', status: 'opening', message: '', ownerId });
 
-    secondWindow = new BrowserWindow({
-        x: display.bounds.x,
-        y: display.bounds.y,
-        width: display.bounds.width,
-        height: display.bounds.height,
-        fullscreen: true,
-        frame: false,
-        skipTaskbar: true,
-        title: 'Stage Display',
-        webPreferences: {
-            nodeIntegration: false,
-            contextIsolation: true,
-            backgroundThrottling: false,
-            preload: path.join(__dirname, 'preload.js')
-        },
-        icon: path.join(__dirname, 'public', 'icon.ico'),
-    });
+    let createdTimerWindow;
+    try {
+        createdTimerWindow = new BrowserWindow({
+            x: display.bounds.x,
+            y: display.bounds.y,
+            width: display.bounds.width,
+            height: display.bounds.height,
+            fullscreen: true,
+            frame: false,
+            skipTaskbar: true,
+            title: 'Stage Display',
+            webPreferences: {
+                nodeIntegration: false,
+                contextIsolation: true,
+                backgroundThrottling: false,
+                preload: path.join(__dirname, 'preload.js')
+            },
+            icon: path.join(__dirname, 'public', 'icon.ico'),
+        });
 
-    // Load the timer route
-    const indexPath = path.join(__dirname, 'public', 'index.html');
-    secondWindow.loadURL(url.format({
-        pathname: indexPath,
-        protocol: 'file:',
-        slashes: true,
-        hash: '/timer'
-    }));
+        const indexPath = path.join(__dirname, 'public', 'index.html');
+        createdTimerWindow.loadURL(url.format({
+            pathname: indexPath,
+            protocol: 'file:',
+            slashes: true,
+            ...(startupSplash === true ? { query: { startupSplash: '1' } } : {}),
+            hash: '/timer'
+        }));
+    } catch (error) {
+        if (createdTimerWindow && !createdTimerWindow.isDestroyed()) createdTimerWindow.close();
+        secondWindow = null;
+        secondWindowDisplayId = null;
+        secondWindowOwnerId = null;
+        const message = error instanceof Error ? error.message : 'Could not open the Timer display.';
+        setDisplayOutput(display.id, { kind: 'timer', status: 'error', message });
+        return { ok: false, message };
+    }
+    secondWindow = createdTimerWindow;
 
     const timerWindow = secondWindow;
+    const timerDisplayId = display.id;
+    timerWindow.once('did-fail-load', (errorCode, errorDescription) => {
+        setDisplayOutput(timerDisplayId, {
+            kind: 'timer',
+            status: 'error',
+            message: `Timer display failed to load (${errorDescription || errorCode}).`,
+        });
+        publishDisplayUnavailable('timer-display-unavailable', errorDescription || 'The Timer display failed to load.');
+    });
+    timerWindow.once('ready-to-show', () => {
+        setDisplayOutput(timerDisplayId, { kind: 'timer', status: 'live', message: '' });
+    });
     timerWindow.on('closed', () => {
         if (secondWindow !== timerWindow) return;
         secondWindow = null;
         secondWindowDisplayId = null;
+        secondWindowOwnerId = null;
+        clearDisplayOutput(timerDisplayId, 'timer', ownerId);
+        if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('timer-display-closed');
     });
+    return { ok: true };
 }
 
 ipcMain.on('save-selected-display', (event, displayId) => {
     saveLastSelectedDisplay(displayId);
+});
+ipcMain.handle('save-selected-display', (event, displayId) => {
+    saveLastSelectedDisplay(displayId);
+    return { ok: true };
 });
 
 // Close all secondary displays without quitting the app
@@ -1520,12 +1712,19 @@ function closeAllDisplays() {
     }
     secondWindow = null;
     secondWindowDisplayId = null;
+    secondWindowOwnerId = null;
     timerWindows.forEach((win) => {
         if (win && !win.isDestroyed()) {
             win.close();
         }
     });
     timerWindows.clear();
+    if (bibleWindow && !bibleWindow.isDestroyed()) bibleWindow.close();
+    bibleWindow = null;
+    bibleWindowDisplayId = null;
+    bibleWindowOwnerId = null;
+    scheduledVideoTimerRestore = null;
+    publishDisplayOutputState({ outputs: {}, lastError: null });
 }
 
 function setupMenu() {
@@ -1630,7 +1829,7 @@ function setupMenu() {
                             defaultId: 0,
                             title: 'Clear All Data',
                             message: 'This will clear all saved data including:',
-                            detail: '• Programs and categories\n• Timer history\n• Display settings\n• Background preferences\n\nThis action cannot be undone. Are you sure you want to continue?'
+                            detail: 'â€¢ Programs and categories\nâ€¢ Timer history\nâ€¢ Display settings\nâ€¢ Background preferences\n\nThis action cannot be undone. Are you sure you want to continue?'
                         });
                         
                         if (result.response === 1) {
@@ -1661,6 +1860,18 @@ function setupMenu() {
                         app.quit();
                     }
                 }
+            ]
+        },
+        {
+            label: 'Edit',
+            submenu: [
+                { role: 'undo' },
+                { role: 'redo' },
+                { type: 'separator' },
+                { role: 'cut' },
+                { role: 'copy' },
+                { role: 'paste' },
+                { role: 'selectAll' }
             ]
         },
         {
@@ -1698,7 +1909,7 @@ const getAvailableDisplayList = () => {
         label: display.label || `Display ${idx + 1}: ${display.bounds.width}x${display.bounds.height}`,
         bounds: display.bounds,
         isPrimary: display.id === primaryDisplay.id,
-        isUsedByMainTimer: display.id === secondWindowDisplayId,
+        isUsedByMainTimer: isTimerWindowOpenOnDisplay(display.id),
     }));
 };
 
@@ -1800,49 +2011,84 @@ let microphoneStream = null;
 let shouldListen = false;
 let retryTimer = null;
 let retryDelay = 500;
+let recognitionSession = 0;
 const emit = data => window.__stageTimerEmit(data);
-const scheduleRecognitionRestart = () => {
-    if (!shouldListen || !recognition || retryTimer) return;
+const stopTracks = stream => stream?.getTracks().forEach(track => track.stop());
+const detachRecognition = current => {
+    if (!current) return;
+    current.onstart = null;
+    current.onend = null;
+    current.onerror = null;
+    current.onresult = null;
+    try {
+        current.abort();
+    } catch (error) {
+        console.warn('Could not abort the previous speech recognition session:', error);
+    }
+};
+const scheduleRecognitionRestart = (session, current) => {
+    if (!shouldListen || session !== recognitionSession || recognition !== current || retryTimer) return;
     retryTimer = window.setTimeout(() => {
         retryTimer = null;
-        if (!shouldListen || !recognition) return;
+        if (!shouldListen || session !== recognitionSession || recognition !== current) return;
         try {
-            recognition.start();
+            current.start();
         } catch (error) {
             retryDelay = Math.min(retryDelay * 2, 10000);
-            scheduleRecognitionRestart();
+            scheduleRecognitionRestart(session, current);
         }
     }, retryDelay);
 };
-window.startStageRecognition = async ({ language, deviceLabel }) => {
+window.startStageRecognition = async ({ language, deviceLabel } = {}) => {
+    window.stopStageRecognition();
+    const session = recognitionSession;
     shouldListen = true;
     retryDelay = 500;
     const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!Recognition) throw new Error('SpeechRecognition is not available in the installed Google Chrome build.');
+    if (!Recognition) {
+        shouldListen = false;
+        throw new Error('SpeechRecognition is not available in the installed Google Chrome build.');
+    }
+    let permissionStream = null;
+    let activeStream = null;
+    let activeRecognition = null;
     try {
-        const permissionStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        permissionStream = await navigator.mediaDevices.getUserMedia({ audio: true });
         const devices = await navigator.mediaDevices.enumerateDevices();
         const selected = deviceLabel && devices.find(device => device.kind === 'audioinput' && device.label === deviceLabel);
-        permissionStream.getTracks().forEach(track => track.stop());
+        stopTracks(permissionStream);
+        permissionStream = null;
+        if (session !== recognitionSession || !shouldListen) return { cancelled: true };
         microphoneStream = await navigator.mediaDevices.getUserMedia({ audio: selected ? { deviceId: { exact: selected.deviceId } } : true });
-        const audioTrack = microphoneStream.getAudioTracks()[0];
-        recognition = new Recognition();
-        recognition.continuous = true;
-        recognition.interimResults = true;
-        recognition.maxAlternatives = 1;
-        recognition.lang = language || 'en-US';
-        recognition.onstart = () => emit({ type: 'start' });
-        recognition.onend = () => {
+        activeStream = microphoneStream;
+        if (session !== recognitionSession || !shouldListen) {
+            stopTracks(activeStream);
+            if (microphoneStream === activeStream) microphoneStream = null;
+            return { cancelled: true };
+        }
+        const audioTrack = activeStream.getAudioTracks()[0];
+        activeRecognition = new Recognition();
+        recognition = activeRecognition;
+        activeRecognition.continuous = true;
+        activeRecognition.interimResults = true;
+        activeRecognition.maxAlternatives = 1;
+        activeRecognition.lang = language || 'en-US';
+        activeRecognition.onstart = () => {
+            if (session === recognitionSession && recognition === activeRecognition) emit({ type: 'start' });
+        };
+        activeRecognition.onend = () => {
+            if (session !== recognitionSession || recognition !== activeRecognition) return;
             if (shouldListen) {
-                scheduleRecognitionRestart();
+                scheduleRecognitionRestart(session, activeRecognition);
                 return;
             }
             emit({ type: 'end' });
-            microphoneStream?.getTracks().forEach(track => track.stop());
-            microphoneStream = null;
+            stopTracks(activeStream);
+            if (microphoneStream === activeStream) microphoneStream = null;
             recognition = null;
         };
-        recognition.onerror = event => {
+        activeRecognition.onerror = event => {
+            if (session !== recognitionSession || recognition !== activeRecognition) return;
             if (event.error === 'no-speech' && shouldListen) {
                 return;
             }
@@ -1851,11 +2097,12 @@ window.startStageRecognition = async ({ language, deviceLabel }) => {
                 retryDelay = Math.min(retryDelay * 2, 10000);
             } else {
                 shouldListen = false;
-                microphoneStream?.getTracks().forEach(track => track.stop());
-                microphoneStream = null;
+                stopTracks(activeStream);
+                if (microphoneStream === activeStream) microphoneStream = null;
             }
         };
-        recognition.onresult = event => {
+        activeRecognition.onresult = event => {
+            if (session !== recognitionSession || recognition !== activeRecognition) return;
             let finalText = '';
             let interimText = '';
             for (let index = event.resultIndex; index < event.results.length; index += 1) {
@@ -1867,109 +2114,180 @@ window.startStageRecognition = async ({ language, deviceLabel }) => {
             emit({ type: 'result', finalText, interimText });
         };
         try {
-            recognition.start(audioTrack);
+            activeRecognition.start(audioTrack);
             return { selectedDevice: selected?.label || audioTrack.label, customTrack: true };
         } catch (error) {
             if (!(error instanceof TypeError)) throw error;
-            recognition.start();
+            activeRecognition.start();
             return { selectedDevice: audioTrack.label, customTrack: false };
         }
     } catch (error) {
-        microphoneStream?.getTracks().forEach(track => track.stop());
-        microphoneStream = null;
+        if (session === recognitionSession) {
+            shouldListen = false;
+            if (recognition === activeRecognition) {
+                recognition = null;
+                detachRecognition(activeRecognition);
+            }
+            if (microphoneStream === activeStream) microphoneStream = null;
+            stopTracks(activeStream);
+        }
         throw error;
+    } finally {
+        stopTracks(permissionStream);
     }
 };
 window.stopStageRecognition = () => {
     shouldListen = false;
+    recognitionSession += 1;
     if (retryTimer) window.clearTimeout(retryTimer);
     retryTimer = null;
-    recognition?.stop();
+    const previousRecognition = recognition;
+    const previousStream = microphoneStream;
     recognition = null;
-    microphoneStream?.getTracks().forEach(track => track.stop());
     microphoneStream = null;
+    detachRecognition(previousRecognition);
+    stopTracks(previousStream);
 };
 </script></body></html>`;
 
-const ensureSpeechBrowser = async () => {
-        if (speechBrowser && speechPage && !speechBrowser.connected) {
-                speechBrowser = null;
-                speechPage = null;
-        }
-        if (speechBrowser && speechPage) return speechPage;
-
-        const executablePath = findChromeExecutable();
-        if (!executablePath) throw new Error('Google Chrome was not found. Install Google Chrome to use live transcription.');
-
-        if (!speechServer) {
-                speechServer = http.createServer((request, response) => {
-                        response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
-                        response.end(getSpeechPageHtml());
-                });
-                await new Promise((resolve, reject) => {
-                        speechServer.once('error', reject);
-                        speechServer.listen(0, '127.0.0.1', resolve);
-                });
-        }
-        const address = speechServer.address();
-        if (!address || typeof address === 'string') throw new Error('Could not start the local Chrome speech bridge.');
-        const origin = `http://127.0.0.1:${address.port}`;
-
-        // Add timeout for Puppeteer launch
-        const launchPromise = puppeteer.launch({
-                executablePath,
-            headless: true,
-                userDataDir: path.join(app.getPath('userData'), 'speech-chrome-profile'),
-                defaultViewport: { width: 400, height: 300 },
-                args: [
-                        '--no-first-run',
-                        '--no-default-browser-check',
-                        '--disable-background-timer-throttling',
-                        '--disable-renderer-backgrounding',
-                ],
+const withTimeout = (promise, milliseconds, message) => new Promise((resolve, reject) => {
+        let timedOut = false;
+        const timeout = setTimeout(() => {
+                timedOut = true;
+                reject(new Error(message));
+        }, milliseconds);
+        Promise.resolve(promise).then(value => {
+                clearTimeout(timeout);
+                if (timedOut) {
+                        if (value && typeof value.close === 'function') void value.close().catch(() => undefined);
+                        return;
+                }
+                resolve(value);
+        }, error => {
+                clearTimeout(timeout);
+                if (!timedOut) reject(error);
         });
-        
-        speechBrowser = await Promise.race([
-            launchPromise,
-            new Promise((_, reject) => setTimeout(() => reject(new Error('Puppeteer launch timeout (30s)')), 30000))
-        ]);
-        
-        await Promise.race([
-            speechBrowser.defaultBrowserContext().overridePermissions(origin, ['microphone']),
-            new Promise((_, reject) => setTimeout(() => reject(new Error('Permission override timeout (10s)')), 10000))
-        ]);
-        
-        speechPage = await Promise.race([
-            speechBrowser.newPage(),
-            new Promise((_, reject) => setTimeout(() => reject(new Error('New page timeout (10s)')), 10000))
-        ]);
-        
-        await speechPage.exposeFunction('__stageTimerEmit', data => {
-                if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('speech-recognition-event', data);
+});
+
+const ensureSpeechBrowser = () => {
+        if (speechBrowser && speechPage && speechBrowser.connected) return Promise.resolve(speechPage);
+        if (speechBrowserPromise) return speechBrowserPromise;
+
+        speechBrowserPromise = (async () => {
+                let browser = null;
+                let page = null;
+                try {
+                        if (speechBrowser && speechBrowser.connected && !speechPage) {
+                                const staleBrowser = speechBrowser;
+                                speechBrowser = null;
+                                await staleBrowser.close().catch(() => undefined);
+                        }
+                        if (!speechBrowser || !speechBrowser.connected) {
+                                speechBrowser = null;
+                                speechPage = null;
+                        }
+
+                        const executablePath = findChromeExecutable();
+                        if (!executablePath) throw new Error('Google Chrome was not found. Install Google Chrome to use live transcription.');
+
+                        if (!speechServer || !speechServer.listening) {
+                                const previousServer = speechServer;
+                                if (previousServer) {
+                                        try {
+                                                previousServer.close();
+                                        } catch {}
+                                }
+                                const server = http.createServer((request, response) => {
+                                        response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+                                        response.end(getSpeechPageHtml());
+                                });
+                                speechServer = server;
+                                await new Promise((resolve, reject) => {
+                                        const onError = error => {
+                                                server.removeListener('error', onError);
+                                                reject(error);
+                                        };
+                                        server.once('error', onError);
+                                        server.listen(0, '127.0.0.1', () => {
+                                                server.removeListener('error', onError);
+                                                resolve();
+                                        });
+                                }).catch(error => {
+                                        try {
+                                                server.close();
+                                        } catch {}
+                                        if (speechServer === server) speechServer = null;
+                                        throw error;
+                                });
+                        }
+
+                        const address = speechServer.address();
+                        if (!address || typeof address === 'string') throw new Error('Could not start the local Chrome speech bridge.');
+                        const origin = `http://127.0.0.1:${address.port}`;
+
+                        browser = await withTimeout(puppeteer.launch({
+                                executablePath,
+                                headless: true,
+                                userDataDir: path.join(app.getPath('userData'), 'speech-chrome-profile'),
+                                defaultViewport: { width: 400, height: 300 },
+                                args: [
+                                        '--no-first-run',
+                                        '--no-default-browser-check',
+                                        '--disable-background-timer-throttling',
+                                        '--disable-renderer-backgrounding',
+                                ],
+                        }), 30000, 'Puppeteer launch timeout (30s)');
+                        speechBrowser = browser;
+
+                        await withTimeout(
+                                browser.defaultBrowserContext().overridePermissions(origin, ['microphone']),
+                                10000,
+                                'Permission override timeout (10s)',
+                        );
+                        page = await withTimeout(browser.newPage(), 10000, 'New page timeout (10s)');
+                        speechPage = page;
+
+                        await page.exposeFunction('__stageTimerEmit', data => {
+                                if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('speech-recognition-event', data);
+                        });
+                        await withTimeout(
+                                page.goto(origin, { waitUntil: 'domcontentloaded', timeout: 15000 }),
+                                15000,
+                                'Page load timeout (15s)',
+                        );
+
+                        browser.on('disconnected', () => {
+                                if (speechBrowser === browser) {
+                                        speechBrowser = null;
+                                        speechPage = null;
+                                }
+                        });
+                        return page;
+                } catch (error) {
+                        if (speechBrowser === browser) {
+                                speechBrowser = null;
+                                speechPage = null;
+                        }
+                        if (browser) await browser.close().catch(() => undefined);
+                        throw error;
+                }
+        })().finally(() => {
+                speechBrowserPromise = null;
         });
-        
-        await Promise.race([
-            speechPage.goto(origin, { waitUntil: 'domcontentloaded', timeout: 15000 }),
-            new Promise((_, reject) => setTimeout(() => reject(new Error('Page load timeout (15s)')), 15000))
-        ]);
-        
-        speechBrowser.on('disconnected', () => {
-                speechBrowser = null;
-                speechPage = null;
-        });
-        return speechPage;
+        return speechBrowserPromise;
 };
 
 ipcMain.handle('start-chrome-speech-recognition', async (event, request) => {
         const page = await ensureSpeechBrowser();
         // Add timeout for the actual speech recognition start
-        return Promise.race([
+        return withTimeout(
             page.evaluate(options => window.startStageRecognition(options), {
                     language: typeof request?.language === 'string' ? request.language : 'en-US',
                     deviceLabel: typeof request?.deviceLabel === 'string' ? request.deviceLabel : '',
             }),
-            new Promise((_, reject) => setTimeout(() => reject(new Error('Speech recognition start timeout (20s)')), 20000))
-        ]);
+            20000,
+            'Speech recognition start timeout (20s)',
+        );
 });
 
 ipcMain.handle('stop-chrome-speech-recognition', async () => {
@@ -2217,7 +2535,7 @@ ipcMain.handle('analyze-church-transcript', async (event, request) => {
         }
     }
 
-    throw lastError || new Error('No AI provider configured. Add an API key in Settings → AI.');
+    throw lastError || new Error('No AI provider configured. Add an API key in Settings â†’ AI.');
 });
 
 async function analyzeWithCopilot(token, transcript, systemPrompt) {
@@ -2452,10 +2770,43 @@ Keep the summary and sermon sections useful but concise. Do not claim posts have
 // Bible projection window support
 let bibleWindow = null;
 let bibleWindowDisplayId = null;
+let bibleWindowOwnerId = null;
+let bibleTimerRestore = null;
+let scheduledVideoTimerRestore = null;
+const virtualCameraController = createVirtualCameraController({
+    helperPath: path.join(__dirname, 'public', 'virtual-camera', 'MediaGuyVirtualCamera.exe'),
+    sourceDllPath: path.join(__dirname, 'public', 'virtual-camera', 'SimpleMediaSource.dll'),
+    sourceClsid: '{9812588D-5CE9-4E4C-ABC1-049138D10DCE}',
+    getOutputWindow: () => {
+        if (bibleWindow && !bibleWindow.isDestroyed()) return bibleWindow;
+        if (secondWindow && !secondWindow.isDestroyed()) return secondWindow;
+        return mainWindow && !mainWindow.isDestroyed() ? mainWindow : null;
+    },
+});
+function isTimerWindowOpenOnDisplay(displayId) {
+    return Boolean(
+        (secondWindow && !secondWindow.isDestroyed() && secondWindowDisplayId === displayId) ||
+        [...timerWindows.values()].some(timerWindow =>
+            timerWindow && !timerWindow.isDestroyed() && timerWindow.displayId === displayId),
+    );
+}
+
+function getTimerWindowOnDisplay(displayId) {
+    if (secondWindow && !secondWindow.isDestroyed() && secondWindowDisplayId === displayId) {
+        return secondWindow;
+    }
+    for (const timerWindow of timerWindows.values()) {
+        if (timerWindow && !timerWindow.isDestroyed() && timerWindow.displayId === displayId) {
+            return timerWindow;
+        }
+    }
+    return null;
+}
+
 function closeDisplayModules(displayId, except = null) {
-    if (except !== 'bible' && bibleWindow && bibleWindowDisplayId === displayId) bibleWindow.close();
+    if (except !== 'bible' && bibleWindow && !bibleWindow.isDestroyed() && bibleWindowDisplayId === displayId) bibleWindow.close();
     if (except !== 'timer') {
-        if (secondWindow && secondWindowDisplayId === displayId) secondWindow.close();
+        if (secondWindow && !secondWindow.isDestroyed() && secondWindowDisplayId === displayId) secondWindow.close();
         for (const [windowId, timerWindow] of timerWindows) {
             if (timerWindow && !timerWindow.isDestroyed() && timerWindow.displayId === displayId) {
                 timerWindow.close();
@@ -2465,15 +2816,52 @@ function closeDisplayModules(displayId, except = null) {
     }
 }
 
-ipcMain.on('open-bible-projection', (event, displayId) => {
+function restoreTimerAfterBibleClose(displayId) {
+    const replacement = consumeTimerDisplayReplacement(bibleTimerRestore, displayId);
+    bibleTimerRestore = null;
+    if (!replacement) return;
+
+    if (replacement.window && !replacement.window.isDestroyed()) {
+        replacement.window.webContents.send('display-handoff', 'timer');
+        setDisplayOutput(displayId, { kind: 'timer', status: 'live', message: '' });
+        return;
+    }
+
+    const targetDisplay = screen.getAllDisplays().find(display => display.id === replacement.displayId);
+    if (!targetDisplay || targetDisplay.id === screen.getPrimaryDisplay().id) {
+        console.error('Could not restore Timer after Bible/Songs closed: the display is no longer available.');
+        return;
+    }
+
+    const result = openTimerWindow(targetDisplay, false, { allowReplace: true });
+    if (!result.ok) {
+        console.error('Could not restore Timer after Bible/Songs closed:', result.message);
+    }
+}
+
+function openBibleProjectionWindow(displayId, { allowReplace = false, kind = 'bible' } = {}) {
     const targetDisplay = getSecondaryDisplays().find(d => d.id === displayId);
     if (!targetDisplay) {
-        event.sender.send('bible-projection-display-unavailable');
-        return;
+        setDisplayOutput(displayId, { kind, status: 'error', message: 'The selected Bible/Songs display is unavailable.' });
+        return { ok: false, message: 'The selected Bible/Songs display is unavailable.' };
+    }
+    const timerWindow = kind === 'video' ? null : getTimerWindowOnDisplay(targetDisplay.id);
+    bibleTimerRestore = timerWindow
+        ? { ...captureTimerDisplayReplacement(targetDisplay.id, true), window: timerWindow }
+        : null;
+    const ownerId = bibleWindowOwnerId || crypto.randomUUID();
+    bibleWindowOwnerId = ownerId;
+    setDisplayOutput(targetDisplay.id, { kind, status: 'opening', message: '', ownerId });
+    if (timerWindow) {
+        bibleWindow = timerWindow;
+        bibleWindowDisplayId = targetDisplay.id;
+        timerWindow.webContents.send('display-handoff', 'bible');
+        setDisplayOutput(targetDisplay.id, { kind, status: 'live', message: '', ownerId });
+        return { ok: true };
     }
     closeDisplayModules(targetDisplay.id, 'bible');
 
-    if (bibleWindow) {
+    if (bibleWindow && !bibleWindow.isDestroyed()) {
         if (bibleWindowDisplayId !== targetDisplay.id) {
             bibleWindow.setFullScreen(false);
             bibleWindow.setBounds({
@@ -2486,56 +2874,189 @@ ipcMain.on('open-bible-projection', (event, displayId) => {
             bibleWindow.setFullScreen(true);
         }
         bibleWindow.show();
-        return;
+        setDisplayOutput(targetDisplay.id, { kind, status: 'live', message: '', ownerId });
+        return { ok: true };
     }
 
-    bibleWindow = new BrowserWindow({
-        x: targetDisplay.bounds.x,
-        y: targetDisplay.bounds.y,
-        width: targetDisplay.bounds.width,
-        height: targetDisplay.bounds.height,
-        fullscreen: true,
-        frame: false,
-        skipTaskbar: true,
-        title: 'Bible Projection',
-        transparent: true,
-        backgroundColor: '#00000000',
-        webPreferences: {
-            nodeIntegration: false,
-            contextIsolation: true,
-            preload: path.join(__dirname, 'preload.js'),
-            backgroundThrottling: false
-        },
-        icon: path.join(__dirname, 'public', 'icon.ico'),
-    });
+    let createdBibleWindow;
+    try {
+        createdBibleWindow = new BrowserWindow({
+            x: targetDisplay.bounds.x,
+            y: targetDisplay.bounds.y,
+            width: targetDisplay.bounds.width,
+            height: targetDisplay.bounds.height,
+            fullscreen: true,
+            frame: false,
+            skipTaskbar: true,
+            title: 'Bible Projection',
+            transparent: true,
+            backgroundColor: '#00000000',
+            webPreferences: {
+                nodeIntegration: false,
+                contextIsolation: true,
+                preload: path.join(__dirname, 'preload.js'),
+                backgroundThrottling: false
+            },
+            icon: path.join(__dirname, 'public', 'icon.ico'),
+        });
 
-    const indexPath = path.join(__dirname, 'public', 'index.html');
-    bibleWindow.loadURL(url.format({
-        pathname: indexPath,
-        protocol: 'file:',
-        slashes: true,
-        hash: '/bible-projection'
-    }));
+        const indexPath = path.join(__dirname, 'public', 'index.html');
+        createdBibleWindow.loadURL(url.format({
+            pathname: indexPath,
+            protocol: 'file:',
+            slashes: true,
+            hash: '/bible-projection'
+        }));
+    } catch (error) {
+        if (createdBibleWindow && !createdBibleWindow.isDestroyed()) createdBibleWindow.close();
+        bibleWindow = null;
+        bibleWindowDisplayId = null;
+        bibleWindowOwnerId = null;
+        const message = error instanceof Error ? error.message : 'Could not open the Bible/Songs display.';
+        setDisplayOutput(targetDisplay.id, { kind, status: 'error', message });
+        return { ok: false, message };
+    }
+    bibleWindow = createdBibleWindow;
 
     bibleWindowDisplayId = targetDisplay.id;
 
     const projectionWindow = bibleWindow;
+    const projectionDisplayId = targetDisplay.id;
+    projectionWindow.once('did-fail-load', (errorCode, errorDescription) => {
+        setDisplayOutput(projectionDisplayId, {
+            kind,
+            status: 'error',
+            message: `Bible/Songs display failed to load (${errorDescription || errorCode}).`,
+        });
+        publishDisplayUnavailable('bible-projection-display-unavailable', errorDescription || 'The Bible/Songs display failed to load.');
+    });
+    projectionWindow.once('ready-to-show', () => {
+        const current = displayOutputState.outputs[String(projectionDisplayId)];
+        setDisplayOutput(projectionDisplayId, { kind: current?.kind || kind, status: 'live', message: current?.message || '' });
+    });
     projectionWindow.on('closed', () => {
         if (bibleWindow !== projectionWindow) return;
         bibleWindow = null;
         bibleWindowDisplayId = null;
+        bibleWindowOwnerId = null;
+        scheduledVideoTimerRestore = null;
+        clearDisplayOutput(projectionDisplayId, ['bible', 'song', 'video'], ownerId);
+        restoreTimerAfterBibleClose(projectionDisplayId);
         if (mainWindow && !mainWindow.isDestroyed()) {
             mainWindow.webContents.send('bible-projection-closed');
         }
     });
+    return { ok: true };
+}
+
+ipcMain.handle('open-bible-projection', (event, displayId, options = {}) => {
+    try {
+        const allowReplace = Boolean(options && options.allowReplace === true);
+        const kind = typeof options?.kind === 'string' && ['bible', 'song', 'video'].includes(options.kind) ? options.kind : 'bible';
+        const result = openBibleProjectionWindow(displayId, { allowReplace, kind });
+        if (!result.ok) {
+            publishDisplayUnavailable('bible-projection-display-unavailable', result.message);
+        }
+        return result;
+    } catch (error) {
+        const message = error instanceof Error ? error.message : 'Could not open the Bible/Songs display.';
+        setDisplayOutput(displayId, { kind, status: 'error', message });
+        publishDisplayUnavailable('bible-projection-display-unavailable', message);
+        return { ok: false, message };
+    }
 });
 
-ipcMain.on('close-bible-projection', () => {
-    if (bibleWindow) {
+ipcMain.handle('display-output-state', () => ({ ...displayOutputState }));
+
+ipcMain.handle('open-scheduled-video-projection', (event, displayId, playbackId) => {
+    if (typeof playbackId !== 'string' || !playbackId) {
+        return { ok: false, message: 'The scheduled video cue is invalid.' };
+    }
+    const targetDisplay = getSecondaryDisplays().find(display => display.id === displayId);
+    if (!targetDisplay) return { ok: false, message: 'The selected Bible/Songs display is unavailable.' };
+
+    const timerWasOpen = Boolean(
+        (secondWindow && !secondWindow.isDestroyed() && secondWindowDisplayId === targetDisplay.id) ||
+        [...timerWindows.values()].some(timerWindow =>
+            timerWindow && !timerWindow.isDestroyed() && timerWindow.displayId === targetDisplay.id),
+    );
+    try {
+        const result = openBibleProjectionWindow(targetDisplay.id, { allowReplace: true, kind: 'video' });
+        if (!result.ok) {
+            if (timerWasOpen) {
+                const restoreResult = openTimerWindow(targetDisplay, false, { allowReplace: true });
+                if (!restoreResult.ok) {
+                    console.error('Could not restore Timer after scheduled video launch failed:', restoreResult.message);
+                }
+            }
+            return result;
+        }
+        scheduledVideoTimerRestore = { playbackId, displayId: targetDisplay.id, timerWasOpen };
+        setDisplayOutput(targetDisplay.id, { kind: 'video', status: 'live', message: 'Scheduled video' });
+        return { ok: true };
+    } catch (error) {
+        console.error('Could not open the scheduled video projection:', error);
+        if (timerWasOpen) {
+            try {
+                const restoreResult = openTimerWindow(targetDisplay, false, { allowReplace: true });
+                if (!restoreResult.ok) {
+                    console.error('Could not restore Timer after scheduled video launch failed:', restoreResult.message);
+                }
+            } catch (restoreError) {
+                console.error('Could not restore Timer after scheduled video launch failed:', restoreError);
+            }
+        }
+        return { ok: false, message: error instanceof Error ? error.message : 'Could not open the scheduled video output.' };
+    }
+});
+
+ipcMain.handle('stop-scheduled-video-projection', (event, playbackId) => {
+    const restore = scheduledVideoTimerRestore;
+    if (!restore || restore.playbackId !== playbackId) return { ok: true, restored: false };
+    scheduledVideoTimerRestore = null;
+    if (!restore.timerWasOpen) return { ok: true, restored: false };
+    if (secondWindow && !secondWindow.isDestroyed() && secondWindowDisplayId !== restore.displayId) {
+        return { ok: true, restored: false };
+    }
+
+    const targetDisplay = screen.getAllDisplays().find(display => display.id === restore.displayId);
+    if (!targetDisplay || targetDisplay.id === screen.getPrimaryDisplay().id) {
+        return { ok: false, message: 'The Timer display is no longer available; it was not restored.' };
+    }
+    try {
+        const restoreResult = openTimerWindow(targetDisplay, false, { allowReplace: true });
+        if (!restoreResult.ok) {
+            return { ok: false, message: restoreResult.message || 'Could not restore the Timer display.' };
+        }
+        return { ok: true, restored: true };
+    } catch (error) {
+        console.error('Could not restore Timer after scheduled video playback:', error);
+        return { ok: false, message: error instanceof Error ? error.message : 'Could not restore the Timer display.' };
+    }
+});
+
+ipcMain.handle('close-bible-projection', () => {
+    const displayId = bibleWindowDisplayId;
+    const ownerId = bibleWindowOwnerId;
+    const hasTimerReplacement = Boolean(bibleTimerRestore?.window);
+    if (bibleWindow && !bibleWindow.isDestroyed() && !hasTimerReplacement) {
         bibleWindow.close();
     }
+    bibleWindow = null;
     bibleWindowDisplayId = null;
+    bibleWindowOwnerId = null;
+    if (scheduledVideoTimerRestore?.displayId === displayId) scheduledVideoTimerRestore = null;
+    if (displayId !== null) clearDisplayOutput(displayId, ['bible', 'song', 'video'], ownerId);
+    restoreTimerAfterBibleClose(displayId);
+    if (hasTimerReplacement && mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('bible-projection-closed');
+    }
+    return { ok: true };
 });
+
+ipcMain.handle('virtual-camera-start', () => virtualCameraController.start());
+ipcMain.handle('virtual-camera-stop', () => virtualCameraController.stop());
+ipcMain.handle('virtual-camera-status', () => virtualCameraController.status());
 
 ipcMain.on('navigate-bible-projection', (event, direction) => {
     if (!bibleWindow || bibleWindow.isDestroyed() || !mainWindow || mainWindow.isDestroyed()) return;
@@ -2549,62 +3070,41 @@ ipcMain.on('type-bible-projection-key', (event, key) => {
     mainWindow.webContents.send('bible-projection-key', key);
 });
 
-ipcMain.on('open-timer-display', (event, displayId, startupSplash) => {
-    const displays = screen.getAllDisplays();
-    const targetDisplay = displays.find(d => d.id === displayId) || screen.getPrimaryDisplay();
-    closeDisplayModules(targetDisplay.id, 'timer');
-
-    if (secondWindow) {
-        secondWindow.close();
+ipcMain.handle('open-timer-display', (event, displayId, startupSplash, options = {}) => {
+    try {
+        const targetDisplay = screen.getAllDisplays().find(d => d.id === displayId);
+        if (!targetDisplay || targetDisplay.id === screen.getPrimaryDisplay().id) {
+            const message = 'The selected Timer display is unavailable.';
+            publishDisplayUnavailable('timer-display-unavailable', message);
+            return { ok: false, message };
+        }
+        return openTimerWindow(targetDisplay, startupSplash === true, {
+            allowReplace: Boolean(options && options.allowReplace === true),
+        });
+    } catch (error) {
+        const message = error instanceof Error ? error.message : 'Could not open the Timer display.';
+        setDisplayOutput(displayId, { kind: 'timer', status: 'error', message });
+        publishDisplayUnavailable('timer-display-unavailable', message);
+        return { ok: false, message };
     }
-
-    secondWindowDisplayId = targetDisplay.id;
-
-    secondWindow = new BrowserWindow({
-        x: targetDisplay.bounds.x,
-        y: targetDisplay.bounds.y,
-        width: targetDisplay.bounds.width,
-        height: targetDisplay.bounds.height,
-        fullscreen: true,
-        frame: false,
-        skipTaskbar: true,
-        title: 'Stage Display',
-        webPreferences: {
-            nodeIntegration: false,
-            contextIsolation: true,
-            backgroundThrottling: false,
-            preload: path.join(__dirname, 'preload.js')
-        },
-        icon: path.join(__dirname, 'public', 'icon.ico'),
-    });
-
-    const indexPath = path.join(__dirname, 'public', 'index.html');
-    secondWindow.loadURL(url.format({
-        pathname: indexPath,
-        protocol: 'file:',
-        slashes: true,
-        ...(startupSplash === true ? { query: { startupSplash: '1' } } : {}),
-        hash: '/timer'
-    }));
-
-    const timerWindow = secondWindow;
-    timerWindow.on('closed', () => {
-        if (secondWindow !== timerWindow) return;
-        secondWindow = null;
-        secondWindowDisplayId = null;
-    });
 });
 
-ipcMain.on('close-timer-display', () => {
-    if (secondWindow) {
-        secondWindow.close();
-    }
+ipcMain.handle('close-timer-display', () => {
+    const displayId = secondWindowDisplayId;
+    const ownerId = secondWindowOwnerId;
+    if (secondWindow && !secondWindow.isDestroyed()) secondWindow.close();
+    secondWindow = null;
     secondWindowDisplayId = null;
+    secondWindowOwnerId = null;
+    if (scheduledVideoTimerRestore?.displayId === displayId) scheduledVideoTimerRestore = null;
+    if (displayId !== null) clearDisplayOutput(displayId, 'timer', ownerId);
+    return { ok: true };
 });
 
-ipcMain.on('test-display', (event, displayId, displayType) => {
+const runDisplayTest = (displayId, displayType) => {
     const displays = screen.getAllDisplays();
-    const targetDisplay = displays.find(d => d.id === displayId) || screen.getPrimaryDisplay();
+    const targetDisplay = displays.find(d => d.id === displayId);
+    if (!targetDisplay) return { ok: false, message: 'The selected display is unavailable.' };
     const displayLabel = displayType === 'timer' ? 'Timer display' : 'Bible & Songs display';
 
     const testWindow = new BrowserWindow({
@@ -2661,7 +3161,13 @@ ipcMain.on('test-display', (event, displayId, displayType) => {
             testWindow.close();
         }
     }, 2000);
+    return { ok: true };
+};
+
+ipcMain.on('test-display', (event, displayId, displayType) => {
+    runDisplayTest(displayId, displayType);
 });
+ipcMain.handle('test-display', (event, displayId, displayType) => runDisplayTest(displayId, displayType));
 
 ipcMain.handle('clear-cache', async () => {
     try {
@@ -2717,15 +3223,19 @@ ipcMain.handle('window:is-maximized', () => {
 ipcMain.on('close-all-displays', () => {
     closeAllDisplays();
 });
+ipcMain.handle('close-all-displays', () => {
+    closeAllDisplays();
+    return { ok: true };
+});
 
 // ---------- LAN Remote Access ----------
 const readRemoteConfig = () => {
     try {
         if (!db) return { enabled: true, pin: '', port: 9174 };
         const row = db.prepare('SELECT value FROM settings WHERE key = ?').get('remoteConfig');
-        if (row) return { enabled: true, pin: '', port: 9174, ...JSON.parse(row.value) };
+        if (row) return { enabled: true, pin: '', port: 9174, httpsPort: 9175, ...JSON.parse(row.value) };
     } catch {}
-    return { enabled: true, pin: '', port: 9174 };
+    return { enabled: true, pin: '', port: 9174, httpsPort: 9175 };
 };
 
 const saveRemoteConfig = (patch) => {
@@ -2736,6 +3246,16 @@ const saveRemoteConfig = (patch) => {
     } catch (err) {
         console.error('Failed to save remote config:', err);
     }
+};
+
+let localDisplayState = {};
+
+const isLocalSender = (event) => BrowserWindow.getAllWindows().some(window => !window.isDestroyed() && window.webContents.id === event.sender.id);
+
+const broadcastToLocalWindows = (channel, payload) => {
+    BrowserWindow.getAllWindows().forEach(window => {
+        if (!window.isDestroyed()) window.webContents.send(channel, payload);
+    });
 };
 
 remoteServer.setHandlers({
@@ -2751,10 +3271,11 @@ remoteServer.setHandlers({
     },
     onSignal: (signal) => {
         if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('remote-signal', signal);
+        broadcastToLocalWindows('local-signal', signal);
     },
 });
 
-const getCloudflaredBinary = async () => {
+const getCloudflaredBinary = async (onProgress = () => {}) => {
     const commandName = process.platform === 'win32' ? 'where.exe' : 'which';
     const lookup = spawnSync(commandName, ['cloudflared'], { encoding: 'utf8', windowsHide: true });
     const installedPath = lookup.status === 0 ? lookup.stdout.split(/\r?\n/).find(Boolean) : null;
@@ -2762,16 +3283,36 @@ const getCloudflaredBinary = async () => {
 
     const binaryName = process.platform === 'win32' ? 'cloudflared.exe' : 'cloudflared';
     const targetPath = path.join(app.getPath('userData'), 'tools', binaryName);
-    if (existsSync(targetPath)) return targetPath;
+    if (existsSync(targetPath)) {
+        const cachedSize = require('fs').statSync(targetPath).size;
+        if (cachedSize >= 1024 * 1024) return targetPath;
+        unlinkSync(targetPath);
+    }
     const downloadUrls = {
         win32: { x64: 'https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe', arm64: 'https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-arm64.exe' },
         linux: { x64: 'https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64', arm64: 'https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-arm64' },
     };
     const downloadUrl = downloadUrls[process.platform]?.[process.arch];
     if (!downloadUrl) throw new Error('Install cloudflared from Cloudflare to use Online Camera on this platform.');
-    const response = await net.fetch(downloadUrl);
-    if (!response.ok) throw new Error(`Could not download cloudflared from Cloudflare (HTTP ${response.status}).`);
-    const binary = Buffer.from(await response.arrayBuffer());
+    onProgress('downloading Cloudflare connector');
+    const controller = new AbortController();
+    let timeout = null;
+    const downloadPromise = (async () => {
+        const response = await net.fetch(downloadUrl, { signal: controller.signal });
+        if (!response.ok) throw new Error(`Could not download cloudflared from Cloudflare (HTTP ${response.status}).`);
+        return Buffer.from(await response.arrayBuffer());
+    })();
+    const binary = await Promise.race([
+        downloadPromise,
+        new Promise((resolve, reject) => {
+            timeout = setTimeout(() => {
+                controller.abort();
+                reject(new Error('Cloudflare connector download timed out. Check your internet connection and try again.'));
+            }, 8 * 60 * 1000);
+        }),
+    ]).finally(() => {
+        if (timeout) clearTimeout(timeout);
+    });
     if (binary.length < 1024 * 1024) throw new Error('The cloudflared download was incomplete.');
     mkdirSync(path.dirname(targetPath), { recursive: true });
     writeFileSync(targetPath, binary);
@@ -2779,24 +3320,32 @@ const getCloudflaredBinary = async () => {
     return targetPath;
 };
 
-const stopCloudflareTunnel = () => {
+function stopCloudflareTunnel() {
+    cloudflaredStartGeneration += 1;
+    if (cloudflaredStartCancel) cloudflaredStartCancel();
+    cloudflaredStartCancel = null;
     const processToStop = cloudflaredProcess;
     cloudflaredProcess = null;
     if (processToStop && !processToStop.killed) processToStop.kill();
     updateCloudflareTunnelState({ running: false, url: '', error: '', accessPin: '', stage: 'idle' });
     return cloudflareTunnelState;
-};
+}
 
-const startCloudflareTunnel = async () => {
-    if (cloudflaredProcess && cloudflareTunnelState.url) return { ok: true, ...cloudflareTunnelState };
-    updateCloudflareTunnelState({ running: false, url: '', error: '', accessPin: '', stage: 'preparing' });
-    try {
+const startCloudflareTunnel = () => {
+    if (cloudflaredProcess && cloudflareTunnelState.url) return Promise.resolve({ ok: true, ...cloudflareTunnelState });
+    if (cloudflaredStartPromise) return cloudflaredStartPromise;
+    const startGeneration = cloudflaredStartGeneration;
+    cloudflaredStartPromise = (async () => {
+        updateCloudflareTunnelState({ running: false, url: '', error: '', accessPin: '', stage: 'preparing' });
+        try {
         updateCloudflareTunnelState({ stage: 'checking Cloudflare connector' });
-        const binaryPath = await getCloudflaredBinary();
+        const binaryPath = await getCloudflaredBinary(stage => updateCloudflareTunnelState({ stage }));
+        if (startGeneration !== cloudflaredStartGeneration) return { ok: false, error: 'Cloudflare tunnel start was cancelled.' };
         let config = readRemoteConfig();
         let serverStatus = remoteServer.status();
         if (!serverStatus.running) {
             serverStatus = await remoteServer.start({ directory: path.join(__dirname, 'public'), port: config.port, pin: config.pin, cameraInviteToken: config.cameraInviteToken });
+            if (startGeneration !== cloudflaredStartGeneration) return { ok: false, error: 'Cloudflare tunnel start was cancelled.' };
             saveRemoteConfig({ enabled: true, port: serverStatus.port, pin: serverStatus.accessPin, cameraInviteToken: serverStatus.cameraInviteToken });
         }
         if (!config.pin) {
@@ -2821,6 +3370,12 @@ const startCloudflareTunnel = async () => {
                 if (processToStop && !processToStop.killed) processToStop.kill();
                 reject(new Error(errorMessage));
             }, 45000);
+            cloudflaredStartCancel = () => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timeout);
+                reject(new Error('Cloudflare tunnel start was cancelled.'));
+            };
             const handleOutput = chunk => {
                 outputBuffer = (outputBuffer + chunk.toString()).slice(-8192);
                 const urlMatch = outputBuffer.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/i);
@@ -2844,10 +3399,15 @@ const startCloudflareTunnel = async () => {
                 if (!settled) { settled = true; clearTimeout(timeout); reject(new Error(cloudflareTunnelState.error || 'cloudflared stopped before creating a URL.')); }
             });
         });
-    } catch (error) {
-        updateCloudflareTunnelState({ running: false, url: '', error: error instanceof Error ? error.message : String(error), stage: 'error' });
-        return { ok: false, ...cloudflareTunnelState };
-    }
+        } catch (error) {
+            updateCloudflareTunnelState({ running: false, url: '', error: error instanceof Error ? error.message : String(error), stage: 'error' });
+            return { ok: false, ...cloudflareTunnelState };
+        }
+    })().finally(() => {
+        cloudflaredStartPromise = null;
+        cloudflaredStartCancel = null;
+    });
+    return cloudflaredStartPromise;
 };
 
 ipcMain.handle('remote-tunnel-start', () => startCloudflareTunnel());
@@ -2864,11 +3424,55 @@ ipcMain.handle('remote-server-start', async () => {
             pin: config.pin,
             cameraInviteToken: config.cameraInviteToken,
         });
+
         saveRemoteConfig({ enabled: true, port: result.port, pin: result.accessPin, cameraInviteToken: result.cameraInviteToken });
         return { ok: true, ...result };
     } catch (error) {
         return { ok: false, error: error.message };
     }
+});
+
+ipcMain.handle('remote-https-start', async () => {
+    const config = readRemoteConfig();
+    try {
+        const status = remoteServer.status();
+        if (!status.running) {
+            const httpResult = await remoteServer.start({
+                directory: path.join(__dirname, 'public'),
+                port: config.port,
+                pin: config.pin,
+                cameraInviteToken: config.cameraInviteToken,
+            });
+            saveRemoteConfig({
+                enabled: true,
+                port: httpResult.port,
+                pin: httpResult.accessPin,
+                cameraInviteToken: httpResult.cameraInviteToken,
+            });
+        }
+        const certificate = await ensureLocalHttpsCertificate(app.getPath('userData'), getLanAddresses());
+        const result = await remoteServer.startHttps({
+            directory: path.join(__dirname, 'public'),
+            port: config.httpsPort,
+            key: certificate.serverKey,
+            cert: certificate.serverCert,
+            caCertDer: certificate.caDer,
+        });
+        saveRemoteConfig({ httpsPort: result.httpsPort });
+        return { ok: true, ...result };
+    } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : String(error), ...remoteServer.status() };
+    }
+});
+
+ipcMain.handle('remote-https-stop', () => ({ ok: true, ...remoteServer.stopHttps() }));
+
+ipcMain.handle('remote-certificate-download', (event, requestedUrl) => {
+    const status = remoteServer.status();
+    const url = status.certificateUrls.find(item => item.url === requestedUrl)?.url || status.certificateUrl;
+    if (!url || !status.certificateAvailable) return { ok: false, error: 'The local certificate is unavailable.' };
+    void shell.openExternal(url);
+    return { ok: true };
 });
 
 ipcMain.handle('remote-server-stop', () => {
@@ -2887,13 +3491,22 @@ ipcMain.handle('remote-server-set-pin', (event, pin) => {
 });
 
 ipcMain.on('remote-publish-state', (event, partial) => {
-    if (mainWindow && event.sender === mainWindow.webContents) {
+    if (!partial || typeof partial !== 'object' || Array.isArray(partial)) return;
+    if (isLocalSender(event)) {
+        localDisplayState = { ...localDisplayState, ...partial };
+        broadcastToLocalWindows('local-display-state', localDisplayState);
         remoteServer.publish(partial);
     }
 });
 
+ipcMain.handle('local-display-state', () => localDisplayState);
+
 ipcMain.on('remote-send-signal', (event, target, payload) => {
-    if (mainWindow && event.sender === mainWindow.webContents) remoteServer.sendSignal(target, payload);
+    if (isLocalSender(event)) remoteServer.sendSignal(target, payload);
+});
+
+ipcMain.on('local-send-signal', (event, target, payload) => {
+    if (isLocalSender(event)) remoteServer.sendSignal(target, payload);
 });
 
 ipcMain.on('open-external-url', (event, target) => {
@@ -2922,3 +3535,5 @@ app.whenReady().then(async () => {
         }
     }
 });
+
+

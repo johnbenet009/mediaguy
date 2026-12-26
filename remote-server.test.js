@@ -2,10 +2,13 @@ const assert = require('node:assert/strict');
 const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
+const fs = require('node:fs');
+const https = require('node:https');
 const { once } = require('node:events');
 const test = require('node:test');
 const WebSocket = require('ws');
 const remoteServer = require('./remote-server');
+const { ensureLocalHttpsCertificate } = require('./local-https');
 
 const findAvailablePort = async () => {
     const probe = net.createServer();
@@ -37,7 +40,19 @@ const connect = async url => {
             ? Promise.resolve(messages.shift())
             : new Promise(resolve => waiters.push(resolve)),
     };
+
 };
+
+const getHttpsJson = (hostname, port, requestPath) => new Promise((resolve, reject) => {
+    https.get({ hostname, port, path: requestPath, rejectUnauthorized: false }, response => {
+        let body = '';
+        response.on('data', chunk => { body += chunk.toString(); });
+        response.on('end', () => {
+            if (response.statusCode !== 200) return reject(new Error(`HTTPS request failed (${response.statusCode})`));
+            resolve(JSON.parse(body));
+        });
+    }).on('error', reject);
+});
 
 const remoteTestHost = getRemoteTestHost();
 
@@ -187,4 +202,39 @@ test('remote server preserves a supplied camera invitation token across restart'
 
     const inviteResponse = await fetch(`http://${remoteTestHost}:${port}/camera-invite.json`);
     assert.equal((await inviteResponse.json()).cameraToken, cameraInviteToken);
+});
+
+test('remote server serves camera HTTPS and a downloadable local CA certificate', { skip: !remoteTestHost && 'requires a non-loopback IPv4 interface' }, async t => {
+    const httpPort = await findAvailablePort();
+    const httpsPort = await findAvailablePort();
+    const certificateDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'mediaguy-remote-https-'));
+    t.after(() => {
+        remoteServer.stop();
+        fs.rmSync(certificateDirectory, { recursive: true, force: true });
+    });
+
+    const certificate = await ensureLocalHttpsCertificate(certificateDirectory, [remoteTestHost]);
+    const httpStatus = await remoteServer.start({
+        directory: path.join(__dirname, 'public'),
+        port: httpPort,
+    });
+    const httpsStatus = await remoteServer.startHttps({
+        directory: path.join(__dirname, 'public'),
+        port: httpsPort,
+        key: certificate.serverKey,
+        cert: certificate.serverCert,
+        caCertDer: certificate.caDer,
+    });
+
+    assert.equal(httpsStatus.httpsRunning, true);
+    assert.equal(httpsStatus.certificateAvailable, true);
+    assert.equal(httpsStatus.httpsUrls.some(item => item.address === remoteTestHost), true);
+    assert.equal(httpsStatus.certificateUrls.some(item => item.address === remoteTestHost), true);
+
+    const invite = await getHttpsJson(remoteTestHost, httpsStatus.httpsPort, '/camera-invite.json');
+    assert.equal(invite.cameraToken, httpStatus.cameraInviteToken);
+
+    const certificateResponse = await fetch(httpsStatus.certificateUrl);
+    assert.equal(certificateResponse.status, 200);
+    assert.equal(certificateResponse.headers.get('content-type'), 'application/x-x509-ca-cert');
 });

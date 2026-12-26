@@ -23,12 +23,13 @@ Auto Detect also offers an optional, cancellable Auto Project cue while transcri
 ### Desktop app
 
 - **Service timer:** Build and organize a service run of show, group programs into categories, reorder items, and control live countdowns. Includes timer history, attention and alert controls, clock display, and an autopilot queue with configurable transitions.
-- **Projection:** Send the timer and Bible passages to a selected display. Adjust presentation styles and use image, video, webcam, or connected-camera backgrounds where supported.
-- **Bible, songs, and auto-detect:** Use one unified Bible/Songs workspace with bundled KJV, ESV, NASB, NIV, NKJV, and NLT texts, a lyrics editor with non-overlapping slide previews, saved song libraries, and a slide-out Auto Detect panel. The panel transcribes live speech or scans typed/pasted transcript text for Bible references. Detection is local and does not require an AI token. While Auto Detect is live, the optional Auto Project toolbar button sends a detected verse to the display after three seconds; the prompt can be cancelled. Auto Project is off by default, so manual **Jump to Bible** remains the normal flow. Optional AI tools can create a reviewed post draft from a transcript.
+- **Projection:** Send the timer and Bible passages to a selected display. Adjust presentation styles and use image, video, webcam, or connected-camera backgrounds where supported. Output commands are acknowledged before the control panel marks a display live, conflicts with an existing live output are reported instead of silently replacing it, and a compact status strip shows each output's state.
+- **Bible, songs, and auto-detect:** Use one unified Bible/Songs workspace with bundled KJV, ESV, NASB, NIV, NKJV, and NLT texts, a lyrics editor with non-overlapping slide previews, saved song libraries, and a slide-out Auto Detect panel. The panel transcribes live speech or scans typed/pasted transcript text for Bible references. Detection is local and does not require an AI token. While Auto Detect is live, the optional Auto Project toolbar button sends a detected verse to the display after two seconds; the prompt can be cancelled. Auto Project is off by default, so manual **Jump to Bible** remains the normal flow. Optional AI tools can create a reviewed post draft from a transcript.
 - **Shared display settings:** Assign Timer and Bible/Songs to the same or separate screens and control shared backgrounds and presentation styles from Display & Background. Switching workspaces does not replace the assigned background.
 - **Camera mixer:** Connect browser-based or Android phone cameras, preview sources, choose a program feed, send messages to camera operators, and use a camera feed as a timer or Bible background.
 - **Remote operation:** Open the desktop app's remote interface on a phone, tablet, or computer for supported timer, Bible, transcription, and display controls.
-- **Local-first data:** App data and settings are kept on the desktop. MediaGuy does not provide built-in account-based cloud sync.
+- **Local display state:** Timer and Bible/Songs display windows receive program, timer, and camera state from the desktop app directly. Local projection works even when Remote Access is off; Remote Access is still needed for phone/tablet controls.
+- **Local-first data:** Songs and settings are persisted in SQLite with a localStorage read cache. Corrupt localStorage values are backed up before defaults are restored, and the error screen can reset recoverable workspace state after saving a backup. MediaGuy does not provide built-in account-based cloud sync.
 
 ### Android companion
 
@@ -69,7 +70,7 @@ npm run build-installer
 npm run build-clean
 ```
 
-Linux packaging scripts are included (`build-linux`, `build-linux-clean`, and `build-linux-appimage`), but the shared frontend build currently uses Windows `xcopy`; Linux packaging may need that step adapted. A macOS packaging target is not currently configured.
+Linux packaging scripts are included (`build-linux`, `build-linux-clean`, and `build-linux-appimage`). The shared frontend build uses the Node-based `build-copy.js` step, but Linux packaging should still be verified on a Linux host or CI environment because this repo is primarily developed and packaged on Windows. A macOS packaging target is not currently configured.
 
 ### Build the Android companion
 
@@ -96,9 +97,10 @@ Remote access is designed for trusted networks. The desktop server generates and
 - Share the access PIN only with intended operators. Camera invitations are camera-only links and do not grant timer control; treat their QR codes and URLs as private while active.
 - Five failed PIN attempts from one address within five minutes trigger a one-minute cooldown. This limits casual guessing but does not make the unencrypted LAN server suitable for public exposure.
 - Local Wi-Fi camera connections require the phone and desktop to be on the same trusted network.
+- Local HTTPS camera mode provides a private LAN HTTPS link for iPhone Safari and other browsers that require secure camera access. It generates a MediaGuy LAN root certificate; install and fully trust that certificate once on the phone before opening the camera QR link.
 - Online camera mode creates a temporary Cloudflare HTTPS tunnel. Stop the tunnel when it is no longer needed; direct video can still be affected by restrictive networks.
 
-The Android app uses cleartext networking for local HTTP/WebSocket connections. The phone browser camera workflow requires a secure context for camera access; use the app's Online HTTPS mode when a browser on the phone cannot access its camera over local HTTP.
+The Android app uses cleartext networking for local HTTP/WebSocket connections. The phone browser camera workflow requires a secure context for camera access; use Local HTTPS for an offline same-network browser connection or Online HTTPS for internet-tunnel access.
 
 ## Development
 
@@ -123,7 +125,8 @@ The project is organized as follows:
 ```text
 main.js                 Electron main process and desktop services
 preload.js              Renderer-to-Electron API bridge
-remote-server.js        Local HTTP and WebSocket remote server
+modal-preload.js        Restricted bridge for internal modal windows
+remote-server.js        Local HTTP/HTTPS and WebSocket remote server
 public/                 Built frontend served by Electron and remote devices
 vite-core/src/          React and TypeScript desktop interface
 vite-core/src/data/     Bundled Bible reference index and app data
@@ -137,7 +140,7 @@ Live transcription and Bible detection are related but separate features:
 
 1. **Capture and speech recognition:** The selected microphone is opened through Chromium's media-device APIs. MediaGuy starts continuous Chrome Web Speech recognition in its speech bridge, and receives interim and finalized results. A reconnect loop retries temporary recognition interruptions. The input-level meter and Peak sensitivity slider only affect the displayed meter; they do not amplify or clean the audio.
 2. **Transcript editing and recovery:** Finalized words are added to an editable transcript and saved locally. Operators can correct the text, search it, copy it, or download it. Internet access is required by Chrome's Web Speech recognition service; recognition quality depends on microphone placement, room noise, and the incoming mixer signal. MediaGuy does not configure a paid Google Cloud Speech API or billing key for this feature, but the service and its availability are controlled by Google.
-3. **Reference detection:** `vite-core/src/bibleReferenceDetector.js` scans transcript text without calling an AI service. It recognizes canonical Bible book names and aliases, spoken ordinal forms such as “First Corinthians,” numeric and spoken chapter/verse values, verse ranges, and contextual mentions such as “verse 16” after a book and chapter were established. It validates each candidate against the chapter and verse counts of the selected translation, orders matches by their position, and suppresses overlapping results. Detection creates a cue for review. Manual **Jump to Bible** is the default; when the operator enables **Auto Project** in the live workspace toolbar, a three-second countdown sends the verse to the display and the cue can be cancelled.
+3. **Reference detection:** `vite-core/src/bibleReferenceDetector.js` scans transcript text without calling an AI service. It recognizes canonical Bible book names and aliases, spoken ordinal forms such as “First Corinthians,” numeric and spoken chapter/verse values, verse ranges, and contextual mentions such as “verse 16” after a book and chapter were established. It validates each candidate against the chapter and verse counts of the selected translation, orders matches by their position, and suppresses overlapping results. Detection creates a cue for review. Manual **Jump to Bible** is the default; when the operator enables **Auto Project** in the live workspace toolbar, a two-second countdown sends the verse to the display and the cue can be cancelled.
 4. **Translation-aware bounds:** The selected translation is loaded into a reference index before validation. This avoids treating a reference as valid merely because its book name matched. KJV is the default translation; bundled alternatives and imported translations use the same index-building path.
 5. **Optional AI generation:** Transcript analysis and social-post generation are explicit user actions. The chosen provider is used only when requested. An AI provider is not needed to transcribe, detect a Bible reference, or display a verse.
 
@@ -150,6 +153,8 @@ The main implementation points are:
 | Reference detection regression tests | `bible-reference-detector.test.cjs` |
 | Bible, song editor, and Auto Detect entry point | `vite-core/src/components/BibleSongsTab.tsx` |
 | Projection and shared display backgrounds | `vite-core/src/components/DisplaySettings.tsx`, `vite-core/src/components/projectionSettings.ts`, and `vite-core/src/components/ProjectionSurface.tsx` |
+| Output acknowledgement and display ownership | `main.js`, `preload.js`, `vite-core/src/components/OutputStatusStrip.tsx`, and `vite-core/src/components/displayOutput.js` |
+| Durable song library and corrupt-value recovery | `vite-core/src/songLibrary.ts`, `vite-core/src/components/storageRecovery.js`, and `vite-core/src/components/ErrorBoundary.tsx` |
 
 ### Working on transcription or detection
 

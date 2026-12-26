@@ -23,7 +23,7 @@ android {
             isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
-                "rules.keep"
+                "src/main/keepRules/rules.keep"
             )
         }
     }

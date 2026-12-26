@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+﻿import React, { useState, useEffect, useRef } from 'react';
 import { Timer } from './components/Timer';
 import { TimerControls } from './components/TimerControls';
 import { AlertBanner } from './components/AlertBanner';
@@ -8,6 +8,7 @@ import { Program, TimerState, ExtraTimeState, Category, RemoteCommand } from './
 import { Play, Pause, RefreshCw, AlertTriangle, Clock, FolderPlus, FileText, HelpCircle, Plus, RotateCcw, Layout, Trash2, X, Minus, Square, SkipForward, Radio, GripVertical, Camera } from 'lucide-react';
 import { DisplaySettings } from './components/DisplaySettings';
 import { BibleSongsTab, SongSlide, Verse } from './components/BibleSongsTab';
+import { persistStoredSongsDurable, readStoredSongsDurable } from './songLibrary';
 import { NextProgramNotification } from './components/NextProgramNotification';
 import { AutoRunDisplay } from './components/AutoRunDisplay';
 import { DeleteConfirmation } from './components/DeleteConfirmation';
@@ -18,46 +19,21 @@ import { AddProgramModal } from './components/AddProgramModal';
 import { AutoRunBanner } from './components/AutoRunBanner';
 import { RemoteAccessModal } from './components/RemoteAccessModal';
 import { RemoteCameraMixer } from './components/RemoteCameraMixer';
+import type { ScheduledVideoPlayback, ScheduledVideoStartResult } from './components/scheduledVideo';
 import { useProjectionSettings, type ProjectionSettings } from './components/projectionSettings';
 import { ProjectionBackground } from './components/ProjectionBackground';
+import { parseStoredValue } from './components/storageRecovery';
+import { OutputStatusStrip } from './components/OutputStatusStrip';
 
 type TimerHistoryEntry = { id: string; programName: string; duration: number; timestamp: number };
 type TranscribeBibleSuggestion = { id: number; book: string; chapter: number; verse: number; label: string; countdown: number };
 type StoredSong = { id: string; title: string; lyrics: string; slides?: SongSlide[]; sourceUrl?: string; themeOverride?: Partial<ProjectionSettings>; updatedAt: number };
+const BIBLE_AUTO_PROJECT_DELAY_SECONDS = 2;
 
 const SONG_FONTS = ['Arial', 'Arial Black', 'Calibri', 'Cambria', 'Comic Sans MS', 'Consolas', 'Courier New', 'Georgia', 'Impact', 'Tahoma', 'Times New Roman', 'Trebuchet MS', 'Verdana'];
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null;
-
-const isSongSlide = (value: unknown): value is SongSlide =>
-  isRecord(value) && typeof value.html === 'string' && typeof value.fontFamily === 'string' &&
-  typeof value.fontSize === 'number' && typeof value.color === 'string' &&
-  typeof value.bold === 'boolean' && typeof value.italic === 'boolean' &&
-  typeof value.useGlobalStyle === 'boolean';
-
-const readStoredSongs = (): StoredSong[] => {
-  try {
-    const parsed: unknown = JSON.parse(localStorage.getItem('bibleSongsLibrary') || '[]');
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter((song): song is Record<string, unknown> & { id: string; title: string; lyrics: string } =>
-      isRecord(song) && typeof song.id === 'string' && typeof song.title === 'string' && typeof song.lyrics === 'string')
-      .map(song => ({
-        id: song.id,
-        title: song.title,
-        lyrics: song.lyrics,
-        slides: Array.isArray(song.slides) ? song.slides.filter(isSongSlide) : undefined,
-        sourceUrl: typeof song.sourceUrl === 'string' ? song.sourceUrl : undefined,
-        themeOverride: isRecord(song.themeOverride) && typeof song.themeOverride.textColor === 'string'
-          ? { textColor: song.themeOverride.textColor }
-          : undefined,
-        updatedAt: typeof song.updatedAt === 'number' ? song.updatedAt : 0,
-      }));
-  } catch (error) {
-    console.error('Failed to read the song library for remote control:', error);
-    return [];
-  }
-};
 
 const escapeSongText = (text: string) => text
   .replace(/&/g, '&amp;')
@@ -79,6 +55,14 @@ const isProgram = (value: unknown): value is Program =>
 const isCategory = (value: unknown): value is Category =>
   isRecord(value) && typeof value.id === 'string' && typeof value.name === 'string';
 
+const isTimerState = (value: unknown): value is TimerState =>
+  isRecord(value) && typeof value.minutes === 'number' && Number.isFinite(value.minutes) &&
+  typeof value.seconds === 'number' && Number.isFinite(value.seconds) &&
+  typeof value.isRunning === 'boolean' && typeof value.isPaused === 'boolean' &&
+  typeof value.isAttention === 'boolean' &&
+  (value.isComplete === undefined || typeof value.isComplete === 'boolean') &&
+  (value.programName === undefined || typeof value.programName === 'string');
+
 const isTimerHistoryEntry = (value: unknown): value is TimerHistoryEntry =>
   isRecord(value) && typeof value.id === 'string' && typeof value.programName === 'string' &&
   typeof value.duration === 'number' && typeof value.timestamp === 'number';
@@ -92,7 +76,7 @@ function App() {
   const [transcribeBibleSuggestion, setTranscribeBibleSuggestion] = useState<TranscribeBibleSuggestion | null>(null);
   const [autoProjectBible, setAutoProjectBible] = useState(() => localStorage.getItem('stageTimerAutoProjectBible') === 'true');
   const transcribeBibleSuggestionIdRef = useRef(0);
-  const jumpToBibleSuggestionRef = useRef<(suggestion: TranscribeBibleSuggestion, autoProject: boolean) => void>(() => undefined);
+  const jumpToBibleSuggestionRef = useRef<(suggestion: TranscribeBibleSuggestion, autoProject: boolean, navigateToBible?: boolean) => void>(() => undefined);
   const [contextHelpSection, setContextHelpSection] = useState<string | null>(null);
   const [setupTimer, setSetupTimer] = useState<TimerState>({
     minutes: 0,
@@ -112,36 +96,45 @@ function App() {
   }, []);
 
   const [liveTimer, setLiveTimer] = useState<TimerState>(() => {
-    const saved = localStorage.getItem('timerState');
-    if (saved) {
-      const restored: TimerState = JSON.parse(saved);
-      if (restored.isRunning && !restored.isPaused) {
-        const deadline = Number(localStorage.getItem('timerDeadline'));
-        if (!deadline) return { ...restored, isRunning: false };
-        const secondsRemaining = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
-        return {
-          ...restored,
-          minutes: Math.floor(secondsRemaining / 60),
-          seconds: secondsRemaining % 60,
-          isRunning: secondsRemaining > 0,
-        };
-      }
-      return restored;
-    }
-    return {
+    const fallback: TimerState = {
       minutes: 0,
       seconds: 0,
       isRunning: false,
       isPaused: false,
       isAttention: false,
     };
+    const restored = parseStoredValue<unknown>('timerState', localStorage.getItem('timerState'), null);
+    if (!isTimerState(restored)) return fallback;
+    if (restored.isRunning && !restored.isPaused) {
+      const deadline = parseStoredValue<unknown>('timerDeadline', localStorage.getItem('timerDeadline'), null);
+      if (typeof deadline !== 'number' || !Number.isFinite(deadline) || deadline <= 0) {
+        return { ...restored, isRunning: false };
+      }
+      const secondsRemaining = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+      return {
+        ...restored,
+        minutes: Math.floor(secondsRemaining / 60),
+        seconds: secondsRemaining % 60,
+        isRunning: secondsRemaining > 0,
+      };
+    }
+    return restored;
   });
 
   const [timerDeadline, setTimerDeadline] = useState<number | null>(() => {
-    const stored = localStorage.getItem('timerDeadline');
-    const deadline = stored ? Number(stored) : null;
-    return deadline && deadline > Date.now() ? deadline : null;
+    const stored = parseStoredValue<unknown>('timerDeadline', localStorage.getItem('timerDeadline'), null);
+    return typeof stored === 'number' && Number.isFinite(stored) && stored > Date.now() ? stored : null;
   });
+
+  useEffect(() => {
+    try {
+      if (!localStorage.getItem('mediaguy.storageSchemaVersion')) {
+        localStorage.setItem('mediaguy.storageSchemaVersion', '1');
+      }
+    } catch {
+      // Storage may be unavailable in private browsing; the app still runs.
+    }
+  }, []);
 
   useEffect(() => {
     const api = window.electronAPI;
@@ -168,8 +161,8 @@ function App() {
   }, [timerDeadline]);
 
   const [lastRunDurationSec, setLastRunDurationSec] = useState<number>(() => {
-    const s = localStorage.getItem('lastRunDurationSec');
-    return s ? Number(s) : 0;
+    const stored = parseStoredValue<unknown>('lastRunDurationSec', localStorage.getItem('lastRunDurationSec'), 0);
+    return typeof stored === 'number' && Number.isFinite(stored) && stored >= 0 ? stored : 0;
   });
   useEffect(() => {
     localStorage.setItem('lastRunDurationSec', String(lastRunDurationSec || 0));
@@ -183,13 +176,13 @@ function App() {
   });
 
   const [programs, setPrograms] = useState<Program[]>(() => {
-    const savedPrograms = localStorage.getItem('programs');
-    return savedPrograms ? JSON.parse(savedPrograms) : [];
+    const stored = parseStoredValue<unknown>('programs', localStorage.getItem('programs'), []);
+    return Array.isArray(stored) ? stored.filter(isProgram) : [];
   });
 
   const [categories, setCategories] = useState<Category[]>(() => {
-    const savedCategories = localStorage.getItem('categories');
-    return savedCategories ? JSON.parse(savedCategories) : [];
+    const stored = parseStoredValue<unknown>('categories', localStorage.getItem('categories'), []);
+    return Array.isArray(stored) ? stored.filter(isCategory) : [];
   });
   
   const [alertMessage, setAlertMessage] = useState('');
@@ -202,8 +195,8 @@ function App() {
   const [showClock, setShowClock] = useState(false);
   const [currentTime, setCurrentTime] = useState('');
   const [use12HourFormat, setUse12HourFormat] = useState(() => {
-    const saved = localStorage.getItem('use12HourFormat');
-    return saved ? JSON.parse(saved) : false;
+    const stored = parseStoredValue<unknown>('use12HourFormat', localStorage.getItem('use12HourFormat'), false);
+    return typeof stored === 'boolean' ? stored : false;
   });
 
   // callback passed to DisplaySettings to keep parent state in sync
@@ -252,21 +245,20 @@ function App() {
   selectedTimerDisplayRef.current = selectedTimerDisplay;
 
   const [isBibleProjected, setIsBibleProjected] = useState(false);
-  const [showBibleExitDialog, setShowBibleExitDialog] = useState(false);
-  const [pendingBibleExitTab, setPendingBibleExitTab] = useState<'main' | 'guide' | 'bible' | 'songs' | 'cameras'>('bible');
-  const [showClearScreenDialog, setShowClearScreenDialog] = useState(false);
+  const [displayOutputState, setDisplayOutputState] = useState<DisplayOutputState | null>(null);
+  const [outputError, setOutputError] = useState('');
   const [timerBackgroundCleared, setTimerBackgroundCleared] = useState(false);
   const timerBackgroundSourceRef = useRef<string>((() => {
     try {
       const mixer = JSON.parse(localStorage.getItem('remoteCameraMixer') || '{}');
-      return `${mixer.programSourceType || 'color'}:${mixer.programMediaId || mixer.programId || mixer.localDeviceId || ''}:${mixer.programRevision || 0}:${mixer.solidColor || ''}`;
+      return `${mixer.programSourceType || 'color'}:${mixer.programMediaId || mixer.programId || mixer.localDeviceId || ''}:${mixer.programRevision || 0}:${mixer.programSolidColor || mixer.solidColor || ''}`;
     } catch { return ''; }
   })());
 
   useEffect(() => {
     const handleMixerChange = (event: Event) => {
-      const mixer = (event as CustomEvent<{ programSourceType?: string; programMediaId?: string | null; programId?: string | null; localDeviceId?: string | null; programRevision?: number; solidColor?: string }>).detail;
-      const sourceKey = `${mixer.programSourceType || 'color'}:${mixer.programMediaId || mixer.programId || mixer.localDeviceId || ''}:${mixer.programRevision || 0}:${mixer.solidColor || ''}`;
+      const mixer = (event as CustomEvent<{ programSourceType?: string; programMediaId?: string | null; programId?: string | null; localDeviceId?: string | null; programRevision?: number; solidColor?: string; programSolidColor?: string }>).detail;
+      const sourceKey = `${mixer.programSourceType || 'color'}:${mixer.programMediaId || mixer.programId || mixer.localDeviceId || ''}:${mixer.programRevision || 0}:${mixer.programSolidColor || mixer.solidColor || ''}`;
       if (sourceKey !== timerBackgroundSourceRef.current) {
         timerBackgroundSourceRef.current = sourceKey;
         setTimerBackgroundCleared(false);
@@ -281,10 +273,39 @@ function App() {
     setIsBibleProjected(false);
   }), []);
 
+  useEffect(() => {
+    let active = true;
+    const unsubscribeState = window.electronAPI?.onDisplayOutputState?.(state => {
+      if (active) setDisplayOutputState(state);
+    });
+    void window.electronAPI?.getDisplayOutputState?.().then(state => {
+      if (active) setDisplayOutputState(state);
+    }).catch(() => undefined);
+    const unsubscribeBibleError = window.electronAPI?.onBibleProjectionDisplayUnavailable?.(message => {
+      if (!active) return;
+      setOutputError(message || 'The Bible/Songs display is unavailable.');
+      setIsBibleProjected(false);
+      localStorage.setItem('activeProjection', 'none');
+    });
+    const unsubscribeTimerError = window.electronAPI?.onTimerDisplayUnavailable?.(message => {
+      if (active) setOutputError(message || 'The Timer display is unavailable.');
+    });
+    const unsubscribeTimerClosed = window.electronAPI?.onTimerDisplayClosed?.(() => {
+      if (active) setOutputError('');
+    });
+    return () => {
+      active = false;
+      unsubscribeState?.();
+      unsubscribeBibleError?.();
+      unsubscribeTimerError?.();
+      unsubscribeTimerClosed?.();
+    };
+  }, []);
+
   const [navigationOrder, setNavigationOrder] = useState<Array<'main' | 'bible' | 'cameras' | 'guide'>>(() => {
     const defaultOrder = ['main', 'bible', 'cameras', 'guide'] as const;
     try {
-      const saved: unknown = JSON.parse(localStorage.getItem('appNavigationOrder') || 'null');
+      const saved = parseStoredValue<unknown>('appNavigationOrder', localStorage.getItem('appNavigationOrder'), null);
       if (Array.isArray(saved)) {
         const migrated = [...new Set(saved.filter((id): id is typeof defaultOrder[number] => defaultOrder.includes(id as typeof defaultOrder[number])))];
         return [...migrated, ...defaultOrder.filter(id => !migrated.includes(id))];
@@ -315,17 +336,22 @@ function App() {
     const handleBibleSuggestion = (event: Event) => {
       const detail = (event as CustomEvent<Omit<TranscribeBibleSuggestion, 'countdown' | 'id'>>).detail;
       if (!detail || typeof detail.book !== 'string' || !Number.isInteger(detail.chapter) || !Number.isInteger(detail.verse)) return;
-      setTranscribeBibleSuggestion({ ...detail, id: ++transcribeBibleSuggestionIdRef.current, countdown: autoProjectBible ? 3 : 10 });
+      setTranscribeBibleSuggestion({ ...detail, id: ++transcribeBibleSuggestionIdRef.current, countdown: autoProjectBible ? BIBLE_AUTO_PROJECT_DELAY_SECONDS : 10 });
     };
+    const clearBibleSuggestion = () => setTranscribeBibleSuggestion(null);
     window.addEventListener('stage-timer-bible-suggestion', handleBibleSuggestion);
-    return () => window.removeEventListener('stage-timer-bible-suggestion', handleBibleSuggestion);
+    window.addEventListener('stage-timer-bible-suggestion-cancel', clearBibleSuggestion);
+    return () => {
+      window.removeEventListener('stage-timer-bible-suggestion', handleBibleSuggestion);
+      window.removeEventListener('stage-timer-bible-suggestion-cancel', clearBibleSuggestion);
+    };
   }, [autoProjectBible]);
 
   useEffect(() => {
     if (!transcribeBibleSuggestion) return;
     const timeout = window.setTimeout(() => {
       if (transcribeBibleSuggestion.countdown <= 1) {
-        if (autoProjectBible) jumpToBibleSuggestionRef.current(transcribeBibleSuggestion, true);
+        if (autoProjectBible) jumpToBibleSuggestionRef.current(transcribeBibleSuggestion, true, false);
         else setTranscribeBibleSuggestion(current => current?.id === transcribeBibleSuggestion.id ? null : current);
         return;
       }
@@ -355,7 +381,7 @@ function App() {
         || displays.find(display => !display.isPrimary);
       if (!target) return;
       if (selectedTimerDisplayRef.current === null) setSelectedTimerDisplay(target.id);
-      if (activeTabRef.current === 'main') window.electronAPI?.openTimerDisplay?.(target.id, true);
+      if (activeTabRef.current === 'main') void openTimerOutputOn(target.id, true);
     }).catch(error => console.error('Failed to restore Timer display:', error));
     return () => { active = false; };
   }, []);
@@ -584,99 +610,206 @@ function App() {
     }
   }, [activeTab]);
 
-  const stopBibleProjection = (retainBackground = false) => {
-    if (retainBackground) {
-      const current = localStorage.getItem('bibleProjectionData');
-      if (current) {
-        try {
-          const projection = JSON.parse(current);
-          localStorage.setItem('bibleProjectionData', JSON.stringify({ ...projection, verses: [], songTitle: '', songText: '', referenceOnly: false, description: '' }));
-        } catch { /* ignore invalid projection data */ }
-      }
-      localStorage.setItem('activeProjection', 'bible');
-      setIsBibleProjected(true);
-      return;
+  const openTimerOutputOn = async (displayId: number, startupSplash = false): Promise<boolean> => {
+    if (!window.electronAPI?.openTimerDisplay) {
+      setOutputError('Timer output control is unavailable in this app session.');
+      return false;
     }
-    window.electronAPI?.closeBibleProjection?.();
-    localStorage.setItem('activeProjection', 'none');
-    setIsBibleProjected(false);
+    try {
+      const result = await window.electronAPI.openTimerDisplay(displayId, startupSplash);
+      if (!result?.ok) {
+        setOutputError(result?.message || 'The Timer display is unavailable.');
+        return false;
+      }
+      setOutputError('');
+      return true;
+    } catch (error) {
+      console.error('Could not open the Timer display:', error);
+      setOutputError(error instanceof Error ? error.message : 'The Timer display is unavailable.');
+      return false;
+    }
   };
 
-  const requestBibleExit = (nextTab = activeTab) => {
-    setPendingBibleExitTab(nextTab);
-    setShowBibleExitDialog(true);
-  };
-
-  const openTimerOutput = () => {
+  const openTimerOutput = async () => {
     const targetDisplay = availableDisplays.find(display => display.id === selectedTimerDisplay && !display.isPrimary);
-    if (targetDisplay) window.electronAPI?.openTimerDisplay?.(targetDisplay.id);
+    if (!targetDisplay) {
+      setOutputError('Select an available external Timer display first.');
+      return false;
+    }
+    return openTimerOutputOn(targetDisplay.id);
   };
 
   const changeNavigationTab = (nextTab: typeof activeTab) => {
-    const leavingBible = (activeTab === 'bible' || activeTab === 'songs') && nextTab !== 'bible' && nextTab !== 'songs';
-    if (leavingBible && isBibleProjected) requestBibleExit(nextTab);
-    else {
-      setActiveTab(nextTab);
-      if (nextTab === 'main') openTimerOutput();
-    }
+    setActiveTab(nextTab);
+    const timerSharesBibleDisplay = selectedBibleDisplay !== null && selectedTimerDisplay === selectedBibleDisplay;
+    if (nextTab === 'main' && !(isBibleProjected && timerSharesBibleDisplay)) openTimerOutput();
   };
 
-  const jumpToBibleSuggestion = (suggestion: TranscribeBibleSuggestion, autoProject: boolean) => {
+  const jumpToBibleSuggestion = (suggestion: TranscribeBibleSuggestion, autoProject: boolean, navigateToBible = true) => {
     const reference = { book: suggestion.book, chapter: suggestion.chapter, verse: suggestion.verse, autoProject };
     localStorage.setItem('pendingTranscribeBibleReference', JSON.stringify(reference));
     window.dispatchEvent(new CustomEvent('stage-timer-bible-reference-request', { detail: reference }));
     setTranscribeBibleSuggestion(null);
-    changeNavigationTab('bible');
+    if (navigateToBible) changeNavigationTab('bible');
   };
   jumpToBibleSuggestionRef.current = jumpToBibleSuggestion;
 
   const updateAutoProjectBible = (enabled: boolean) => {
     setAutoProjectBible(enabled);
     localStorage.setItem('stageTimerAutoProjectBible', String(enabled));
-    setTranscribeBibleSuggestion(current => current ? { ...current, countdown: enabled ? 3 : 10 } : current);
+    setTranscribeBibleSuggestion(current => current ? { ...current, countdown: enabled ? BIBLE_AUTO_PROJECT_DELAY_SECONDS : 10 } : current);
   };
 
-  const finishBibleExit = (retainBackground: boolean) => {
-    stopBibleProjection(retainBackground);
-    if (retainBackground && pendingBibleExitTab === 'main') {
-      window.electronAPI?.closeBibleProjection?.();
-      localStorage.setItem('activeProjection', 'none');
+  const openBibleOutputOn = async (displayId: number, options?: { allowReplace?: boolean; kind?: 'bible' | 'song' | 'video' }): Promise<boolean> => {
+    if (!window.electronAPI?.openBibleProjection) {
+      setOutputError('Bible/Songs output control is unavailable in this app session.');
+      return false;
+    }
+    try {
+      const result = await window.electronAPI.openBibleProjection(displayId, options);
+      if (!result?.ok) {
+        setOutputError(result?.message || 'The Bible/Songs display is unavailable.');
+        setIsBibleProjected(false);
+        return false;
+      }
+      setOutputError('');
+      setIsBibleProjected(true);
+      return true;
+    } catch (error) {
+      console.error('Could not open the Bible/Songs display:', error);
+      setOutputError(error instanceof Error ? error.message : 'The Bible/Songs display is unavailable.');
       setIsBibleProjected(false);
-    }
-    setShowBibleExitDialog(false);
-    setActiveTab(pendingBibleExitTab);
-    if (pendingBibleExitTab === 'main') openTimerOutput();
-  };
-
-  const projectBibleVerses = (verses: Verse[], options?: { referenceOnly?: boolean; description?: string; translationName?: string }) => {
-    const targetIsExternal = availableDisplays.some(display => display.id === selectedBibleDisplay && !display.isPrimary);
-    if (selectedBibleDisplay !== null && targetIsExternal && window.electronAPI?.openBibleProjection && (verses.length > 0 || options?.referenceOnly)) {
-      localStorage.setItem('activeProjection', 'bible');
-      localStorage.setItem('bibleProjectionData', JSON.stringify({ verses, songTitle: '', songText: '', theme: selectedTheme, referenceOnly: Boolean(options?.referenceOnly), description: options?.description || '', translationName: options?.translationName || '' }));
-      window.electronAPI?.openBibleProjection(selectedBibleDisplay);
-      setIsBibleProjected(true);
+      return false;
     }
   };
 
-  const projectSongSlide = (title: string, slide: SongSlide, settings?: Partial<ProjectionSettings>) => {
+  const presentBibleOutput = async (
+    displayId: number,
+    projection: Record<string, unknown>,
+    options?: { allowReplace?: boolean; kind?: 'bible' | 'song' | 'video' },
+  ): Promise<boolean> => {
+    const previousActive = localStorage.getItem('activeProjection');
+    const previousData = localStorage.getItem('bibleProjectionData');
+    const restoreProjectionState = () => {
+      if (previousActive === null) localStorage.removeItem('activeProjection');
+      else localStorage.setItem('activeProjection', previousActive);
+      if (previousData === null) localStorage.removeItem('bibleProjectionData');
+      else localStorage.setItem('bibleProjectionData', previousData);
+    };
+    localStorage.setItem('activeProjection', 'bible');
+    localStorage.setItem('bibleProjectionData', JSON.stringify(projection));
+    const opened = await openBibleOutputOn(displayId, { ...options, kind: options?.kind || 'bible' });
+    if (!opened) restoreProjectionState();
+    return opened;
+  };
+
+  const projectBibleVerses = async (verses: Verse[], options?: { referenceOnly?: boolean; description?: string; translationName?: string }): Promise<boolean> => {
     const targetIsExternal = availableDisplays.some(display => display.id === selectedBibleDisplay && !display.isPrimary);
-    if (selectedBibleDisplay !== null && targetIsExternal && window.electronAPI?.openBibleProjection && slide.html.trim()) {
+    if (selectedBibleDisplay === null || !targetIsExternal || !(verses.length > 0 || options?.referenceOnly)) return false;
+    return presentBibleOutput(selectedBibleDisplay, {
+      verses,
+      songTitle: '',
+      songText: '',
+      theme: selectedTheme,
+      referenceOnly: Boolean(options?.referenceOnly),
+      description: options?.description || '',
+      translationName: options?.translationName || '',
+    }, { kind: 'bible' });
+  };
+
+  const projectSongSlide = async (title: string, slide: SongSlide, settings?: Partial<ProjectionSettings>): Promise<boolean> => {
+    const targetIsExternal = availableDisplays.some(display => display.id === selectedBibleDisplay && !display.isPrimary);
+    if (selectedBibleDisplay === null || !targetIsExternal) return false;
+    return presentBibleOutput(selectedBibleDisplay, {
+      verses: [],
+      songTitle: title,
+      songText: slide.html,
+      songStyle: slide,
+      theme: selectedTheme,
+      referenceOnly: false,
+      description: '',
+      themeOverride: settings || null,
+    }, { kind: 'song' });
+  };
+
+  const scheduledVideoTarget = availableDisplays.find(display => display.id === selectedBibleDisplay && !display.isPrimary);
+  const scheduledVideoTargetError = selectedBibleDisplay === null
+    ? 'Select an external Bible/Songs display in Display Settings.'
+    : !scheduledVideoTarget
+      ? 'The selected Bible/Songs display is unavailable.'
+      : !window.electronAPI?.openScheduledVideoProjection
+          ? 'Bible/Songs projection is unavailable in this app session.'
+          : '';
+  const startScheduledVideo = async (playback: ScheduledVideoPlayback): Promise<ScheduledVideoStartResult> => {
+    const target = availableDisplays.find(display => display.id === selectedBibleDisplay && !display.isPrimary);
+    if (!target) return { ok: false, message: 'Select an available external Bible/Songs display first.' };
+    if (!window.electronAPI?.openScheduledVideoProjection) return { ok: false, message: 'Scheduled video output is unavailable in this app session.' };
+    const previousActive = localStorage.getItem('activeProjection');
+    const restoreActiveProjection = () => {
+      if (previousActive === null) localStorage.removeItem('activeProjection');
+      else localStorage.setItem('activeProjection', previousActive);
+    };
+    const clearPlaybackIfCurrent = () => {
+      const stored = localStorage.getItem('scheduledVideoPlayback');
+      if (stored && (JSON.parse(stored) as { id?: unknown }).id === playback.id) {
+        localStorage.removeItem('scheduledVideoPlayback');
+      }
+    };
+    try {
+      localStorage.setItem('scheduledVideoPlayback', JSON.stringify(playback));
       localStorage.setItem('activeProjection', 'bible');
-      localStorage.setItem('bibleProjectionData', JSON.stringify({ verses: [], songTitle: title, songText: slide.html, songStyle: slide, theme: selectedTheme, referenceOnly: false, description: '', themeOverride: settings || null }));
-      window.electronAPI.openBibleProjection(selectedBibleDisplay);
+      const result = await window.electronAPI.openScheduledVideoProjection(target.id, playback.id);
+      if (!result.ok) {
+        clearPlaybackIfCurrent();
+        restoreActiveProjection();
+        return { ok: false, message: result.message || 'Could not open the scheduled video output.' };
+      }
       setIsBibleProjected(true);
+      return { ok: true };
+    } catch (error) {
+      console.error('Could not launch the scheduled Bible/Songs video:', error);
+      try {
+        clearPlaybackIfCurrent();
+        restoreActiveProjection();
+      } catch (cleanupError) {
+        console.error('Could not clear the failed scheduled video state:', cleanupError);
+      }
+      return { ok: false, message: error instanceof Error ? error.message : 'Could not open the scheduled video output.' };
+    }
+  };
+  const stopScheduledVideo = async (playbackId: string) => {
+    if (!window.electronAPI?.stopScheduledVideoProjection) {
+      throw new Error('Scheduled video output control is unavailable in this app session.');
+    }
+    const result = await window.electronAPI.stopScheduledVideoProjection(playbackId);
+    if (!result.ok) throw new Error(result.message || 'Could not restore the Timer display.');
+    try {
+      const stored = localStorage.getItem('scheduledVideoPlayback');
+      if (stored) {
+        try {
+          if ((JSON.parse(stored) as { id?: unknown }).id === playbackId) localStorage.removeItem('scheduledVideoPlayback');
+        } catch (error) {
+          console.error('Could not inspect scheduled video state before stopping:', error);
+          localStorage.removeItem('scheduledVideoPlayback');
+        }
+      }
+    } catch (error) {
+      console.error('Could not clear the scheduled video output state:', error);
+      throw error;
     }
   };
 
   const clearProjectionContent = () => {
     const current = localStorage.getItem('bibleProjectionData');
-    if (!current) return;
-    try {
-      const projection = JSON.parse(current);
-      localStorage.setItem('bibleProjectionData', JSON.stringify({ ...projection, verses: [], songTitle: '', songText: '', referenceOnly: false, description: '' }));
-      localStorage.setItem('activeProjection', 'bible');
-      setIsBibleProjected(true);
-    } catch { /* ignore invalid projection data */ }
+    if (current) {
+      try {
+        const projection = JSON.parse(current);
+        localStorage.setItem('bibleProjectionData', JSON.stringify({ ...projection, verses: [], songTitle: '', songText: '', referenceOnly: false, description: '' }));
+      } catch (error) {
+        console.error('Could not clear Bible/Songs projection content:', error);
+      }
+    }
+    window.dispatchEvent(new Event('stage-timer-projection-content-cleared'));
   };
 
   const refreshProjectDisplays = () => {
@@ -685,36 +818,83 @@ function App() {
       .catch(error => console.error('Failed to refresh displays:', error));
   };
 
-  const changeBibleDisplay = (displayId: number | null) => {
+  const changeBibleDisplay = async (displayId: number | null) => {
+    const previousDisplayId = selectedBibleDisplay;
+    if (localStorage.getItem('scheduledVideoPlayback')) {
+      setOutputError('Stop the scheduled video before changing the Bible/Songs display.');
+      return;
+    }
     setSelectedBibleDisplay(displayId);
     if (!isBibleProjected) return;
     if (displayId !== null && availableDisplays.some(display => display.id === displayId && !display.isPrimary)) {
-      window.electronAPI?.openBibleProjection?.(displayId);
-    } else {
-      window.electronAPI?.closeBibleProjection?.();
+      const projection = localStorage.getItem('bibleProjectionData');
+      let kind: 'bible' | 'song' = 'bible';
+      if (projection) {
+        try {
+          kind = (JSON.parse(projection) as { songTitle?: unknown }).songTitle ? 'song' : 'bible';
+        } catch {
+          console.error('Could not determine the current projection kind.');
+        }
+      }
+      const opened = await openBibleOutputOn(displayId, { kind });
+      if (!opened) setSelectedBibleDisplay(previousDisplayId);
+      return;
+    }
+    try {
+      const result = await window.electronAPI?.closeBibleProjection?.();
+      if (result && !result.ok) {
+        setOutputError(result.message || 'The Bible/Songs display could not be closed.');
+        setSelectedBibleDisplay(previousDisplayId);
+        return;
+      }
       localStorage.setItem('activeProjection', 'none');
       setIsBibleProjected(false);
+      setOutputError('');
+    } catch (error) {
+      console.error('Could not close the Bible/Songs display:', error);
+      setOutputError(error instanceof Error ? error.message : 'The Bible/Songs display could not be closed.');
+      setSelectedBibleDisplay(previousDisplayId);
     }
   };
 
-  const changeTimerDisplay = (displayId: number | null) => {
+  const changeTimerDisplay = async (displayId: number | null) => {
     const previousDisplayId = selectedTimerDisplay;
+    if (localStorage.getItem('scheduledVideoPlayback')) {
+      setOutputError('Stop the scheduled video before changing the Timer display.');
+      return;
+    }
     setSelectedTimerDisplay(displayId);
-    const applyTimerDisplay = (timerOutputIsOpen: boolean) => {
+    const applyTimerDisplay = async (timerOutputIsOpen: boolean) => {
       if (activeTab !== 'main' && !timerOutputIsOpen) return;
       if (displayId !== null && availableDisplays.some(display => display.id === displayId && !display.isPrimary)) {
-        window.electronAPI?.openTimerDisplay?.(displayId);
-      } else {
-        window.electronAPI?.closeTimerDisplay?.();
+        const opened = await openTimerOutputOn(displayId);
+        if (!opened) setSelectedTimerDisplay(previousDisplayId);
+        return;
+      }
+      try {
+        const result = await window.electronAPI?.closeTimerDisplay?.();
+        if (result && !result.ok) {
+          setOutputError(result.message || 'The Timer display could not be closed.');
+          setSelectedTimerDisplay(previousDisplayId);
+          return;
+        }
+        setOutputError('');
+      } catch (error) {
+        console.error('Could not close the Timer display:', error);
+        setOutputError(error instanceof Error ? error.message : 'The Timer display could not be closed.');
+        setSelectedTimerDisplay(previousDisplayId);
       }
     };
     if (activeTab === 'main') {
-      applyTimerDisplay(true);
+      await applyTimerDisplay(true);
       return;
     }
-    void window.electronAPI?.getDisplays?.().then(displays => {
-      applyTimerDisplay(displays.some(display => display.id === previousDisplayId && display.isUsedByMainTimer));
-    }).catch(error => console.error('Failed to check the active Timer screen:', error));
+    try {
+      const displays = await window.electronAPI?.getDisplays?.();
+      await applyTimerDisplay(Boolean(displays?.some(display => display.id === previousDisplayId && display.isUsedByMainTimer)));
+    } catch (error) {
+      console.error('Failed to check the active Timer screen:', error);
+    }
   };
 
   useEffect(() => {
@@ -988,7 +1168,6 @@ function App() {
     setShowNextProgram(null);
     setShowClock(false);
     setTimerBackgroundCleared(clearBackground);
-    setShowClearScreenDialog(false);
   };
 
   const restartLiveTimer = () => {
@@ -1360,7 +1539,7 @@ function App() {
   }, [liveTimer, isTimerComplete, extraTime, programs, categories, autoRun, autoQueueCategoryId, autoQueueIds, autoQueueIndex, autoTransition, autoCooldownSec, alertMessage, showAlert, isAlertFlashing, currentTime, use12HourFormat, showClock, showNextProgram, timerBackgroundCleared]);
 
   const remoteCommandHandlerRef = useRef<(command: RemoteCommand) => void>(() => undefined);
-  remoteCommandHandlerRef.current = (command) => {
+  const runRemoteCommand = async (command: RemoteCommand) => {
     if (!command) return;
     if (command.scope === 'songs') {
       const requestId = typeof command.requestId === 'string' && command.requestId.length <= 128 ? command.requestId : '';
@@ -1380,9 +1559,9 @@ function App() {
       const publishLibrary = (library: StoredSong[]) => {
         window.electronAPI?.remotePublish?.({ songs: remoteSongs(library) });
       };
-      const persistLibrary = (library: StoredSong[], detail: { updatedSong?: StoredSong; deletedSongId?: string }) => {
+      const persistLibrary = async (library: StoredSong[], detail: { updatedSong?: StoredSong; deletedSongId?: string }) => {
         try {
-          localStorage.setItem('bibleSongsLibrary', JSON.stringify(library));
+          await persistStoredSongsDurable(library);
           window.dispatchEvent(new CustomEvent('mediaguy:remote-song-library-updated', { detail: { library, ...detail } }));
           publishLibrary(library);
           return true;
@@ -1392,22 +1571,26 @@ function App() {
           return false;
         }
       };
-      const projectSong = (song: StoredSong, slideIndex: number) => {
+      const projectSong = async (song: StoredSong, slideIndex: number): Promise<'end' | 'slide' | false> => {
         const slides = song.slides?.length ? song.slides : makeRemoteSongSlides(song.lyrics, {
           fontFamily: 'Arial', fontSize: 44, color: '#ffffff', bold: true, italic: false, useGlobalStyle: false,
         });
-        const slide = slides[slideIndex];
+        const isEndCue = slideIndex === slides.length;
+        const slide = isEndCue && slides.length
+          ? { ...slides[slides.length - 1], html: '' }
+          : slides[slideIndex];
         const targetIsExternal = availableDisplays.some(display => display.id === selectedBibleDisplay && !display.isPrimary);
-        if (!slide?.html.trim() || selectedBibleDisplay === null || !targetIsExternal || !window.electronAPI?.openBibleProjection) return false;
-        projectSongSlide(song.title, slide, song.themeOverride);
+        if (!slide || (!isEndCue && !slide.html.trim()) || selectedBibleDisplay === null || !targetIsExternal || !window.electronAPI?.openBibleProjection) return false;
+        const projected = await projectSongSlide(song.title, slide, song.themeOverride);
+        if (!projected) return false;
         window.electronAPI?.remotePublish?.({
           songProjection: { songId: song.id, title: song.title, slideIndex, isShowing: true },
         });
-        return true;
+        return isEndCue ? 'end' : 'slide';
       };
 
       if (command.action === 'list') {
-        publishLibrary(readStoredSongs());
+        publishLibrary(await readStoredSongsDurable());
         return;
       }
       if (command.action === 'save') {
@@ -1431,7 +1614,7 @@ function App() {
         const songId = typeof command.songId === 'string' && command.songId.trim().length > 0 && command.songId.length <= 128
           ? command.songId
           : `song-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-        const library = readStoredSongs();
+        const library = await readStoredSongsDurable();
         const existing = library.find(song => song.id === songId);
         const song: StoredSong = {
           ...existing,
@@ -1446,7 +1629,7 @@ function App() {
         const nextLibrary = existing
           ? library.map(item => item.id === songId ? song : item)
           : [song, ...library];
-        if (!persistLibrary(nextLibrary, { updatedSong: song })) return;
+        if (!await persistLibrary(nextLibrary, { updatedSong: song })) return;
 
         if (command.projectSlideIndex !== undefined) {
           const slideIndex = Number(command.projectSlideIndex);
@@ -1454,11 +1637,14 @@ function App() {
             reply(false, 'Song saved, but the requested stanza number was invalid.');
             return;
           }
-          if (!projectSong(song, slideIndex)) {
+          const projectionResult = await projectSong(song, slideIndex);
+          if (!projectionResult) {
             reply(false, `Song saved, but stanza ${slideIndex + 1} could not be projected. Select an external display on the main computer.`);
             return;
           }
-          reply(true, `Saved "${title}" and projected stanza ${slideIndex + 1}.`);
+          reply(true, projectionResult === 'end'
+            ? `Saved "${title}" and projected the blank end-of-song slide.`
+            : `Saved "${title}" and projected stanza ${slideIndex + 1}.`);
           return;
         }
         reply(true, `Saved "${title}" to the song library.`);
@@ -1466,25 +1652,28 @@ function App() {
       }
       if (command.action === 'delete') {
         const songId = typeof command.songId === 'string' ? command.songId : '';
-        const library = readStoredSongs();
+        const library = await readStoredSongsDurable();
         const song = library.find(item => item.id === songId);
         if (!song) {
           reply(false, 'That song was not found in the library.');
           return;
         }
-        if (persistLibrary(library.filter(item => item.id !== songId), { deletedSongId: songId })) {
+        if (await persistLibrary(library.filter(item => item.id !== songId), { deletedSongId: songId })) {
           reply(true, `Deleted "${song.title}" from the song library.`);
         }
         return;
       }
       if (command.action === 'project') {
-        const song = readStoredSongs().find(item => item.id === command.songId);
+        const song = (await readStoredSongsDurable()).find(item => item.id === command.songId);
         const slideIndex = Number(command.slideIndex);
-        if (!song || !Number.isInteger(slideIndex) || !projectSong(song, slideIndex)) {
+        const projectionResult = song && Number.isInteger(slideIndex) ? await projectSong(song, slideIndex) : false;
+        if (!song || !projectionResult) {
           reply(false, 'Could not project that stanza. Check the song and external display selection.');
           return;
         }
-        reply(true, `Projected stanza ${slideIndex + 1} of "${song.title}".`);
+        reply(true, projectionResult === 'end'
+          ? `Projected the blank end-of-song slide for "${song.title}".`
+          : `Projected stanza ${slideIndex + 1} of "${song.title}".`);
         return;
       }
       if (command.action === 'hide') {
@@ -1510,8 +1699,7 @@ function App() {
         localStorage.setItem('bibleProjectionData', JSON.stringify({ verses: [command.verseData], theme: selectedTheme, referenceOnly: false, description: '' }));
         localStorage.setItem('remoteBibleSelection', JSON.stringify({ bookId: command.bookId, chapter: command.chapter, verse: command.verse }));
         window.electronAPI?.remotePublish?.({ bible: { bookId: Number(command.bookId), chapter: Number(command.chapter), verse: Number(command.verse), presented: `${command.verseData.book_name} ${command.verseData.chapter}:${command.verseData.verse}`, isShowing: true } });
-        window.electronAPI?.openBibleProjection?.(selectedBibleDisplay);
-        setIsBibleProjected(true);
+        await openBibleOutputOn(selectedBibleDisplay);
         return;
       }
       if (command.action === 'hide') {
@@ -1578,11 +1766,22 @@ function App() {
     }
   };
 
+  remoteCommandHandlerRef.current = (command) => {
+    void runRemoteCommand(command);
+  };
+
   useEffect(() => {
     const unsubscribe = window.electronAPI?.onRemoteCommand?.((command) => {
       remoteCommandHandlerRef.current(command);
     });
     const unsubscribeClients = window.electronAPI?.onRemoteClientsChanged?.((count: number) => setRemoteClients(count));
+    const onLocalCommand = (event: Event) => {
+      const detail = (event as CustomEvent<Record<string, unknown>>).detail;
+      if (!detail || typeof detail.action !== 'string') return;
+      const scope = typeof detail.scope === 'string' ? detail.scope : 'timer';
+      remoteCommandHandlerRef.current({ ...detail, scope } as RemoteCommand);
+    };
+    window.addEventListener('stage-local-remote-command', onLocalCommand);
     window.electronAPI?.remoteStatus?.().then(status => {
       setRemoteRunning(Boolean(status?.running));
       setRemoteClients(status?.clients || 0);
@@ -1590,6 +1789,7 @@ function App() {
     return () => {
       unsubscribe?.();
       unsubscribeClients?.();
+      window.removeEventListener('stage-local-remote-command', onLocalCommand);
     };
   }, []);
 
@@ -1678,7 +1878,7 @@ function App() {
       return;
     }
     setDismissedUpdateKey('');
-    setAppUpdate(current => ({ ...current, status: 'checking', message: 'Checking GitHub Releases…' }));
+    setAppUpdate(current => ({ ...current, status: 'checking', message: 'Checking GitHub Releasesâ€¦' }));
     void window.electronAPI.checkForAppUpdates().then(status => {
       if (status.status !== 'checking') setAppUpdate(status);
     }).catch(() => {
@@ -1688,7 +1888,7 @@ function App() {
 
   const downloadUpdate = () => {
     if (!window.electronAPI?.downloadAppUpdate) return;
-    setAppUpdate(current => ({ ...current, status: 'downloading', percent: 0, message: 'Starting download…' }));
+    setAppUpdate(current => ({ ...current, status: 'downloading', percent: 0, message: 'Starting downloadâ€¦' }));
     void window.electronAPI.downloadAppUpdate().then(status => {
       if (status.status !== 'downloading') setAppUpdate(status);
     }).catch(() => {
@@ -1787,7 +1987,7 @@ function App() {
             projectSong={projectSongSlide}
             clearProjection={clearProjectionContent}
             isProjecting={isBibleProjected}
-            onCloseProjection={() => requestBibleExit()}
+            onCloseProjection={clearProjectionContent}
             isTranscribing={isTranscribing}
             autoProjectBible={autoProjectBible}
             onAutoProjectBibleChange={updateAutoProjectBible}
@@ -2018,11 +2218,11 @@ function App() {
                     <div className="min-w-0">
                       <div className="flex items-center gap-2 text-[11px] font-black uppercase tracking-widest text-amber-300">
                         <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-ping" />
-                        Autopilot · Program {Math.min(autoQueueIndex + 1, autoQueueIds.length)} of {autoQueueIds.length}
+                        Autopilot Â· Program {Math.min(autoQueueIndex + 1, autoQueueIds.length)} of {autoQueueIds.length}
                       </div>
                       <div className="mt-0.5 truncate text-sm font-bold text-white">
                         {autoTransition
-                          ? `Cooldown → ${autoTransition.programName}`
+                          ? `Cooldown â†’ ${autoTransition.programName}`
                           : (() => {
                               const upcoming = programs.find(p => p.id === autoQueueIds[autoQueueIndex + 1]);
                               return upcoming ? `Next: ${upcoming.name}` : 'Last program in queue';
@@ -2035,7 +2235,7 @@ function App() {
                         <button
                           onClick={() => setAutoCooldownSec(prev => Math.max(3, prev - 5))}
                           className="w-6 h-6 rounded bg-gray-700 text-white hover:bg-gray-600 text-xs font-bold"
-                        >−</button>
+                        >âˆ’</button>
                         <span className="w-9 text-center font-mono text-sm font-bold text-amber-300">{autoCooldownSec}s</span>
                         <button
                           onClick={() => setAutoCooldownSec(prev => Math.min(300, prev + 5))}
@@ -2111,7 +2311,7 @@ function App() {
                 </button>
               </div>
 
-              <button type="button" onClick={() => setShowClearScreenDialog(true)} className="inline-flex min-h-10 items-center justify-center gap-2 rounded border border-gray-700 bg-gray-800 px-3 text-xs font-bold text-gray-200 hover:bg-gray-700"><Trash2 size={14} /> Clear screen</button>
+              <button type="button" onClick={() => clearTimerScreen(false)} title="Reset the timer and keep the global background" className="inline-flex min-h-10 items-center justify-center gap-2 rounded border border-gray-700 bg-gray-800 px-3 text-xs font-bold text-gray-200 hover:bg-gray-700"><Trash2 size={14} /> Reset timer</button>
               
               {/* Minute Controls - Grid Layout */}
               {liveTimer.isRunning && (
@@ -2330,7 +2530,7 @@ function App() {
                     <div>
                       <div className="text-white font-medium">{entry.programName}</div>
                       <div className="text-gray-400 text-sm">
-                        {entry.duration} min • {new Date(entry.timestamp).toLocaleString()}
+                        {entry.duration} min â€¢ {new Date(entry.timestamp).toLocaleString()}
                       </div>
                     </div>
                   <button
@@ -2360,37 +2560,17 @@ function App() {
           </div>
         ) : null}
         <div className={`h-full min-h-0 ${activeTab === 'cameras' ? 'block' : 'hidden'}`}>
-          <RemoteCameraMixer active={activeTab === 'cameras'} onOpenDisplaySettings={() => setShowDisplaySettings(true)} />
+          <RemoteCameraMixer
+            active={activeTab === 'cameras'}
+            onOpenDisplaySettings={() => setShowDisplaySettings(true)}
+            scheduledVideoTargetLabel={scheduledVideoTarget?.label || 'No external Bible/Songs display'}
+            scheduledVideoTargetError={scheduledVideoTargetError}
+            onStartScheduledVideo={startScheduledVideo}
+            onStopScheduledVideo={stopScheduledVideo}
+          />
         </div>
       </div>
 
-      {showClearScreenDialog && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/70 p-4" role="presentation">
-          <section role="dialog" aria-modal="true" aria-labelledby="clear-screen-title" className="w-full max-w-md border border-gray-700 bg-gray-900 p-5 text-white shadow-2xl">
-            <h2 id="clear-screen-title" className="text-lg font-bold">Clear timer screen?</h2>
-            <p className="mt-2 text-sm text-gray-300">The timer will reset to 00:00. Choose whether to keep or remove the displayed background.</p>
-            <div className="mt-5 grid gap-2 sm:grid-cols-2">
-              <button type="button" onClick={() => clearTimerScreen(false)} className="min-h-11 rounded bg-blue-600 px-3 text-sm font-bold hover:bg-blue-500">Timer only</button>
-              <button type="button" onClick={() => clearTimerScreen(true)} className="min-h-11 rounded bg-red-700 px-3 text-sm font-bold hover:bg-red-600">Timer + background</button>
-            </div>
-            <button type="button" onClick={() => setShowClearScreenDialog(false)} className="mt-3 min-h-10 w-full rounded border border-gray-700 text-sm font-semibold text-gray-300 hover:bg-gray-800">Cancel</button>
-          </section>
-        </div>
-      )}
-
-      {showBibleExitDialog && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/70 p-4" role="presentation">
-          <section role="dialog" aria-modal="true" aria-labelledby="bible-exit-title" className="w-full max-w-md border border-gray-700 bg-gray-900 p-5 text-white shadow-2xl">
-            <h2 id="bible-exit-title" className="text-lg font-bold">Close Bible projection?</h2>
-            <p className="mt-2 text-sm text-gray-300">Choose what should happen when you return to the Timer view.</p>
-            <div className="mt-5 grid gap-2 sm:grid-cols-2">
-              <button type="button" onClick={() => finishBibleExit(true)} className="min-h-11 rounded bg-blue-600 px-3 text-sm font-bold hover:bg-blue-500">Keep background & return</button>
-              <button type="button" onClick={() => finishBibleExit(false)} className="min-h-11 rounded bg-red-700 px-3 text-sm font-bold hover:bg-red-600">Clear Bible & return</button>
-            </div>
-            <button type="button" onClick={() => setShowBibleExitDialog(false)} className="mt-3 min-h-10 w-full rounded border border-gray-700 text-sm font-semibold text-gray-300 hover:bg-gray-800">Cancel</button>
-          </section>
-        </div>
-      )}
 
       {showDisplaySettings && (
           <DisplaySettings 
@@ -2485,7 +2665,7 @@ function App() {
           {appUpdate.status === 'available' && appUpdate.releaseNotes && <p className="mt-2 max-h-24 overflow-y-auto whitespace-pre-wrap text-xs leading-relaxed text-gray-300">{appUpdate.releaseNotes}</p>}
           {appUpdate.status === 'downloading' && <div className="mt-3 h-1.5 overflow-hidden bg-gray-800"><div className="h-full bg-cyan-400 transition-[width]" style={{ width: `${appUpdate.percent ?? 0}%` }} /></div>}
           <div className="mt-3 flex items-center justify-between gap-3">
-            <span className="text-[11px] text-gray-500">Installed: {appVersion}{appUpdate.status === 'downloading' && appUpdate.percent !== undefined ? ` · ${appUpdate.percent}%` : ''}</span>
+            <span className="text-[11px] text-gray-500">Installed: {appVersion}{appUpdate.status === 'downloading' && appUpdate.percent !== undefined ? ` Â· ${appUpdate.percent}%` : ''}</span>
             {appUpdate.status === 'available' && appUpdate.installMode === 'manual' && <button type="button" onClick={() => void window.electronAPI?.openAppUpdateRelease?.()} className="min-h-10 bg-cyan-700 px-4 text-sm font-bold text-white hover:bg-cyan-600">Open release</button>}
             {appUpdate.status === 'available' && appUpdate.installMode !== 'manual' && <button type="button" onClick={downloadUpdate} className="min-h-10 bg-cyan-700 px-4 text-sm font-bold text-white hover:bg-cyan-600">Download update</button>}
             {appUpdate.status === 'downloaded' && <button type="button" onClick={() => void window.electronAPI?.installAppUpdate?.()} className="min-h-10 bg-emerald-700 px-4 text-sm font-bold text-white hover:bg-emerald-600">Restart to install</button>}
@@ -2512,8 +2692,19 @@ function App() {
           </div>
         </section>
       )}
+      <OutputStatusStrip
+        state={displayOutputState}
+        error={outputError}
+        remoteRunning={remoteRunning}
+        remoteConnected={remoteRunning && remoteClients > 0}
+        onDismissError={() => {
+          setOutputError('');
+          setDisplayOutputState(current => current ? { ...current, lastError: null } : current);
+        }}
+      />
 </div>
   );
 }
 
 export default App;
+

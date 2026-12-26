@@ -1,4 +1,5 @@
 const http = require('http');
+const https = require('https');
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -27,7 +28,10 @@ const MIME_TYPES = {
 
 let server = null;
 let wss = null;
+let httpsServer = null;
+let httpsWss = null;
 let activePort = null;
+let activeHttpsPort = null;
 let publicDir = '';
 let accessPin = '';
 let snapshot = {};
@@ -37,6 +41,7 @@ let onCommand = () => {};
 let onClientsChanged = () => {};
 let onSignal = () => {};
 let cameraInviteToken = '';
+let cameraCaDer = null;
 const failedPinAttempts = new Map();
 const PIN_FAILURE_LIMIT = 5;
 const PIN_FAILURE_WINDOW_MS = 5 * 60 * 1000;
@@ -67,22 +72,33 @@ const recordPinFailure = (address, now = Date.now()) => {
     return Math.max(0, attempt.blockedUntil - now);
 };
 
+const webSocketServers = () => [wss, httpsWss].filter(Boolean);
+
+const findClient = (clientId) => {
+    for (const socketServer of webSocketServers()) {
+        const target = [...socketServer.clients].find(client => client.clientId === clientId);
+        if (target) return target;
+    }
+    return null;
+};
+
 const sendSignal = (to, payload) => {
-    if (!wss || typeof to !== 'string' || !payload || typeof payload !== 'object') return false;
-    const target = [...wss.clients].find(client => client.clientId === to && client.authed && client.readyState === 1);
+    if (typeof to !== 'string' || !payload || typeof payload !== 'object') return false;
+    const target = findClient(to);
+    if (!target || !target.authed || target.readyState !== 1) return false;
     if (!target) return false;
     if (target.cameraOnly) target.cameraAllowedPeers.add('host');
     sendJson(target, { type: 'signal', from: 'host', payload });
     return true;
 };
 
-const getLanUrls = (port) => {
+const getLanUrls = (port, protocol = 'http') => {
     const interfaces = os.networkInterfaces();
     const urls = [];
     for (const [name, addresses] of Object.entries(interfaces)) {
         for (const address of addresses || []) {
             if (address.family === 'IPv4' && !address.internal) {
-                urls.push({ interface: name, address: address.address, url: `http://${address.address}:${port}` });
+                urls.push({ interface: name, address: address.address, url: `${protocol}://${address.address}:${port}` });
             }
         }
     }
@@ -91,7 +107,9 @@ const getLanUrls = (port) => {
 
 const authenticatedClients = () => {
     let count = 0;
-    if (wss) for (const client of wss.clients) if (client.authed && client.readyState === 1) count += 1;
+    for (const socketServer of webSocketServers()) {
+        for (const client of socketServer.clients) if (client.authed && client.readyState === 1) count += 1;
+    }
     return count;
 };
 
@@ -103,11 +121,13 @@ const sendJson = (client, payload) => {
 
 const broadcastState = () => {
     broadcastTimer = null;
-    if (!wss) return;
+    if (webSocketServers().length === 0) return;
     const message = JSON.stringify({ type: 'state', state: snapshot });
-    for (const client of wss.clients) {
-        if (client.authed && client.readyState === 1) {
-            try { client.send(message); } catch {}
+    for (const socketServer of webSocketServers()) {
+        for (const client of socketServer.clients) {
+            if (client.authed && client.readyState === 1) {
+                try { client.send(message); } catch {}
+            }
         }
     }
 };
@@ -119,13 +139,29 @@ const publish = (partial) => {
 };
 
 const handleRequest = (request, response) => {
+    const deny = (statusCode, message) => {
+        response.writeHead(statusCode, { 'Cache-Control': 'no-store' });
+        response.end(message);
+    };
     try {
         const requestUrl = new URL(request.url, 'http://localhost');
         let pathname = decodeURIComponent(requestUrl.pathname);
+        if (request.method === 'GET' && pathname === '/camera-ca.cer') {
+            if (!cameraCaDer) {
+                deny(503, 'Camera certificate is unavailable');
+                return;
+            }
+            response.writeHead(200, {
+                'Content-Type': 'application/x-x509-ca-cert',
+                'Content-Disposition': 'attachment; filename="MediaGuy-LAN-Root.cer"',
+                'Cache-Control': 'no-store',
+            });
+            response.end(cameraCaDer);
+            return;
+        }
         if (request.method === 'GET' && pathname === '/camera-invite.json') {
             if (!cameraInviteToken) {
-                response.writeHead(503, { 'Cache-Control': 'no-store' });
-                response.end('Camera invitation is unavailable');
+                deny(503, 'Camera invitation is unavailable');
                 return;
             }
             response.writeHead(200, {
@@ -135,13 +171,20 @@ const handleRequest = (request, response) => {
             response.end(JSON.stringify({ cameraToken: cameraInviteToken }));
             return;
         }
+        if (request.method !== 'GET' && request.method !== 'HEAD') {
+            deny(405, 'Method not allowed');
+            return;
+        }
         if (pathname === '/') pathname = '/index.html';
-        const filePath = path.normalize(path.join(publicDir, pathname));
-        if (!filePath.startsWith(path.normalize(publicDir + path.sep)) && filePath !== path.normalize(publicDir)) {
-            response.writeHead(403); response.end('Forbidden'); return;
+        const publicRoot = path.resolve(publicDir);
+        const filePath = path.resolve(publicRoot, `.${pathname}`);
+        if (filePath !== publicRoot && !filePath.startsWith(publicRoot + path.sep)) {
+            deny(403, 'Forbidden');
+            return;
         }
         if (!fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
-            response.writeHead(404); response.end('Not found'); return;
+            deny(404, 'Not found');
+            return;
         }
         const ext = path.extname(filePath).toLowerCase();
         response.writeHead(200, {
@@ -149,46 +192,39 @@ const handleRequest = (request, response) => {
             'Cache-Control': 'no-store',
             'Access-Control-Allow-Origin': '*',
         });
+        if (request.method === 'HEAD') {
+            response.end();
+            return;
+        }
         fs.createReadStream(filePath).pipe(response);
     } catch {
-        response.writeHead(500); response.end('Server error');
+        deny(500, 'Server error');
     }
 };
 
-const listenOnPort = (preferredPort) => new Promise((resolve, reject) => {
+const listenOnPort = (targetServer, preferredPort) => new Promise((resolve, reject) => {
     let attempt = 0;
     const tryListen = (port) => {
-        server.once('error', (error) => {
+        targetServer.once('error', (error) => {
             if (error.code === 'EADDRINUSE' && attempt < 20) {
                 attempt += 1;
-                server.removeAllListeners('error');
+                targetServer.removeAllListeners('error');
                 tryListen(port + 1);
             } else {
                 reject(error);
             }
         });
-        server.listen(port, '0.0.0.0', () => {
-            server.removeAllListeners('error');
-            server.on('error', (error) => console.error('Remote server error:', error));
+        targetServer.listen(port, '0.0.0.0', () => {
+            targetServer.removeAllListeners('error');
+            targetServer.on('error', (error) => console.error('Remote server error:', error));
             resolve(port);
         });
     };
     tryListen(preferredPort);
 });
 
-const start = async ({ directory, port = 9174, pin = '', cameraInviteToken: savedCameraInviteToken = '' } = {}) => {
-    if (server) return status();
-    publicDir = directory;
-    accessPin = typeof pin === 'string' && pin.trim() ? pin.trim() : String(crypto.randomInt(10000000, 100000000));
-    cameraInviteToken = typeof savedCameraInviteToken === 'string' && /^[A-Za-z0-9_-]{32,}$/.test(savedCameraInviteToken)
-        ? savedCameraInviteToken
-        : crypto.randomBytes(24).toString('base64url');
-    failedPinAttempts.clear();
-    server = http.createServer(handleRequest);
-    activePort = await listenOnPort(Number(port) || 9174);
-
-    wss = new WebSocketServer({ server, path: '/ws', maxPayload: 16 * 1024 * 1024 });
-    wss.on('connection', (client) => {
+const configureWebSocketServer = (socketServer) => {
+    socketServer.on('connection', (client) => {
         client.clientId = require('crypto').randomUUID();
         const address = normalizeAddress(client._socket?.remoteAddress);
         client.remoteAddressKey = address;
@@ -245,7 +281,7 @@ const start = async ({ directory, port = 9174, pin = '', cameraInviteToken: save
                     if (['register', 'unregister', 'offer', 'candidate', 'video-frame', 'camera-message-ack', 'camera-message-reply', 'camera-operator-message'].includes(message.payload.type)) onSignal({ from: client.clientId, payload: message.payload });
                 }
                 else {
-                    const target = [...wss.clients].find(peer => peer.clientId === message.to && peer.authed && peer.readyState === 1);
+                    const target = findClient(message.to);
                     if (client.cameraOnly && !client.cameraAllowedPeers.has(message.to)) return;
                     if (target) {
                         if (target.cameraOnly && message.payload.type === 'connect') target.cameraAllowedPeers.add(client.clientId);
@@ -260,32 +296,102 @@ const start = async ({ directory, port = 9174, pin = '', cameraInviteToken: save
         });
         client.on('error', () => {});
     });
+};
 
+const startHeartbeat = () => {
+    if (heartbeatTimer) return;
     heartbeatTimer = setInterval(() => {
-        if (!wss) return;
-        for (const client of wss.clients) {
-            if (!client.alive) { try { client.terminate(); } catch {} continue; }
-            client.alive = false;
-            try { client.ping(); } catch {}
+        for (const socketServer of webSocketServers()) {
+            for (const client of socketServer.clients) {
+                if (!client.alive) { try { client.terminate(); } catch {} continue; }
+                client.alive = false;
+                try { client.ping(); } catch {}
+            }
         }
     }, 30000);
+};
 
+const start = async ({ directory, port = 9174, pin = '', cameraInviteToken: savedCameraInviteToken = '' } = {}) => {
+    if (server) return status();
+    publicDir = directory;
+    accessPin = typeof pin === 'string' && pin.trim() ? pin.trim() : String(crypto.randomInt(10000000, 100000000));
+    cameraInviteToken = typeof savedCameraInviteToken === 'string' && /^[A-Za-z0-9_-]{32,}$/.test(savedCameraInviteToken)
+        ? savedCameraInviteToken
+        : crypto.randomBytes(24).toString('base64url');
+    failedPinAttempts.clear();
+    server = http.createServer(handleRequest);
+    try {
+        activePort = await listenOnPort(server, Number(port) || 9174);
+    } catch (error) {
+        server.removeAllListeners();
+        server = null;
+        activePort = null;
+        throw error;
+    }
+
+    wss = new WebSocketServer({ server, path: '/ws', maxPayload: 16 * 1024 * 1024 });
+    configureWebSocketServer(wss);
+
+    startHeartbeat();
+
+    return status();
+};
+
+const startHttps = async ({ directory, port = 9175, key, cert, caCertDer } = {}) => {
+    if (httpsServer) return status();
+    if (!key || !cert) throw new Error('Local HTTPS certificate files are unavailable.');
+    publicDir = directory || publicDir;
+    cameraCaDer = Buffer.isBuffer(caCertDer) ? caCertDer : null;
+    httpsServer = https.createServer({ key, cert }, handleRequest);
+    try {
+        activeHttpsPort = await listenOnPort(httpsServer, Number(port) || 9175);
+    } catch (error) {
+        httpsServer.removeAllListeners();
+        httpsServer = null;
+        activeHttpsPort = null;
+        throw error;
+    }
+    httpsWss = new WebSocketServer({ server: httpsServer, path: '/ws', maxPayload: 16 * 1024 * 1024 });
+    configureWebSocketServer(httpsWss);
+    startHeartbeat();
+    return status();
+};
+
+const stopHttps = () => {
+    if (httpsWss) {
+        for (const client of httpsWss.clients) { try { client.terminate(); } catch {} }
+        try { httpsWss.close(); } catch {}
+        httpsWss = null;
+    }
+    if (httpsServer) {
+        try { httpsServer.close(); } catch {}
+        httpsServer = null;
+    }
+    activeHttpsPort = null;
+    cameraCaDer = null;
     return status();
 };
 
 const stop = () => {
     if (broadcastTimer) { clearTimeout(broadcastTimer); broadcastTimer = null; }
     if (heartbeatTimer) { clearInterval(heartbeatTimer); heartbeatTimer = null; }
-    if (wss) {
-        for (const client of wss.clients) { try { client.terminate(); } catch {} }
-        try { wss.close(); } catch {}
-        wss = null;
+    for (const socketServer of webSocketServers()) {
+        for (const client of socketServer.clients) { try { client.terminate(); } catch {} }
+        try { socketServer.close(); } catch {}
     }
+    wss = null;
+    httpsWss = null;
     if (server) {
         try { server.close(); } catch {}
         server = null;
     }
+    if (httpsServer) {
+        try { httpsServer.close(); } catch {}
+        httpsServer = null;
+    }
     activePort = null;
+    activeHttpsPort = null;
+    cameraCaDer = null;
     cameraInviteToken = '';
     failedPinAttempts.clear();
     snapshot = {};
@@ -298,8 +404,8 @@ const setPin = (pin) => {
     if (!cleanPin) return status();
     accessPin = cleanPin;
     failedPinAttempts.clear();
-    if (wss) {
-        for (const client of wss.clients) {
+    for (const socketServer of webSocketServers()) {
+        for (const client of socketServer.clients) {
             if (!accessPin || client.cameraOnly || client.localClient) {
                 client.authed = true;
                 sendJson(client, { type: 'auth', required: Boolean(accessPin) && !client.cameraOnly && !client.localClient, ok: true, role: client.cameraOnly ? 'camera' : 'remote', clientId: client.clientId });
@@ -309,27 +415,41 @@ const setPin = (pin) => {
                 sendJson(client, { type: 'auth', required: true, ok: false });
             }
         }
-        onClientsChanged(authenticatedClients());
     }
+    onClientsChanged(authenticatedClients());
     return status();
 };
 
-const status = () => ({
-    running: Boolean(server),
-    port: activePort,
-    urls: activePort ? getLanUrls(activePort) : [],
-    clients: authenticatedClients(),
-    pinEnabled: Boolean(accessPin),
-    accessPin,
-    lanUrls: activePort ? getLanUrls(activePort) : [],
-    authenticatedClients: authenticatedClients(),
-    hasPin: Boolean(accessPin),
-    cameraInviteToken,
-});
+const status = () => {
+    const certificateUrls = activePort ? getLanUrls(activePort).map(item => ({
+        ...item,
+        url: `${item.url}/camera-ca.cer`,
+    })) : [];
+    return {
+        running: Boolean(server),
+        port: activePort,
+        urls: activePort ? getLanUrls(activePort) : [],
+        clients: authenticatedClients(),
+        pinEnabled: Boolean(accessPin),
+        accessPin,
+        lanUrls: activePort ? getLanUrls(activePort) : [],
+        authenticatedClients: authenticatedClients(),
+        hasPin: Boolean(accessPin),
+        cameraInviteToken,
+        httpsRunning: Boolean(httpsServer),
+        httpsPort: activeHttpsPort,
+        httpsUrls: activeHttpsPort ? getLanUrls(activeHttpsPort, 'https') : [],
+        certificateAvailable: Boolean(cameraCaDer),
+        certificateUrls,
+        certificateUrl: certificateUrls[0]?.url || '',
+    };
+};
 
 module.exports = {
     start,
+    startHttps,
     stop,
+    stopHttps,
     status,
     publish,
     sendSignal,

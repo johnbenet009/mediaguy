@@ -15,6 +15,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn as AndroidOptIn
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.Camera
 import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.core.ExperimentalGetImage
 import androidx.camera.core.ImageAnalysis
@@ -78,6 +79,7 @@ fun CameraStreamScreen(
         onDispose {
             if (previousOrientation != null) activity?.requestedOrientation = previousOrientation
         }
+
     }
 
     var hasPermissions by remember {
@@ -109,12 +111,23 @@ fun CameraStreamScreen(
 
     var cameraOptions by remember { mutableStateOf<List<CameraOption>>(emptyList()) }
     var selectedCameraId by remember { mutableStateOf<String?>(null) }
+    val cameraProviderState = remember { mutableStateOf<ProcessCameraProvider?>(null) }
+    val previewViewState = remember { mutableStateOf<PreviewView?>(null) }
+    val cameraState = remember { mutableStateOf<Camera?>(null) }
+    var cameraZoom by remember { mutableStateOf(0f) }
     var showCameraPicker by remember { mutableStateOf(false) }
     var registered by remember { mutableStateOf(false) }
     var showChat by remember { mutableStateOf(false) }
     var showStopConfirmation by remember { mutableStateOf(false) }
     var chatText by remember { mutableStateOf("") }
     val isStreaming = isAuthed && registered
+
+    LaunchedEffect(cameraZoom, cameraState.value) {
+        val camera = cameraState.value ?: return@LaunchedEffect
+        val zoomState = camera.cameraInfo.zoomState.value ?: return@LaunchedEffect
+        val ratio = zoomState.minZoomRatio + (zoomState.maxZoomRatio - zoomState.minZoomRatio) * cameraZoom
+        camera.cameraControl.setZoomRatio(ratio)
+    }
 
     DisposableEffect(activity, isStreaming) {
         if (isStreaming) activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -163,6 +176,10 @@ fun CameraStreamScreen(
             when (payload.optString("type")) {
                 "connect" -> frameRequested.set(true)
                 "disconnect" -> frameRequested.set(false)
+                "camera-select" -> payload.optString("cameraId").takeIf { it.isNotBlank() }?.let {
+                    selectedCameraId = it
+                }
+                "camera-zoom" -> cameraZoom = payload.optDouble("zoom", 0.0).toFloat().coerceIn(0f, 1f)
             }
         }
         onDispose {
@@ -170,12 +187,21 @@ fun CameraStreamScreen(
             connectionManager.onSignalReceived = null
         }
     }
-    LaunchedEffect(isAuthed, clientId) {
+    LaunchedEffect(isAuthed, clientId, cameraOptions) {
         if (!isAuthed) {
             registered = false
-        } else if (clientId.isNotBlank() && !registered) {
-            connectionManager.registerCamera("MediaGuy Android Cam ${cameraKey.takeLast(4)}", cameraKey)
+            return@LaunchedEffect
+        }
+        if (clientId.isBlank()) return@LaunchedEffect
+
+        while (isAuthed && clientId.isNotBlank()) {
+            connectionManager.registerCamera(
+                "MediaGuy Android Cam ${cameraKey.takeLast(4)}",
+                cameraKey,
+                cameraOptions.map { it.id to it.label }
+            )
             registered = true
+            delay(4_000)
         }
     }
     DisposableEffect(Unit) {
@@ -185,6 +211,58 @@ fun CameraStreamScreen(
     val cameraExecutor = remember { Executors.newSingleThreadExecutor() }
     DisposableEffect(cameraExecutor) {
         onDispose { cameraExecutor.shutdown() }
+    }
+
+    LaunchedEffect(hasPermissions) {
+        if (!hasPermissions) return@LaunchedEffect
+        val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
+        cameraProviderFuture.addListener({
+            val cameraProvider = cameraProviderFuture.get()
+            cameraProviderState.value = cameraProvider
+            val availableCameras = cameraProvider.availableCameraInfos
+            val frontCount = availableCameras.count { it.lensFacing == CameraSelector.LENS_FACING_FRONT }
+            var frontIndex = 0
+            var backIndex = 0
+            val discoveredOptions = availableCameras.map { cameraInfo ->
+                val id = Camera2CameraInfo.from(cameraInfo).cameraId
+                val label = if (cameraInfo.lensFacing == CameraSelector.LENS_FACING_FRONT) {
+                    frontIndex += 1
+                    if (frontCount == 1) "Front · Selfie" else "Front · Selfie ${frontIndex}"
+                } else {
+                    backIndex += 1
+                    if (backIndex == 1) "Rear · Main" else "Rear · Lens ${backIndex}"
+                }
+                CameraOption(id, label)
+            }
+            cameraOptions = discoveredOptions
+            val activeCameraId = selectedCameraId?.takeIf { id -> discoveredOptions.any { it.id == id } }
+                ?: discoveredOptions.firstOrNull { it.label.startsWith("Rear") }?.id
+                ?: discoveredOptions.firstOrNull()?.id
+            if (activeCameraId != selectedCameraId) selectedCameraId = activeCameraId
+        }, ContextCompat.getMainExecutor(context))
+    }
+
+    LaunchedEffect(cameraProviderState.value, previewViewState.value, selectedCameraId, isAuthed) {
+        val cameraProvider = cameraProviderState.value ?: return@LaunchedEffect
+        val previewView = previewViewState.value ?: return@LaunchedEffect
+        val activeCameraId = selectedCameraId ?: return@LaunchedEffect
+        val preview = Preview.Builder().build().also { it.setSurfaceProvider(previewView.surfaceProvider) }
+        val selector = CameraSelector.Builder()
+            .addCameraFilter { cameraInfos -> cameraInfos.filter { Camera2CameraInfo.from(it).cameraId == activeCameraId } }
+            .build()
+        val analysis = ImageAnalysis.Builder()
+            .setTargetResolution(AndroidSize(1280, 720))
+            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+            .build()
+        analysis.setAnalyzer(cameraExecutor) { imageProxy ->
+            processAndSendFrame(imageProxy, isAuthed && frameRequested.get()) { frame -> connectionManager.sendSignal("host", frame) }
+        }
+        try {
+            cameraProvider.unbindAll()
+            cameraState.value = cameraProvider.bindToLifecycle(lifecycleOwner, selector, preview, analysis)
+        } catch (error: Exception) {
+            Log.e("CameraStream", "Camera binding failed", error)
+        }
     }
 
     BoxWithConstraints(
@@ -206,50 +284,11 @@ fun CameraStreamScreen(
                             PreviewView(ctx).apply {
                                 scaleType = PreviewView.ScaleType.FILL_CENTER
                                 implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+                                previewViewState.value = this
                             }
                         },
                         update = { previewView ->
-                            val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
-                            cameraProviderFuture.addListener({
-                                val cameraProvider = cameraProviderFuture.get()
-                                val preview = Preview.Builder().build().also { it.setSurfaceProvider(previewView.surfaceProvider) }
-                                val availableCameras = cameraProvider.availableCameraInfos
-                                val frontCount = availableCameras.count { it.lensFacing == CameraSelector.LENS_FACING_FRONT }
-                                var frontIndex = 0
-                                var backIndex = 0
-                                val discoveredOptions = availableCameras.map { cameraInfo ->
-                                    val id = Camera2CameraInfo.from(cameraInfo).cameraId
-                                    val label = if (cameraInfo.lensFacing == CameraSelector.LENS_FACING_FRONT) {
-                                        frontIndex += 1
-                                        if (frontCount == 1) "Front · Selfie" else "Front · Selfie ${frontIndex}"
-                                    } else {
-                                        backIndex += 1
-                                        if (backIndex == 1) "Rear · Main" else "Rear · Lens ${backIndex}"
-                                    }
-                                    CameraOption(id, label)
-                                }
-                                cameraOptions = discoveredOptions
-                                val activeCameraId = selectedCameraId?.takeIf { id -> discoveredOptions.any { it.id == id } }
-                                    ?: discoveredOptions.firstOrNull { it.label.startsWith("Rear") }?.id
-                                    ?: discoveredOptions.firstOrNull()?.id
-                                if (activeCameraId != selectedCameraId) selectedCameraId = activeCameraId
-                                val selector = CameraSelector.Builder()
-                                    .addCameraFilter { cameraInfos -> cameraInfos.filter { Camera2CameraInfo.from(it).cameraId == activeCameraId } }
-                                    .build()
-                                val analysis = ImageAnalysis.Builder()
-                                    .setTargetResolution(AndroidSize(1280, 720))
-                                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                                    .build()
-                                analysis.setAnalyzer(cameraExecutor) { imageProxy ->
-                                    processAndSendFrame(imageProxy, isAuthed && frameRequested.get()) { frame -> connectionManager.sendSignal("host", frame) }
-                                }
-                                try {
-                                    cameraProvider.unbindAll()
-                                    cameraProvider.bindToLifecycle(lifecycleOwner, selector, preview, analysis)
-                                } catch (error: Exception) {
-                                    Log.e("CameraStream", "Camera binding failed", error)
-                                }
-                            }, ContextCompat.getMainExecutor(context))
+                            previewViewState.value = previewView
                         }
                     )
 
@@ -317,7 +356,7 @@ fun CameraStreamScreen(
                     Spacer(Modifier.height(12.dp))
                     CameraAction("Audio N/A", "×", Color(0xFF8193A7), null, enabled = false)
                     Spacer(Modifier.height(12.dp))
-                    CameraAction("Lens", "⌕", CameraMint, onClick = { showCameraPicker = true })
+                    CameraAction("Switch", "↻", CameraMint, onClick = { showCameraPicker = true })
                     Spacer(Modifier.height(12.dp))
                     CameraAction("Chat", "···", CameraMint, onClick = { showChat = true })
                     Spacer(Modifier.height(20.dp))
@@ -344,7 +383,7 @@ fun CameraStreamScreen(
             onDismissRequest = { showCameraPicker = false },
             containerColor = Color(0xFF102034),
             titleContentColor = Color.White,
-            title = { Text("Choose camera") },
+            title = { Text("Switch camera") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     cameraOptions.forEach { option ->

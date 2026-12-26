@@ -33,6 +33,10 @@ export interface ProjectionSettings {
   showBookName: boolean;
   textShadow: boolean;
   lineSpacing: number;
+  textBoxEnabled: boolean;
+  textBoxColor: string;
+  textBoxOpacity: number;
+  textBoxMode: 'box' | 'line';
 }
 
 export const DEFAULT_DISPLAY_BACKGROUND_COLOR = '#1D4ED8';
@@ -70,6 +74,10 @@ export const DEFAULT_PROJECTION_SETTINGS: ProjectionSettings = {
   showBookName: true,
   textShadow: true,
   lineSpacing: 1.25,
+  textBoxEnabled: false,
+  textBoxColor: '#000000',
+  textBoxOpacity: 55,
+  textBoxMode: 'box',
 };
 
 export const PROJECTION_SETTINGS_KEY = 'bibleScreenSettings';
@@ -141,3 +149,16 @@ export const FONT_STACKS: Record<string, string> = {
 
 export const projectionFontStack = (fontFamily: string) =>
   FONT_STACKS[fontFamily] || `"${fontFamily.replace(/["\\]/g, '')}", sans-serif`;
+
+export const withOpacity = (hex: string, opacityPercent: number) => {
+  const alpha = Math.max(0, Math.min(100, opacityPercent)) / 100;
+  const match = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(hex || '');
+  if (!match) return `rgba(0, 0, 0, ${alpha})`;
+  let value = match[1];
+  if (value.length === 3) value = value.split('').map(char => char + char).join('');
+  const int = parseInt(value, 16);
+  return `rgba(${(int >> 16) & 255}, ${(int >> 8) & 255}, ${int & 255}, ${alpha})`;
+};
+
+export const textBoxBackground = (settings: Pick<ProjectionSettings, 'textBoxEnabled' | 'textBoxColor' | 'textBoxOpacity'>) =>
+  settings.textBoxEnabled ? withOpacity(settings.textBoxColor, settings.textBoxOpacity) : 'transparent';

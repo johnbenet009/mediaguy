@@ -13,13 +13,14 @@ import RemoteBibleControl from './remote/RemoteBibleControl.tsx';
 import RemoteSongControl from './remote/RemoteSongControl.tsx';
 import RemoteCameraControl from './remote/RemoteCameraControl.tsx';
 import MetaCallback from './remote/MetaCallback.tsx';
+import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import './index.css';
 
 if (window.location.hash === '' || window.location.hash === '#/') {
   localStorage.removeItem('pendingTranscribeBibleReference');
 }
 
-function ScrollToTop() {
+export function ScrollToTop() {
   const { pathname, search } = useLocation();
 
   useLayoutEffect(() => {
@@ -33,6 +34,7 @@ createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <HashRouter>
       <ScrollToTop />
+      <ErrorBoundary>
       <Routes>
         <Route path="/" element={<App />} />
         <Route path="/timer" element={<TimerDisplay />} />
@@ -47,6 +49,7 @@ createRoot(document.getElementById('root')!).render(
         <Route path="/remote/cameras" element={<RemoteCameraControl />} />
         <Route path="/meta-callback" element={<MetaCallback />} />
       </Routes>
+      </ErrorBoundary>
     </HashRouter>
   </StrictMode>
 );

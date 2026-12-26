@@ -31,8 +31,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.on('speech-recognition-event', listener);
         return () => ipcRenderer.removeListener('speech-recognition-event', listener);
     },
-    openBibleProjection: (displayId) => ipcRenderer.send('open-bible-projection', displayId),
-    closeBibleProjection: () => ipcRenderer.send('close-bible-projection'),
+    openBibleProjection: (displayId, options) => ipcRenderer.invoke('open-bible-projection', displayId, options),
+    openScheduledVideoProjection: (displayId, playbackId) => ipcRenderer.invoke('open-scheduled-video-projection', displayId, playbackId),
+    stopScheduledVideoProjection: (playbackId) => ipcRenderer.invoke('stop-scheduled-video-projection', playbackId),
+    closeBibleProjection: () => ipcRenderer.invoke('close-bible-projection'),
+    virtualCameraStart: () => ipcRenderer.invoke('virtual-camera-start'),
+    virtualCameraStop: () => ipcRenderer.invoke('virtual-camera-stop'),
+    virtualCameraStatus: () => ipcRenderer.invoke('virtual-camera-status'),
+    onBibleProjectionDisplayUnavailable: (callback) => {
+        const listener = (event, message) => callback(message);
+        ipcRenderer.on('bible-projection-display-unavailable', listener);
+        return () => ipcRenderer.removeListener('bible-projection-display-unavailable', listener);
+    },
     navigateBibleProjection: (direction) => ipcRenderer.send('navigate-bible-projection', direction),
     onBibleProjectionNavigate: (callback) => {
         const listener = (event, direction) => callback(direction);
@@ -50,14 +60,35 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.on('bible-projection-closed', listener);
         return () => ipcRenderer.removeListener('bible-projection-closed', listener);
     },
+    onDisplayHandoff: (callback) => {
+        const listener = (event, route) => callback(route);
+        ipcRenderer.on('display-handoff', listener);
+        return () => ipcRenderer.removeListener('display-handoff', listener);
+    },
+    onDisplayOutputState: (callback) => {
+        const listener = (event, state) => callback(state);
+        ipcRenderer.on('display-output-state', listener);
+        return () => ipcRenderer.removeListener('display-output-state', listener);
+    },
+    getDisplayOutputState: () => ipcRenderer.invoke('display-output-state'),
     windowMinimize: () => ipcRenderer.send('window:minimize'),
     windowToggleMaximize: () => ipcRenderer.send('window:toggle-maximize'),
     windowClose: () => ipcRenderer.send('window:close'),
     windowIsMaximized: () => ipcRenderer.invoke('window:is-maximized'),
-    closeAllDisplays: () => ipcRenderer.send('close-all-displays'),
-    openTimerDisplay: (displayId, startupSplash = false) => ipcRenderer.send('open-timer-display', displayId, startupSplash),
-    closeTimerDisplay: () => ipcRenderer.send('close-timer-display'),
-    testDisplay: (displayId, displayType) => ipcRenderer.send('test-display', displayId, displayType),
+    closeAllDisplays: () => ipcRenderer.invoke('close-all-displays'),
+    openTimerDisplay: (displayId, startupSplash = false, options) => ipcRenderer.invoke('open-timer-display', displayId, startupSplash, options),
+    closeTimerDisplay: () => ipcRenderer.invoke('close-timer-display'),
+    onTimerDisplayUnavailable: (callback) => {
+        const listener = (event, message) => callback(message);
+        ipcRenderer.on('timer-display-unavailable', listener);
+        return () => ipcRenderer.removeListener('timer-display-unavailable', listener);
+    },
+    onTimerDisplayClosed: (callback) => {
+        const listener = () => callback();
+        ipcRenderer.on('timer-display-closed', listener);
+        return () => ipcRenderer.removeListener('timer-display-closed', listener);
+    },
+    testDisplay: (displayId, displayType) => ipcRenderer.invoke('test-display', displayId, displayType),
     getCopilotTokenStatus: () => ipcRenderer.invoke('copilot-token-status'),
     saveCopilotToken: (token) => ipcRenderer.invoke('save-copilot-token', token),
     clearCopilotToken: () => ipcRenderer.invoke('clear-copilot-token'),
@@ -71,12 +102,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
     deletePromptTemplate: (id) => ipcRenderer.invoke('delete-prompt-template', id),
     exportSettings: () => ipcRenderer.invoke('export-settings'),
     importSettings: (data) => ipcRenderer.invoke('import-settings', data),
-    saveSelectedDisplay: (displayId) => ipcRenderer.send('save-selected-display', displayId),
+    saveSelectedDisplay: (displayId) => ipcRenderer.invoke('save-selected-display', displayId),
     dbGet: (key) => ipcRenderer.invoke('db-get', key),
     dbSet: (key, value) => ipcRenderer.invoke('db-set', key, value),
     dbGetAll: () => ipcRenderer.invoke('db-get-all'),
     selectCameraMedia: (mediaType) => ipcRenderer.invoke('camera-media-select', mediaType),
     remoteStart: () => ipcRenderer.invoke('remote-server-start'),
+    remoteHttpsStart: () => ipcRenderer.invoke('remote-https-start'),
+    remoteHttpsStop: () => ipcRenderer.invoke('remote-https-stop'),
+    remoteCertificateDownload: (url) => ipcRenderer.invoke('remote-certificate-download', url),
     remoteStop: () => ipcRenderer.invoke('remote-server-stop'),
     remoteStatus: () => ipcRenderer.invoke('remote-server-status'),
     remoteSetPin: (pin) => ipcRenderer.invoke('remote-server-set-pin', pin),
@@ -95,6 +129,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
         const listener = (event, signal) => callback(signal);
         ipcRenderer.on('remote-signal', listener);
         return () => ipcRenderer.removeListener('remote-signal', listener);
+    },
+    getLocalDisplayState: () => ipcRenderer.invoke('local-display-state'),
+    onLocalDisplayState: (callback) => {
+        const listener = (event, state) => callback(state);
+        ipcRenderer.on('local-display-state', listener);
+        return () => ipcRenderer.removeListener('local-display-state', listener);
+    },
+    localSendSignal: (target, payload) => ipcRenderer.send('local-send-signal', target, payload),
+    onLocalSignal: (callback) => {
+        const listener = (event, signal) => callback(signal);
+        ipcRenderer.on('local-signal', listener);
+        return () => ipcRenderer.removeListener('local-signal', listener);
     },
     onRemoteCommand: (callback) => {
         const listener = (event, command) => callback(command);

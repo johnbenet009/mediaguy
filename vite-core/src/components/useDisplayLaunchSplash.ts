@@ -1,14 +1,18 @@
 import { useEffect, useState } from 'react';
 
-export function useDisplayLaunchSplash() {
+export function useDisplayLaunchSplash(suppress = false) {
   const startupSplashRequested = new URLSearchParams(window.location.search).get('startupSplash') === '1';
-  const [visible, setVisible] = useState(startupSplashRequested);
+  const [visible, setVisible] = useState(startupSplashRequested && !suppress);
 
   useEffect(() => {
-    if (!startupSplashRequested) return;
+    if (suppress) {
+      setVisible(false);
+      return;
+    }
+    if (!startupSplashRequested || suppress) return;
     const timeout = window.setTimeout(() => setVisible(false), 2000);
     return () => window.clearTimeout(timeout);
-  }, [startupSplashRequested]);
+  }, [startupSplashRequested, suppress]);
 
   return visible;
 }

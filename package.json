@@ -19,7 +19,7 @@
     "build-linux-clean": "npm run build && electron-builder --linux --dir && node build-clean-linux.js",
     "build-linux-appimage": "npm run build && electron-builder --linux --config.linux.target=AppImage && node build-clean-linux.js",
     "release-linux": "npm run build && electron-builder --linux --publish always",
-    "test": "node --test remote-server.test.js bible-reference-detector.test.cjs",
+    "test": "node --test remote-server.test.js remote-server-http.test.js bible-reference-detector.test.cjs bible-navigation-intent.test.cjs speech-recognition-health.test.cjs projection-state.test.cjs song-search.test.cjs song-presentation.test.cjs scheduled-video.test.cjs pip-frame.test.cjs storage-recovery.test.cjs display-output.test.cjs timer-display-replacement.test.cjs youtube-source.test.cjs video-playback.test.cjs timer-display-state.test.cjs virtual-camera.test.cjs local-https.test.cjs network-camera-source.test.cjs",
     "check": "npm test && npm --prefix vite-core run lint && npm --prefix vite-core run typecheck",
     "dev": "npm run build && npm start",
     "dev-vite": "cd vite-core && npm run dev"
@@ -78,8 +78,12 @@
     },
     "files": [
       "main.js",
+      "timer-display-replacement.js",
       "preload.js",
+      "modal-preload.js",
       "remote-server.js",
+      "local-https.js",
+      "virtual-camera.js",
       "public/**/*",
       "!public/bg.jpg",
       "!**/*.map",
@@ -89,8 +93,9 @@
     ],
     "nsis": {
       "oneClick": false,
-      "perMachine": false,
+      "perMachine": true,
       "allowElevation": true,
+      "include": "virtual-camera.nsh",
       "allowToChangeInstallationDirectory": true,
       "deleteAppDataOnUninstall": true,
       "createDesktopShortcut": true,
@@ -108,6 +113,7 @@
     "electron-updater": "^6.8.11",
     "openai": "^4.67.0",
     "puppeteer-core": "^25.14.0",
+    "selfsigned": "^5.5.0",
     "ws": "^8.22.1"
   }
 }

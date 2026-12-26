@@ -1,12 +1,15 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { SongSlide, Verse } from './components/BibleSongsTab';
 import { ProjectionSurface } from './components/ProjectionSurface';
 import { useProjectionSettings } from './components/projectionSettings';
 import { useRemoteState } from './remote/useRemoteState';
 import { RemoteCameraVideo } from './remote/RemoteCameraVideo';
 import type { ProjectionSettings } from './components/projectionSettings';
+import { ScheduledVideoPlayer } from './components/ScheduledVideoPlayer';
+import type { ScheduledVideoPlayback } from './components/scheduledVideo';
 import { DisplayLaunchSplash } from './components/DisplayLaunchSplash';
 import { useDisplayLaunchSplash } from './components/useDisplayLaunchSplash';
+import { clearProjectionContent, hasProjectionContent, PROJECTION_CLEAR_SIGNAL_KEY } from './components/projectionState.js';
 
 interface ProjectionData {
   verses: Verse[];
@@ -24,6 +27,47 @@ interface ProjectionData {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null;
 
+const readScheduledVideo = (value: string | null): ScheduledVideoPlayback | null => {
+  if (!value) return null;
+  try {
+    const parsed: unknown = JSON.parse(value);
+    if (!isRecord(parsed) || typeof parsed.id !== 'string' || !parsed.id ||
+      typeof parsed.name !== 'string' || typeof parsed.src !== 'string' || !parsed.src ||
+      typeof parsed.startedAt !== 'number' || !Number.isFinite(parsed.startedAt) ||
+      typeof parsed.durationSeconds !== 'number' || !Number.isFinite(parsed.durationSeconds) || parsed.durationSeconds <= 0 ||
+      typeof parsed.segmentStartSeconds !== 'number' || !Number.isFinite(parsed.segmentStartSeconds) || parsed.segmentStartSeconds < 0 ||
+      (parsed.stopAt !== null && (typeof parsed.stopAt !== 'number' || !Number.isFinite(parsed.stopAt) || parsed.stopAt <= parsed.startedAt)) ||
+      (parsed.segmentEndSeconds !== null && (typeof parsed.segmentEndSeconds !== 'number' || !Number.isFinite(parsed.segmentEndSeconds) || parsed.segmentEndSeconds <= parsed.segmentStartSeconds)) ||
+      typeof parsed.muted !== 'boolean' || typeof parsed.volume !== 'number' || !Number.isFinite(parsed.volume) || parsed.volume < 0 || parsed.volume > 1 ||
+      (parsed.mode !== 'takeover' && parsed.mode !== 'background') ||
+      (parsed.repeatMode !== 'once' && parsed.repeatMode !== 'repeat' && parsed.repeatMode !== 'segment') ||
+      (parsed.fit !== 'cover' && parsed.fit !== 'contain' && parsed.fit !== 'fill' && parsed.fit !== 'boxed') ||
+      (parsed.repeatMode === 'segment' && (parsed.segmentStartSeconds >= parsed.durationSeconds ||
+        (parsed.segmentEndSeconds !== null && parsed.segmentEndSeconds > parsed.durationSeconds)))) {
+      console.error('Invalid scheduled video playback data.');
+      return null;
+    }
+    return {
+      id: parsed.id,
+      name: parsed.name,
+      src: parsed.src,
+      mode: parsed.mode,
+      repeatMode: parsed.repeatMode,
+      startedAt: parsed.startedAt,
+      stopAt: parsed.stopAt,
+      durationSeconds: parsed.durationSeconds,
+      segmentStartSeconds: parsed.segmentStartSeconds,
+      segmentEndSeconds: parsed.segmentEndSeconds,
+      muted: parsed.muted,
+      volume: parsed.volume,
+      fit: parsed.fit,
+    };
+  } catch (error) {
+    console.error('Could not load scheduled video playback data:', error);
+    return null;
+  }
+};
+
 const loadSavedSongThemeOverride = (title: string): Partial<ProjectionSettings> | undefined => {
   try {
     const savedSongs: unknown = JSON.parse(localStorage.getItem('bibleSongsLibrary') || '[]');
@@ -36,15 +80,31 @@ const loadSavedSongThemeOverride = (title: string): Partial<ProjectionSettings> 
   }
 };
 
-export default function BibleProjection() {
+export default function BibleProjection({ suppressLaunchSplash = false }: { suppressLaunchSplash?: boolean }) {
   const [data, setData] = useState<ProjectionData | null>(null);
-  const showLaunchSplash = useDisplayLaunchSplash();
+  const dataRef = useRef(data);
+  dataRef.current = data;
+  const showLaunchSplash = useDisplayLaunchSplash(suppressLaunchSplash);
   const [settings] = useProjectionSettings();
   const remote = useRemoteState();
+  const [scheduledVideo, setScheduledVideo] = useState(() => readScheduledVideo(localStorage.getItem('scheduledVideoPlayback')));
+  const [finishedScheduleId, setFinishedScheduleId] = useState('');
+
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === 'scheduledVideoPlayback') setScheduledVideo(readScheduledVideo(event.newValue));
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
 
   useEffect(() => {
     const loadProjection = (stored: string | null) => {
-      if (!stored) return;
+      if (!stored) {
+        dataRef.current = null;
+        setData(null);
+        return;
+      }
       try {
         const projection = JSON.parse(stored) as ProjectionData;
         if (projection.projectionSettings && !projection.themeOverride) {
@@ -55,6 +115,7 @@ export default function BibleProjection() {
             : legacySettings;
           delete projection.projectionSettings;
         }
+        dataRef.current = projection;
         setData(projection);
       } catch {
         console.error('invalid projection data');
@@ -72,18 +133,37 @@ export default function BibleProjection() {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
-        setData(previous => previous ? { ...previous, verses: [], referenceOnly: false, description: '' } : previous);
+        const clearedState = dataRef.current ? clearProjectionContent(dataRef.current) : null;
+        dataRef.current = clearedState;
+        setData(clearedState);
         const stored = localStorage.getItem('bibleProjectionData');
         if (stored) {
           try {
-            const projection = JSON.parse(stored);
-            localStorage.setItem('bibleProjectionData', JSON.stringify({ ...projection, verses: [], referenceOnly: false, description: '' }));
+            const projection = JSON.parse(stored) as ProjectionData;
+            const cleared = clearProjectionContent(projection);
+            dataRef.current = cleared;
+            setData(cleared);
+            localStorage.setItem('bibleProjectionData', JSON.stringify(cleared));
           } catch { /* ignore invalid projection data */ }
+        }
+        if (!scheduledVideo) {
+          const closeProjection = window.electronAPI?.closeBibleProjection;
+          if (closeProjection) {
+            void closeProjection().catch(error => {
+              console.error('Could not close the Bible/Songs projection:', error);
+            });
+          }
+        }
+        try {
+          localStorage.setItem(PROJECTION_CLEAR_SIGNAL_KEY, `${Date.now()}-${Math.random()}`);
+        } catch (error) {
+          console.error('Could not notify the operator that the projection was cleared:', error);
         }
         return;
       }
       if (['ArrowRight', 'ArrowDown', 'ArrowLeft', 'ArrowUp'].includes(e.key)) {
         e.preventDefault();
+        if (!hasProjectionContent(dataRef.current)) return;
         window.electronAPI?.navigateBibleProjection?.(e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : -1);
         return;
       }
@@ -99,15 +179,25 @@ export default function BibleProjection() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [scheduledVideo]);
 
   if (showLaunchSplash) return <DisplayLaunchSplash />;
+
+  const activeScheduledVideo = scheduledVideo?.id === finishedScheduleId ? null : scheduledVideo;
+  const finishScheduledVideo = (id: string) => setFinishedScheduleId(id);
+
+  if (activeScheduledVideo?.mode === 'takeover') {
+    if (!data) {
+      return <div className="fixed inset-0 overflow-hidden bg-black"><ScheduledVideoPlayer schedule={activeScheduledVideo} onFinish={() => finishScheduledVideo(activeScheduledVideo.id)} /></div>;
+    }
+  }
 
   if (!data) {
     return (
       <div className="fixed inset-0 overflow-hidden" style={{ backgroundColor: settings.bgColor, color: settings.textColor }}>
-        <RemoteCameraVideo conn={remote} enabled className="absolute inset-0 z-0 h-full w-full object-cover" />
-        <p className="absolute inset-0 z-10 flex items-center justify-center">Loading Bible...</p>
+        {activeScheduledVideo?.mode === 'background'
+          ? <><ScheduledVideoPlayer schedule={activeScheduledVideo} className="z-0" onFinish={() => finishScheduledVideo(activeScheduledVideo.id)} /><RemoteCameraVideo conn={remote} enabled programVisible={false} className="absolute inset-0 z-10 h-full w-full" /></>
+          : <><RemoteCameraVideo conn={remote} enabled className="absolute inset-0 z-0 h-full w-full object-cover" /><p className="absolute inset-0 z-10 flex items-center justify-center">Loading Bible...</p></>}
       </div>
     );
   }
@@ -122,12 +212,15 @@ export default function BibleProjection() {
     cameraDeviceId: '',
     bgDim: 0,
   };
-  const liveFeedBackground = <RemoteCameraVideo conn={remote} enabled className="absolute inset-0 z-0 h-full w-full object-cover" />;
+  const liveFeedBackground = activeScheduledVideo?.mode === 'background'
+    ? <><ScheduledVideoPlayer schedule={activeScheduledVideo} className="z-0" onFinish={() => finishScheduledVideo(activeScheduledVideo.id)} /><RemoteCameraVideo conn={remote} enabled programVisible={false} className="absolute inset-0 z-10 h-full w-full" /></>
+    : <RemoteCameraVideo conn={remote} enabled className="absolute inset-0 z-0 h-full w-full object-cover" />;
 
   return (
     <div className="fixed inset-0">
       {data.description && <div className="absolute left-0 right-0 top-[5%] z-10 text-center text-[3cqh] font-semibold" style={{ color: effectiveSettings.textColor }}>{data.description}</div>}
       <ProjectionSurface settings={effectiveSettings} verses={data.verses} songText={data.songText} songStyle={data.songStyle} referenceOnly={data.referenceOnly} translationName={data.translationName} backgroundOverlay={liveFeedBackground} className="h-full w-full" />
+      {activeScheduledVideo?.mode === 'takeover' && <ScheduledVideoPlayer schedule={activeScheduledVideo} className="z-20" onFinish={() => finishScheduledVideo(activeScheduledVideo.id)} />}
     </div>
   );
 }

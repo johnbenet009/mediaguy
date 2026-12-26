@@ -51,12 +51,13 @@ export interface RemoteState {
 		cameras: Array<{ id: string; label: string }>;
 		programId: string | null;
 		programRevision?: number;
-		programSourceType?: 'remote' | 'device' | 'color' | 'image' | 'video';
+		programSourceType?: 'remote' | 'device' | 'color' | 'image' | 'video' | 'network';
 		localDeviceId?: string | null;
 		programMediaId?: string | null;
-		mediaSources?: Array<{ id: string; type: 'image' | 'video'; name: string; items: Array<{ name: string; src: string }>; activeIndex: number; fit: 'cover' | 'contain' | 'fill' | 'boxed'; loopMode: 'none' | 'one' | 'all'; muted: boolean; volume: number }>;
+		mediaSources?: Array<{ id: string; type: 'image' | 'video' | 'network'; name: string; items: Array<{ name: string; src: string; streamMode?: 'auto' | 'video' | 'mjpeg' | 'iframe' }>; activeIndex: number; fit: 'cover' | 'contain' | 'fill' | 'boxed'; loopMode: 'none' | 'one' | 'all'; muted: boolean; volume: number }>;
 		programCameraKey?: string;
 		solidColor?: string;
+		programSolidColor?: string;
 		transition?: string;
 		cameraTransforms?: Record<string, { rotation: 0 | 90 | 180 | 270; flipX: boolean; flipY: boolean }>;
 		pipSources?: Array<{ id: string; transformKey?: string; sourceType: 'remote' | 'device' | 'color' | 'image' | 'video'; cameraId?: string; deviceId?: string; mediaId?: string; color?: string; x: number; y: number; width: number; height: number }>;
@@ -90,6 +91,7 @@ export function useRemoteState() {
 	const cameraTokenRef = useRef(cameraToken);
 	const refreshingCameraTokenRef = useRef(false);
 	cameraTokenRef.current = cameraToken;
+	const localBridge = location.protocol === 'file:' && !!window.electronAPI?.onLocalDisplayState && !!window.electronAPI?.onLocalSignal;
 
 	const refreshCameraToken = useCallback(async () => {
 		if (location.protocol === 'file:') {
@@ -169,29 +171,59 @@ export function useRemoteState() {
 
 	useEffect(() => {
 		aliveRef.current = true;
+		if (localBridge) {
+			setConnected(true);
+			setAuth({ required: false, ok: true, role: 'remote' });
+			setClientId('local-display');
+			void window.electronAPI?.getLocalDisplayState?.().then(snapshot => {
+				if (aliveRef.current && snapshot && typeof snapshot === 'object') setState(snapshot as RemoteState);
+			}).catch(() => undefined);
+			const unsubscribeState = window.electronAPI?.onLocalDisplayState?.(snapshot => {
+				if (snapshot && typeof snapshot === 'object') setState(snapshot as RemoteState);
+			});
+			const unsubscribeSignal = window.electronAPI?.onLocalSignal?.(signal => {
+				if (signal && typeof signal.from === 'string' && signal.payload) {
+					window.dispatchEvent(new CustomEvent('stage-remote-signal', { detail: { from: signal.from, payload: signal.payload } }));
+				}
+			});
+			return () => {
+				aliveRef.current = false;
+				unsubscribeState?.();
+				unsubscribeSignal?.();
+			};
+		}
 		connect();
 		return () => {
 			aliveRef.current = false;
 			wsRef.current?.close();
 		};
-	}, [connect]);
+	}, [connect, localBridge]);
 
 	const submitPin = useCallback((pin: string) => {
 		pinRef.current = pin;
 		sessionStorage.setItem('remotePin', pin);
+		if (localBridge) return;
 		const ws = wsRef.current;
 		if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'hello', pin, cameraToken }));
-	}, [cameraToken]);
+	}, [cameraToken, localBridge]);
 
 	const sendCommand = useCallback((scope: string, action: string, payload?: Record<string, unknown>) => {
+		if (localBridge) {
+			window.dispatchEvent(new CustomEvent('stage-local-remote-command', { detail: { scope, action, ...payload } }));
+			return;
+		}
 		const ws = wsRef.current;
 		if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'command', command: { scope, action, ...payload } }));
-	}, []);
+	}, [localBridge]);
 
 	const sendSignal = useCallback((to: string, payload: Record<string, unknown>) => {
+		if (localBridge) {
+			window.electronAPI?.localSendSignal?.(to, payload);
+			return;
+		}
 		const ws = wsRef.current;
 		if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'signal', to, payload }));
-	}, []);
+	}, [localBridge]);
 
 	const onSignal = useCallback((callback: (signal: RemoteSignal) => void) => {
 		const listener = (event: Event) => callback((event as CustomEvent<RemoteSignal>).detail);

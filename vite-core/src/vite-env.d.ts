@@ -20,21 +20,32 @@ interface Window {
 		stopChromeSpeechRecognition?: () => Promise<{ ok: boolean }>;
 		openCopilotTokenPage?: () => Promise<void>;
 		onSpeechRecognitionEvent?: (callback: (event: { type: 'start' | 'end' | 'error' | 'result'; error?: string; finalText?: string; interimText?: string }) => void) => () => void;
-		openBibleProjection?: (displayId: number) => void;
-		closeBibleProjection?: () => void;
+		openBibleProjection?: (displayId: number, options?: { allowReplace?: boolean; kind?: 'bible' | 'song' | 'video' }) => Promise<{ ok: boolean; conflict?: string; message?: string }>;
+		openScheduledVideoProjection?: (displayId: number, playbackId: string) => Promise<{ ok: boolean; message?: string }>;
+		stopScheduledVideoProjection?: (playbackId: string) => Promise<{ ok: boolean; restored?: boolean; message?: string }>;
+		closeBibleProjection?: () => Promise<{ ok: boolean; message?: string }>;
+		virtualCameraStart?: () => Promise<{ ok: boolean; running: boolean; message?: string }>;
+		virtualCameraStop?: () => Promise<{ ok: boolean; running: boolean; message?: string }>;
+		virtualCameraStatus?: () => Promise<{ ok: boolean; running: boolean }>;
+		onBibleProjectionDisplayUnavailable?: (callback: (message?: string) => void) => () => void;
 		navigateBibleProjection?: (direction: -1 | 1) => void;
 		onBibleProjectionNavigate?: (callback: (direction: -1 | 1) => void) => () => void;
 		typeBibleProjectionKey?: (key: string) => void;
 		onBibleProjectionKey?: (callback: (key: string) => void) => () => void;
 		onBibleProjectionClosed?: (callback: () => void) => () => void;
+		onDisplayHandoff?: (callback: (route: 'timer' | 'bible') => void) => () => void;
+		onDisplayOutputState?: (callback: (state: DisplayOutputState) => void) => () => void;
+		getDisplayOutputState?: () => Promise<DisplayOutputState>;
 		windowMinimize?: () => void;
 		windowToggleMaximize?: () => void;
 		windowClose?: () => void;
 		windowIsMaximized?: () => Promise<boolean>;
-		closeAllDisplays?: () => void;
-		openTimerDisplay?: (displayId: number, startupSplash?: boolean) => void;
-		closeTimerDisplay?: () => void;
-		testDisplay?: (displayId: number, displayType?: 'timer' | 'bible') => void;
+		closeAllDisplays?: () => Promise<{ ok: boolean; message?: string }>;
+		openTimerDisplay?: (displayId: number, startupSplash?: boolean, options?: { allowReplace?: boolean }) => Promise<{ ok: boolean; conflict?: string; message?: string }>;
+		closeTimerDisplay?: () => Promise<{ ok: boolean; message?: string }>;
+		onTimerDisplayUnavailable?: (callback: (message?: string) => void) => () => void;
+		onTimerDisplayClosed?: (callback: () => void) => () => void;
+		testDisplay?: (displayId: number, displayType?: 'timer' | 'bible') => Promise<{ ok: boolean; message?: string }>;
 		getCopilotTokenStatus?: () => Promise<{ configured: boolean; encryptionAvailable: boolean }>;
 		saveCopilotToken?: (token: string) => Promise<{ ok: boolean; error?: string }>;
 		clearCopilotToken?: () => Promise<{ ok: boolean }>;
@@ -48,12 +59,15 @@ interface Window {
 		deletePromptTemplate?: (id: string) => Promise<{ ok: boolean; error?: string }>;
 		exportSettings?: () => Promise<{ version: number; exportedAt: string; settings: Record<string, unknown>; promptTemplates: Array<{ id: string; name: string; prompt: string; isDefault?: boolean }>; providerKeys: Record<string, string | null> }>;
 		importSettings?: (data: { version: number; settings?: Record<string, unknown>; promptTemplates?: Array<{ id: string; name: string; prompt: string; isDefault?: boolean }> }) => Promise<{ ok: boolean; error?: string }>;
-		saveSelectedDisplay?: (displayId: number) => void;
+		saveSelectedDisplay?: (displayId: number | null) => Promise<{ ok: boolean; message?: string }>;
 		dbGet?: (key: string) => Promise<string | null>;
 		dbSet?: (key: string, value: unknown) => Promise<{ ok: boolean; error?: string }>;
 		dbGetAll?: () => Promise<Record<string, unknown>>;
 		selectCameraMedia?: (mediaType: 'image' | 'video') => Promise<Array<{ name: string; src: string }>>;
 		remoteStart?: () => Promise<RemoteServerStatus & { ok: boolean; error?: string }>;
+		remoteHttpsStart?: () => Promise<RemoteServerStatus & { ok: boolean; error?: string }>;
+		remoteHttpsStop?: () => Promise<RemoteServerStatus & { ok: boolean; error?: string }>;
+		remoteCertificateDownload?: (url?: string) => Promise<{ ok: boolean; error?: string }>;
 		remoteStop?: () => Promise<RemoteServerStatus & { ok: boolean; error?: string }>;
 		remoteStatus?: () => Promise<RemoteServerStatus>;
 		remoteSetPin?: (pin: string) => Promise<RemoteServerStatus & { ok: boolean; error?: string }>;
@@ -64,6 +78,10 @@ interface Window {
 		remotePublish?: (state: Record<string, unknown>) => void;
 		remoteSendSignal?: (target: string, payload: Record<string, unknown>) => void;
 		onRemoteSignal?: (callback: (signal: { from: string; payload: Record<string, unknown> }) => void) => () => void;
+		getLocalDisplayState?: () => Promise<Record<string, unknown>>;
+		onLocalDisplayState?: (callback: (state: Record<string, unknown>) => void) => () => void;
+		localSendSignal?: (target: string, payload: Record<string, unknown>) => void;
+		onLocalSignal?: (callback: (signal: { from: string; payload: Record<string, unknown> }) => void) => () => void;
 		onRemoteCommand?: (callback: (command: import('./types').RemoteCommand) => void) => () => void;
 		onRemoteClientsChanged?: (callback: (count: number) => void) => () => void;
 		openExternalUrl?: (url: string) => void;
@@ -83,6 +101,20 @@ interface AppUpdateStatus {
 	releaseUrl?: string;
 }
 
+interface DisplayOutputState {
+	revision: number;
+	outputs: Record<string, {
+		kind: 'timer' | 'bible' | 'song' | 'video' | 'blank';
+		status: 'opening' | 'live' | 'error' | 'closed';
+		displayId: number;
+		label?: string;
+		message?: string | null;
+		ownerId?: string;
+	}>;
+	lastError: string | null;
+	updatedAt: number;
+}
+
 interface RemoteServerStatus {
 	running: boolean;
 	port: number | null;
@@ -91,4 +123,10 @@ interface RemoteServerStatus {
 	pinEnabled: boolean;
 	accessPin?: string;
 	cameraInviteToken?: string;
+	httpsRunning?: boolean;
+	httpsPort?: number | null;
+	httpsUrls?: Array<{ interface: string; address: string; url: string }>;
+	certificateAvailable?: boolean;
+	certificateUrls?: Array<{ interface: string; address: string; url: string }>;
+	certificateUrl?: string;
 }

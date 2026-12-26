@@ -21,6 +21,7 @@ data class StageMessage(
 class ServerConnectionManager {
     private val client = OkHttpClient.Builder()
         .readTimeout(0, TimeUnit.MILLISECONDS)
+        .pingInterval(30, TimeUnit.SECONDS)
         .build()
 
     private var webSocket: WebSocket? = null
@@ -196,11 +197,19 @@ class ServerConnectionManager {
         webSocket?.send(msg.toString())
     }
 
-    fun registerCamera(label: String, cameraKey: String) {
+    fun registerCamera(label: String, cameraKey: String, cameraOptions: List<Pair<String, String>>) {
         val payload = JSONObject().apply {
             put("type", "register")
             put("label", label)
             put("cameraKey", cameraKey)
+            put("cameraOptions", org.json.JSONArray().apply {
+                cameraOptions.forEach { (id, optionLabel) ->
+                    put(JSONObject().apply {
+                        put("id", id)
+                        put("label", optionLabel)
+                    })
+                }
+            })
         }
         sendSignal("host", payload)
     }
