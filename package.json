@@ -88,6 +88,8 @@
       "local-https.js",
       "virtual-camera.js",
       "public/**/*",
+      "!public/virtual-camera",
+      "!public/virtual-camera/**",
       "!public/bg.jpg",
       "!**/*.map",
       "!vite-core/src/**",
@@ -99,7 +101,8 @@
       "secure-credentials.js",
       "update-release.js",
       "openrouter-models.js",
-      "ai-models.js"
+      "ai-models.js",
+      "projection-frame-cache.js"
     ],
     "nsis": {
       "oneClick": false,

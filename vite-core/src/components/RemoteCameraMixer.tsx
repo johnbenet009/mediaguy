@@ -50,6 +50,7 @@ type TunnelStatus = { running: boolean; url: string; error: string; accessPin: s
 export function RemoteCameraMixer({
   active,
   hasAudience,
+  remoteAudienceCount,
   onOpenDisplaySettings,
   onUnreadChange,
   scheduledVideoTargetLabel,
@@ -59,6 +60,7 @@ export function RemoteCameraMixer({
 }: {
   active: boolean;
   hasAudience: boolean;
+  remoteAudienceCount: number;
   onOpenDisplaySettings: () => void;
   onUnreadChange?: (count: number) => void;
   scheduledVideoTargetLabel: string;
@@ -100,6 +102,7 @@ export function RemoteCameraMixer({
   const [networkCameraUrlDraft, setNetworkCameraUrlDraft] = useState('');
   const [networkCameraModeDraft, setNetworkCameraModeDraft] = useState<'auto' | 'video' | 'mjpeg' | 'iframe'>('auto');
   const [networkCameraError, setNetworkCameraError] = useState('');
+  const [virtualCameraAvailable, setVirtualCameraAvailable] = useState(false);
   const [virtualCameraRunning, setVirtualCameraRunning] = useState(false);
   const [virtualCameraBusy, setVirtualCameraBusy] = useState(false);
   const [virtualCameraError, setVirtualCameraError] = useState('');
@@ -162,7 +165,6 @@ export function RemoteCameraMixer({
   const orderedSourceKeys = [...sourceOrder.filter(key => availableSourceKeys.includes(key)), ...availableSourceKeys.filter(key => !sourceOrder.includes(key))];
   const [cameraStreams, setCameraStreams] = useState<Record<string, MediaStream>>({});
   const [outputQuality,setOutputQuality]=useState<Record<string,{width:number;height:number;fps:number;at:number}>>({});
-  const outputQualityRef=useRef(outputQuality);outputQualityRef.current=outputQuality;
   useLocalMediaHost(cameraStreams,(sourceId,output,quality)=>setOutputQuality(previous=>({...previous,[sourceId+':'+output]:{...quality,at:Date.now()}})));
   const programCameraStreamId = programSourceType === 'remote' && programId
     ? programId
@@ -310,8 +312,13 @@ export function RemoteCameraMixer({
     try{localStorage.setItem('remoteCameraMixer', JSON.stringify(mixer));}catch{setCaptureStatus('Mixer settings could not be saved: storage is full.');}
   }, [cameras, deviceCameras, mediaSources, sourceOrder, programId, programRevision, youtubePlayback, pipYoutubePlayback, programSourceType, programMediaId, localProgramDeviceId, solidColor, programSolidColor, cameraTransforms, cameraDigitalZoom, transition, liveTransition, pipSources, programCameraKey, previewCameraKey, tilePreviewKeys, hiddenTilePreviewKeys, hiddenDeviceIds, audioMuted, profile]);
 
+  const localFrameDemand = useRef(new Map<string, number>());
+  useEffect(() => window.electronAPI?.onLocalCameraFrameDemand?.(sourceId => {
+    localFrameDemand.current.set(sourceId, Date.now());
+  }), []);
+  const hasRemoteViewer = remoteAudienceCount > cameras.length;
   useEffect(() => {
-    if (!programCameraStream || !programCameraStreamId || (!hasAudience&&!virtualCameraRunning)) return;
+    if (!programCameraStream || !programCameraStreamId || (!hasAudience && !virtualCameraRunning)) return;
     const video = document.createElement('video');
     const canvas = document.createElement('canvas');
     const context = canvas.getContext('2d');
@@ -319,33 +326,65 @@ export function RemoteCameraMixer({
     video.muted = true;
     video.playsInline = true;
     video.srcObject = programCameraStream;
-    void video.play().catch(error => console.error('Could not start the Program camera relay:', error));
-    let lastSnapshot=0;
-    const publishFrame = () => {
-      if (!context || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || !video.videoWidth || !video.videoHeight) return;
-      const directActive = Object.entries(outputQualityRef.current).some(([id,entry])=>id.startsWith(programCameraStreamId+':') && Date.now()-entry.at<5000 && entry.width>0);
-      if(directActive && Date.now()-lastSnapshot<1000) return;
-      const dimensions=fitCameraFrame(video.videoWidth,video.videoHeight,Math.min(PERFORMANCE_PROFILES[profile].width,1920));
-      if(canvas.width!==dimensions.width || canvas.height!==dimensions.height){canvas.width=dimensions.width;canvas.height=dimensions.height;}
-      lastSnapshot=Date.now();
+    let alive = true;
+    let encoding = false;
+    let started = false;
+    let lastRemote = 0;
+    let lastMediaTime = -1;
+    let nextFrame: number | undefined;
+    const poll = () => {
+      if (!alive) return;
+      nextFrame = window.setTimeout(poll, profile === 'lite' ? 100 : 67);
+      const now = Date.now();
+      const localNeeded = now - (localFrameDemand.current.get(programCameraStreamId) || 0) < 1300;
+      const remoteNeeded = (hasRemoteViewer || virtualCameraRunning) && now - lastRemote >= 250;
+      if ((!localNeeded && !remoteNeeded) || encoding) {
+        if (!localNeeded && !remoteNeeded && !hasRemoteViewer && !virtualCameraRunning && started) {
+          started = false;
+          video.pause();
+        }
+        return;
+      }
+      if (!started) {
+        started = true;
+        void video.play().catch(() => { started = false; });
+      }
+      if (!context || video.readyState < 2 || !video.videoWidth || !video.videoHeight || video.currentTime === lastMediaTime) return;
+      const dimensions = fitCameraFrame(video.videoWidth, video.videoHeight, Math.min(PERFORMANCE_PROFILES[profile].width, 1280));
+      if (canvas.width !== dimensions.width || canvas.height !== dimensions.height) { canvas.width = dimensions.width; canvas.height = dimensions.height; }
+      encoding = true;
+      lastMediaTime = video.currentTime;
       try {
         context.drawImage(video, 0, 0, canvas.width, canvas.height);
-        const frames = { ...cameraFramesRef.current, [frameKey]: canvas.toDataURL('image/jpeg', PERFORMANCE_PROFILES[profile].transition==='cut'?0.78:0.88) };
-        window.electronAPI?.remotePublish?.({ cameraFrames: frames });
-      } catch (error) {
-        console.error('Could not relay a Program camera frame:', error);
-      }
+        canvas.toBlob(blob => {
+          if (!alive || !blob) { encoding = false; return; }
+          const reader = new FileReader();
+          reader.onloadend = () => {
+            encoding = false;
+            if (!alive || typeof reader.result !== 'string') return;
+            if (localNeeded) window.electronAPI?.writeLocalCameraFrame?.(programCameraStreamId, reader.result);
+            if (remoteNeeded) {
+              lastRemote = Date.now();
+              window.electronAPI?.remotePublish?.({ cameraFrames: { ...cameraFramesRef.current, [frameKey]: reader.result } });
+            }
+          };
+          reader.onerror = () => { encoding = false; };
+          reader.readAsDataURL(blob);
+        }, 'image/jpeg', 0.76);
+      } catch { encoding = false; }
     };
-    const interval = window.setInterval(publishFrame, PERFORMANCE_PROFILES[profile].transition==='cut'?500:250);
+    poll();
     return () => {
-      window.clearInterval(interval);
+      alive = false;
+      window.clearTimeout(nextFrame);
       video.pause();
       video.srcObject = null;
+      window.electronAPI?.writeLocalCameraFrame?.(programCameraStreamId, null);
       const frames = { ...cameraFramesRef.current };
       delete frames[frameKey];
       window.electronAPI?.remotePublish?.({ cameraFrames: frames });
     };
-  }, [programCameraStream, programCameraStreamId,profile,hasAudience,virtualCameraRunning]);
+  }, [programCameraStream, programCameraStreamId, profile, hasAudience, hasRemoteViewer, virtualCameraRunning]);
 
   useEffect(() => {
     if (programSourceType !== 'remote' || (programId && cameras.some(camera => camera.id === programId))) return;
@@ -393,11 +432,12 @@ export function RemoteCameraMixer({
   useEffect(() => {
     void window.electronAPI?.remoteStatus?.().then(setServerStatus);
     void window.electronAPI?.remoteTunnelStatus?.().then(setTunnel);
-    void window.electronAPI?.virtualCameraStatus?.().then(status => setVirtualCameraRunning(status.running)).catch(() => undefined);
+    void window.electronAPI?.virtualCameraStatus?.().then(status => { setVirtualCameraAvailable(status.available === true); setVirtualCameraRunning(status.available === true && status.running); }).catch(() => undefined);
     return window.electronAPI?.onRemoteTunnelStatus?.(setTunnel);
   }, []);
 
   const toggleVirtualCamera = async () => {
+    if (!virtualCameraAvailable) return;
     setVirtualCameraBusy(true);
     setVirtualCameraError('');
     try {
@@ -1640,7 +1680,7 @@ export function RemoteCameraMixer({
               <button type="button" disabled={importing} onClick={() => void addMediaSource('video')} className="inline-flex h-7 items-center gap-1 border border-slate-700 bg-slate-900 px-2 text-[10px] text-slate-300 hover:border-cyan-700 hover:text-white"><Camera size={12} />Add video</button>
               <button type="button" onClick={() => { setNetworkCameraError(''); setNetworkCameraModalOpen(true); }} className="inline-flex h-7 items-center gap-1 border border-cyan-700 bg-cyan-950/60 px-2 text-[10px] text-cyan-100 hover:bg-cyan-900"><Camera size={12} />Add network camera</button>
               <button type="button" onClick={() => { setYoutubeUrlError(''); setYoutubeModalOpen(true); }} className="inline-flex h-7 items-center gap-1 border border-cyan-700 bg-cyan-950/60 px-2 text-[10px] text-cyan-100 hover:bg-cyan-900"><ExternalLink size={12} />Add YouTube</button>
-              <button type="button" onClick={() => void toggleVirtualCamera()} disabled={virtualCameraBusy || !window.electronAPI?.virtualCameraStart} className={`inline-flex h-7 items-center gap-1 border px-2 text-[10px] transition disabled:opacity-40 ${virtualCameraRunning ? 'border-emerald-500 bg-emerald-900/50 text-emerald-100' : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-cyan-700 hover:text-white'}`}><MonitorUp size={12} />{virtualCameraBusy ? 'Changing…' : virtualCameraRunning ? 'Virtual camera on' : 'Virtual camera off'}</button>
+              {virtualCameraAvailable && <button type="button" onClick={() => void toggleVirtualCamera()} disabled={virtualCameraBusy || !window.electronAPI?.virtualCameraStart} className={`inline-flex h-7 items-center gap-1 border px-2 text-[10px] transition disabled:opacity-40 ${virtualCameraRunning ? 'border-emerald-500 bg-emerald-900/50 text-emerald-100' : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-cyan-700 hover:text-white'}`}><MonitorUp size={12} />{virtualCameraBusy ? 'Changing…' : virtualCameraRunning ? 'Virtual camera on' : 'Virtual camera off'}</button>}
               <button type="button" title="Refresh cameras and grant device access" aria-label="Refresh cameras" onClick={() => void refreshDeviceCamerasWithPermission()} className="inline-flex h-7 items-center gap-1 border border-slate-700 bg-slate-900 px-2 text-[10px] text-slate-300 transition hover:border-cyan-700 hover:text-white"><RefreshCw size={12} />Refresh</button>
               <button type="button" title={audioMuted ? 'Unmute program audio' : 'Mute program audio'} aria-label={audioMuted ? 'Unmute program audio' : 'Mute program audio'} onClick={() => {if(audioMuted)voicePlayer.current?.enable();else voicePlayer.current?.mute();setAudioMuted(value=>!value);}} className="grid h-8 w-8 place-items-center border border-slate-700 bg-slate-900 text-slate-300 transition hover:border-cyan-700 hover:text-white">{audioMuted ? <MicOff size={14} /> : <Mic size={14} />}</button>
             </div>

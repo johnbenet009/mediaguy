@@ -155,6 +155,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.send('remote-tunnel-status-subscribe');
         return () => ipcRenderer.removeListener('remote-tunnel-status', listener);
     },
+    writeLocalCameraFrame: (sourceId, frame) => ipcRenderer.send('local-camera-frame-write', sourceId, frame),
+    readLocalCameraFrame: (sourceId, since) => ipcRenderer.invoke('local-camera-frame-read', sourceId, since),
+    onLocalCameraFrameDemand: callback => {
+        const listener = (_event, sourceId) => callback(sourceId);
+        ipcRenderer.on('local-camera-frame-demand', listener);
+        return () => ipcRenderer.removeListener('local-camera-frame-demand', listener);
+    },
     mediaRelay: (message) => ipcRenderer.send('media-relay', message),
     onMediaRelay: (callback) => {
         const listener = (_event, message) => callback(message);

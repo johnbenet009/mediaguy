@@ -1827,6 +1827,7 @@ function createTimerWindow(display, windowId) {
         fullscreen: true,
         frame: false,
         skipTaskbar: true,
+        backgroundColor: '#000000',
         webPreferences: {
             nodeIntegration: false,
             contextIsolation: true,
@@ -1886,8 +1887,11 @@ function openTimerWindow(display, startupSplash = false, { allowReplace = false 
         setDisplayOutput(display.id, { kind: 'timer', status: 'live', message: '', ownerId });
         return { ok: true };
     }
-    if (secondWindow && !secondWindow.isDestroyed() && secondWindowDisplayId === display.id && bibleWindow !== secondWindow) return { ok: true };
-    bibleTimerRestore = null;
+    if (secondWindow && !secondWindow.isDestroyed() && secondWindowDisplayId === display.id && bibleWindow !== secondWindow && displayOutputState.outputs[String(display.id)]?.status !== 'error') {
+        if (!secondWindow.isVisible()) secondWindow.showInactive();
+        return { ok: true };
+    }
+    if (bibleTimerRestore?.displayId === display.id) bibleTimerRestore = null;
     const ownerId = crypto.randomUUID();
     closeDisplayModules(display.id, 'timer');
     if (secondWindow && !secondWindow.isDestroyed()) {
@@ -1910,6 +1914,7 @@ function openTimerWindow(display, startupSplash = false, { allowReplace = false 
             frame: false,
             skipTaskbar: true,
             title: 'Stage Display',
+            backgroundColor: '#000000',
             webPreferences: {
                 nodeIntegration: false,
                 contextIsolation: true,
@@ -3611,6 +3616,21 @@ const saveRemoteConfig = (patch) => {
 let localDisplayState = {};
 
 const isLocalSender = (event) => event.senderFrame === event.sender.mainFrame && BrowserWindow.getAllWindows().some(window => !window.isDestroyed() && window.webContents.id === event.sender.id);
+
+const projectionFrameCache = require('./projection-frame-cache').createProjectionFrameCache();
+
+ipcMain.on('local-camera-frame-write', (event, sourceId, frame) => {
+    if (isOperator(event)) projectionFrameCache.write(sourceId, frame);
+});
+
+ipcMain.handle('local-camera-frame-read', (event, sourceId, since) => {
+    if (!isLocalSender(event) || isOperator(event)) return null;
+    const win = BrowserWindow.fromWebContents(event.sender);
+    if (!win || (win !== secondWindow && win !== bibleWindow && ![...timerWindows.values()].includes(win))) return null;
+    const result = projectionFrameCache.read(sourceId, since);
+    if (result.request && mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('local-camera-frame-demand', sourceId);
+    return result.frame;
+});
 
 ipcMain.on('media-relay', (event, message) => {
     if (!isLocalSender(event) || event.senderFrame !== event.sender.mainFrame || !message || typeof message !== 'object') return;

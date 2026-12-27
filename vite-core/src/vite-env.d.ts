@@ -28,7 +28,7 @@ interface Window {
 		closeBibleProjection?: () => Promise<{ ok: boolean; message?: string }>;
 		virtualCameraStart?: () => Promise<{ ok: boolean; running: boolean; message?: string }>;
 		virtualCameraStop?: () => Promise<{ ok: boolean; running: boolean; message?: string }>;
-		virtualCameraStatus?: () => Promise<{ ok: boolean; running: boolean }>;
+		virtualCameraStatus?: () => Promise<{ ok: boolean; running: boolean; available?: boolean }>;
 		onBibleProjectionDisplayUnavailable?: (callback: (message?: string) => void) => () => void;
 		navigateBibleProjection?: (direction: -1 | 1) => void;
 		onBibleProjectionNavigate?: (callback: (direction: -1 | 1) => void) => () => void;
@@ -99,6 +99,9 @@ interface Window {
 		remoteTunnelStop?: () => Promise<{ ok: boolean; running: boolean; url: string; error: string; accessPin: string }>;
 		remoteTunnelStatus?: () => Promise<{ running: boolean; url: string; error: string; accessPin: string }>;
 		onRemoteTunnelStatus?: (callback: (status: { running: boolean; url: string; error: string; accessPin: string; stage: string }) => void) => () => void;
+        writeLocalCameraFrame?: (sourceId: string, frame: string | null) => void;
+        readLocalCameraFrame?: (sourceId: string, since: number) => Promise<{ revision: number; src: string } | null>;
+        onLocalCameraFrameDemand?: (callback: (sourceId: string) => void) => () => void;
         mediaRelay?: (message: { requestId: string; sourceId: string; type: 'offer' | 'answer' | 'close' | 'unavailable' | 'quality' | 'candidate'; candidate?: RTCIceCandidateInit; quality?: {width:number;height:number;fps:number}; description?: RTCSessionDescriptionInit; target?: number }) => void;
         onMediaRelay?: (callback: (message: { requestId: string; sourceId: string; type: 'offer' | 'answer' | 'close' | 'unavailable' | 'quality' | 'candidate'; candidate?: RTCIceCandidateInit; quality?: {width:number;height:number;fps:number}; description?: RTCSessionDescriptionInit; from?: number; target?: number }) => void) => () => void;
 		remotePublish?: (state: Record<string, unknown>) => void;

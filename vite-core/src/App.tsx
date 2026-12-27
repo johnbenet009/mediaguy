@@ -6,7 +6,7 @@ import { BrandingOverlay } from './components/BrandingOverlay';
 import { useTimerOverlay, setTimerOverlay } from './components/timerOverlay';
 import { ServiceRundown } from './components/ServiceRundown';
 import { loadBibleTranslation, loadBundledBibleTranslation, CANONICAL_BIBLE_BOOKS, isBundledBibleTranslation } from './components/bibleTranslationStorage';
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Timer } from './components/Timer';
 import { TimerControls } from './components/TimerControls';
 import { AlertBanner } from './components/AlertBanner';
@@ -326,8 +326,6 @@ function App() {
     }
   });
   const [activeTab, setActiveTab] = useState<'main' | 'guide' | 'bible' | 'songs' | 'cameras'>(() => navigationOrder[0]);
-  const activeTabRef = useRef(activeTab);
-  activeTabRef.current = activeTab;
   const draggedNavigationTab = useRef<'main' | 'bible' | 'cameras' | 'guide' | null>(null);
 
   useEffect(() => {
@@ -382,19 +380,6 @@ function App() {
     void refreshDisplays?.();
     const unsubscribe = window.electronAPI?.onDisplaysChanged?.(() => void refreshDisplays?.());
     return () => { active = false; unsubscribe?.(); };
-  }, []);
-
-  useEffect(() => {
-    let active = true;
-    void window.electronAPI?.getDisplays?.().then(displays => {
-      if (!active) return;
-      const target = displays.find(display => display.id === selectedTimerDisplayRef.current && !display.isPrimary)
-        || displays.find(display => !display.isPrimary);
-      if (!target) return;
-      if (selectedTimerDisplayRef.current === null) setSelectedTimerDisplay(target.id);
-      if (activeTabRef.current === 'main') void openTimerOutputOn(target.id, true);
-    }).catch(error => console.error('Failed to restore Timer display:', error));
-    return () => { active = false; };
   }, []);
 
   const [isTimerComplete, setIsTimerComplete] = useState(false);
@@ -623,7 +608,7 @@ function App() {
     }
   }, [activeTab]);
 
-  const openTimerOutputOn = async (displayId: number, startupSplash = false): Promise<boolean> => {
+  const openTimerOutputOn = useCallback(async (displayId: number, startupSplash = false): Promise<boolean> => {
     if (!window.electronAPI?.openTimerDisplay) {
       setOutputError('Timer output control is unavailable in this app session.');
       return false;
@@ -641,7 +626,29 @@ function App() {
       setOutputError(error instanceof Error ? error.message : 'The Timer display is unavailable.');
       return false;
     }
-  };
+  }, []);
+
+  const ensureTimerOutput = useCallback(async (startupSplash = false) => {
+    try {
+      const displays = await window.electronAPI?.getDisplays?.();
+      if (!displays) return;
+      const target = displays.find(display => !display.isPrimary && display.id === selectedTimerDisplayRef.current)
+        || displays.find(display => !display.isPrimary);
+      if (!target) return;
+      if (selectedTimerDisplayRef.current !== target.id) setSelectedTimerDisplay(target.id);
+      const state = await window.electronAPI?.getDisplayOutputState?.();
+      const output = state?.outputs[String(target.id)];
+      if (startupSplash && state && localStorage.getItem('scheduledVideoPlayback') && !Object.values(state.outputs).some(item => item.kind === 'video' && (item.status === 'live' || item.status === 'opening'))) localStorage.removeItem('scheduledVideoPlayback');
+      if (output && (output.status === 'live' || output.status === 'opening')) return;
+      await openTimerOutputOn(target.id, startupSplash);
+    } catch {
+      setOutputError('Could not initialize the Timer display. Check the external screen and try again.');
+    }
+  }, [openTimerOutputOn]);
+
+  useEffect(() => {
+    void ensureTimerOutput(true);
+  }, [ensureTimerOutput]);
 
   const changeNavigationTab = (nextTab: typeof activeTab) => {
     setActiveTab(nextTab);
@@ -1106,6 +1113,8 @@ function App() {
     const durationSec = currentDuration > 0 ? currentDuration : lastRunDurationSec;
     if (durationSec <= 0) return;
     setTimerOverlay('auto');
+    setTimerBackgroundCleared(false);
+    void ensureTimerOutput();
     const minutes = Math.floor(durationSec / 60);
     const seconds = durationSec % 60;
     setLiveTimer({ minutes, seconds, isRunning: true, isPaused: false, isAttention: false, programName: liveTimer.programName });
@@ -1121,6 +1130,8 @@ function App() {
     const durationSec = minutes * 60 + seconds;
     if (durationSec <= 0) return;
     setTimerOverlay('auto');
+    setTimerBackgroundCleared(false);
+    void ensureTimerOutput();
     if (autoRun) stopAutoRun();
     setSetupTimer(prev => ({ ...prev, minutes, seconds, isRunning: false, isPaused: false }));
     setLiveTimer({ minutes, seconds, isRunning: true, isPaused: false, isAttention: false, programName: undefined });
@@ -1143,6 +1154,8 @@ function App() {
   };
 
   const resumeLiveTimer = () => {
+    setTimerBackgroundCleared(false);
+    void ensureTimerOutput();
     setLiveTimer(prev => ({ ...prev, isPaused: false }));
     const remaining = liveTimer.minutes * 60 + liveTimer.seconds;
     if (remaining > 0) {
@@ -1177,6 +1190,8 @@ function App() {
     const durationSec = lastRunDurationSec || (setupTimer.minutes * 60 + setupTimer.seconds);
     if (durationSec <= 0) return;
     setTimerOverlay('auto');
+    setTimerBackgroundCleared(false);
+    void ensureTimerOutput();
     setLiveTimer({
       minutes: Math.floor(durationSec / 60),
       seconds: durationSec % 60,
@@ -1245,6 +1260,8 @@ function App() {
   const startExtraTime = () => {
     if (!liveTimer.isRunning || (liveTimer.minutes === 0 && liveTimer.seconds === 0)) {
       setTimerOverlay('auto');
+      setTimerBackgroundCleared(false);
+      void ensureTimerOutput();
       setExtraTime(prev => ({ ...prev, isRunning: true, isPaused: false }));
       setLiveTimer({
         minutes: 0,
@@ -1262,7 +1279,8 @@ function App() {
 
   const startProgram = (program: Program, fromQueue = false) => {
     if (!fromQueue) setTimerOverlay('auto');
-    if (selectedTimerDisplay !== null && !isBibleProjected) void openTimerOutputOn(selectedTimerDisplay);
+    setTimerBackgroundCleared(false);
+    void ensureTimerOutput();
 
     setLiveTimer({
       minutes: program.duration,
@@ -2575,6 +2593,7 @@ function App() {
           <RemoteCameraMixer
             active={activeTab === 'cameras'}
             hasAudience={remoteClients>0||Object.values(displayOutputState?.outputs||{}).some(output=>output.status==='live'||output.status==='opening')}
+            remoteAudienceCount={remoteClients}
             onUnreadChange={setUnreadCameraCount}
             onOpenDisplaySettings={() => setShowDisplaySettings(true)}
             scheduledVideoTargetLabel={scheduledVideoTarget?.label || 'No external Bible/Songs display'}

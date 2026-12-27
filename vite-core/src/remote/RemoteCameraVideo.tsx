@@ -2,6 +2,7 @@ import { YouTubePipPlayer } from '../components/YouTubePipPlayer';
 import { parseYouTubeSource } from '../components/youtubeSource.js';
 import { matchesYouTubeCue } from '../components/youtubePlayback.js';
 import { ReadyTransition } from '../components/ReadyTransition';
+import { useLocalCameraFrame } from '../components/localCameraFrame';
 import { useLocalMediaStream } from '../components/localMediaRelay';
 import { useEffect, useRef, useState } from 'react';
 import type { RemoteConnection } from './useRemoteState';
@@ -53,8 +54,12 @@ export function RemoteCameraVideo({ conn, enabled, className = '', programVisibl
 			? cameraFrames[`program:device:${localDeviceId}`] || ''
 			: '';
 	const isLocalOutput = Boolean(window.electronAPI?.mediaRelay);
-	const localStream = useLocalMediaStream(programSourceType === 'device' && localDeviceId ? `device:${localDeviceId}` : cameraId || '', enabled && programVisible && isLocalOutput && ['device', 'remote'].includes(programSourceType));
-	const visibleStream = localStream || stream;
+  const localSourceId = programSourceType === 'device' && localDeviceId ? `device:${localDeviceId}` : cameraId || '';
+  const localCameraEnabled = enabled && programVisible && isLocalOutput && ['device', 'remote'].includes(programSourceType);
+  const localStream = useLocalMediaStream(localSourceId, localCameraEnabled);
+  const visibleStream = localStream || stream;
+  const localFallback = useLocalCameraFrame(localSourceId, localCameraEnabled && !localStream);
+
 	const audioMuted = conn.state.cameraMixer?.audioMuted ?? true;
 	const audioRef = useRef<HTMLAudioElement>(null);
 	
@@ -212,8 +217,8 @@ export function RemoteCameraVideo({ conn, enabled, className = '', programVisibl
 		) : <>
 		{visibleStream?.getVideoTracks().some(track => track.readyState === 'live') ? (
 				<video autoPlay muted playsInline ref={element => { if (element && element.srcObject !== visibleStream) element.srcObject = visibleStream; }} style={transformStyle} className="absolute inset-0 h-full w-full object-cover" />
-			) : relayedFrame || frameSrc ? (
-			<img src={relayedFrame || frameSrc} alt="Camera Stream" style={transformStyle} className="absolute inset-0 h-full w-full object-cover" />
+			) : localFallback || relayedFrame || frameSrc ? (
+			<img src={localFallback || relayedFrame || frameSrc} alt="Camera Stream" style={transformStyle} className="absolute inset-0 h-full w-full object-cover" />
 		) : stream?.getVideoTracks().some(track => track.readyState === 'live') ? (
 			<video autoPlay muted playsInline ref={element => { if (element && element.srcObject !== stream) element.srcObject = stream; }} style={transformStyle} className="absolute inset-0 h-full w-full object-cover" />
 		) : programRelayFrame ? (
