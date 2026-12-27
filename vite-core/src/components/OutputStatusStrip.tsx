@@ -35,7 +35,7 @@ export function OutputStatusStrip({ state, error: errorProp, remoteConnected, re
             <span key={output.displayId} className="inline-flex items-center gap-1.5">
               {statusIcon(output.status)}
               <span className="font-semibold capitalize">{output.kind}</span>
-              <span className="text-slate-500">Â·</span>
+              <span className="text-slate-500">·</span>
               <span>{statusLabel(output.status)}</span>
             </span>
           ))}

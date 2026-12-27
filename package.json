@@ -1,6 +1,6 @@
 {
   "name": "mediaguy",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "A flexible stage timer application for presentations and events",
   "author": "Positive Developer",
   "repository": {
@@ -19,9 +19,10 @@
     "build-linux-clean": "npm run build && electron-builder --linux --dir && node build-clean-linux.js",
     "build-linux-appimage": "npm run build && electron-builder --linux --config.linux.target=AppImage && node build-clean-linux.js",
     "release-linux": "npm run build && electron-builder --linux --publish always",
-    "check": "npm --prefix vite-core run lint && npm --prefix vite-core run typecheck",
-     "dev": "npm run build && npm start",
-    "dev-vite": "cd vite-core && npm run dev"
+    "check": "npm test && npm --prefix vite-core run lint && npm --prefix vite-core run typecheck",
+    "dev": "npm run build && npm start",
+    "dev-vite": "cd vite-core && npm run dev",
+    "test": "node run-tests.js"
   },
   "devDependencies": {
     "electron": "^44.9.0",
@@ -94,7 +95,11 @@
       "!vite-core/dist/**",
       "phone-profile.js",
       "trusted-lan-https.js",
-      "social-meta.js"
+      "social-meta.js",
+      "secure-credentials.js",
+      "update-release.js",
+      "openrouter-models.js",
+      "ai-models.js"
     ],
     "nsis": {
       "oneClick": false,

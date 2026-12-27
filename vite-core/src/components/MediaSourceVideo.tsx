@@ -43,12 +43,14 @@ export function MediaSourceVideo({ source, className = '', style, onAdvance, mut
     key={`${source.id}:${activeIndex}`}
     src={item.src}
     crossOrigin={item.src.startsWith('file:') ? 'anonymous' : undefined}
-    autoPlay
+    autoPlay={youtubeMode!=='thumbnail' || !item.src.startsWith('mediaguy-media:')}
+    preload={youtubeMode==='thumbnail'?'metadata':'auto'}
     muted={mutedOverride ?? source.muted}
     loop={source.loopMode === 'one'}
     playsInline
     ref={element => { if (element) element.volume = source.volume; }}
     onEnded={event => {
+      if(youtubeMode==='thumbnail')return;
       const action = getVideoEndAction(source.loopMode, source.items.length, activeIndex);
       if (action.type === 'restart') {
         event.currentTarget.currentTime = 0;

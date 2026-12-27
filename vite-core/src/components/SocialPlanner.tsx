@@ -1,3 +1,4 @@
+import { confirmAction } from './actionDialog';
 import { memo, useEffect, useRef, useState } from 'react';
 import { CalendarDays, Download, ExternalLink, Facebook, Instagram, Loader2 } from 'lucide-react';
 import JSZip from 'jszip';
@@ -32,10 +33,10 @@ export function MetaConnection({onAccount}:{onAccount?:(account:Account|null)=>v
         <button className={button+' bg-blue-800'} onClick={suite}><ExternalLink size={15}/> Open Meta Business Suite</button>
         <details className="rounded-lg border border-slate-700 p-3"><summary className="cursor-pointer text-sm font-semibold text-slate-200">Direct posting · advanced setup</summary>
             <div className="mt-3 space-y-3 text-sm text-slate-300">
-                <p>For a church with its own Meta developer app. Use Graph API Explorer to sign in and generate a user access token with Page and Instagram publishing permissions. Never share the token or app secret.</p>
+                <p>For a church with its own Meta developer app. Use Graph API Explorer to sign in and generate a user access token with Page and Instagram publishing permissions. Never share the token or app secret. Select a Page to save its publishing credential securely on this PC. Meta may require reconnecting if the credential expires or is revoked.</p>
                 <button className={button} onClick={()=>window.electronAPI?.openExternalUrl?.('https://developers.facebook.com/tools/explorer/')}><ExternalLink size={14}/> Graph API Explorer</button>
                 <p className="text-xs leading-relaxed text-slate-400">Permissions: pages_show_list, pages_read_engagement, pages_manage_posts, instagram_basic, instagram_content_publish. Your Page must have a linked professional Instagram account for Instagram posting. Development apps only work for authorized roles; broader use requires Meta approval.</p>
-                {account?<div className="rounded-lg bg-emerald-950/50 p-3"><p className="font-semibold text-emerald-200">{account.name}</p><p className="text-xs">{account.instagram ? '@'+account.instagram.username : 'No linked Instagram account'} · {remembered?'Credential stored securely':'Session only'}</p><button disabled={busy} className={button+' mt-2'} onClick={()=>void run(()=>window.electronAPI?.socialMetaDisconnect?.(),'disconnect')}>Disconnect</button></div>:<>
+                {account?<div className="rounded-lg bg-emerald-950/50 p-3"><p className="font-semibold text-emerald-200">{account.name}</p><p className="text-xs">{account.instagram ? '@'+account.instagram.username : 'No linked Instagram account'} · {remembered?'Page token saved securely on this PC':'Session only — secure storage unavailable'}</p><button disabled={busy} className={button+' mt-2'} onClick={()=>void run(()=>window.electronAPI?.socialMetaDisconnect?.(),'disconnect')}>Disconnect</button></div>:<>
                     <label className="block text-xs font-semibold">User access token<input type="password" autoComplete="off" className={field+' mt-1'} value={token} onChange={e=>setToken(e.target.value)} placeholder="Paste token from Meta"/></label>
                     <button className={button} disabled={busy||!token.trim()} onClick={()=>void run(()=>window.electronAPI?.socialMetaConnect?.(token),'connect')}>{busy?<Loader2 size={14} className="animate-spin"/>:null} Find my Pages</button>
                     {pages.map(page=><button key={page.id} className={button+' w-full justify-start'} disabled={busy} onClick={()=>void run(()=>window.electronAPI?.socialMetaSelect?.(page.id),'select')}>{page.name}{page.instagram?' · Instagram linked':''}</button>)}
@@ -85,10 +86,10 @@ export const SocialPlanner = memo(function SocialPlanner({graphics}:{graphics:Gr
     const submit=async(platform:string,scheduled:boolean)=>{
         if(!graphic||!account||busy)return;
         const key=active+'-'+platform;
-        if(status[key]?.startsWith("Published")||status[key]?.startsWith("Scheduled")){if(!window.confirm("This day was already sent to this platform. Send it again?"))return;}
+        if(status[key]?.startsWith("Published")||status[key]?.startsWith("Scheduled")){if(!await confirmAction("This day was already sent to this platform. Send it again?"))return;}
         const when=scheduled?new Date(dates[active]||''):null;
         if(when&&(!Number.isFinite(when.getTime())||when.getTime()<Date.now()+900000)){setStatus(s=>({...s,[key]:'Choose a time at least 15 minutes from now.'}));return;}
-        if(!window.confirm((scheduled?'Schedule':'Publish')+' Day '+active+' to '+account.name+' on '+platform+'?'))return;
+        if(!await confirmAction((scheduled?'Schedule':'Publish')+' Day '+active+' to '+account.name+' on '+platform+'?'))return;
         setBusy(key);
         try{
             const result=await window.electronAPI?.socialMetaPublish?.({accountId:account.id,platform,caption:captions[active]||'',image:platform==='facebook'?graphic.dataUrl:undefined,imageUrl:platform==='instagram'?urls[active]:undefined,when:when?.toISOString()});
@@ -102,7 +103,7 @@ export const SocialPlanner = memo(function SocialPlanner({graphics}:{graphics:Gr
         const now=Date.now();
         if(!pending.length){setStatus(s=>({...s,week:'All posts already sent in this session.'}));return;}
         if(pending.some(g=>{const time=Date.parse(dates[g.day]||'');return !Number.isFinite(time)||time<now+15*60000||time>now+28*86400000;})){setStatus(s=>({...s,week:'Every unsent day must have a date 15 minutes to 28 days ahead.'}));return;}
-        if(!window.confirm('Schedule '+pending.length+' reviewed Facebook posts for '+account.name+' at their selected dates and times? This sends them to Meta.'))return;
+        if(!await confirmAction('Schedule '+pending.length+' reviewed Facebook posts for '+account.name+' at their selected dates and times? This sends them to Meta.'))return;
         setBusy('week');
         let done=0;
         try {

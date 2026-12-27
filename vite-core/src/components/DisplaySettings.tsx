@@ -1,3 +1,4 @@
+import { notifyAction } from './actionDialog';
 import { BrandingSettings } from './BrandingOverlay';
 import React, { useRef, useState, useEffect, type ReactNode } from 'react';
 import { X, Image, RefreshCw, Minus, Plus, Monitor, Clock3, BookOpen, Play, Type, Timer, Palette, Eye, EyeOff, Check, type LucideIcon } from 'lucide-react';
@@ -113,7 +114,7 @@ export function DisplaySettings({
       const reader = new FileReader();
       reader.onloadend = () => {
         localStorage.setItem('splashImage', reader.result as string);
-        alert('Custom splash screen image saved! Restart the app to see changes.');
+        void notifyAction('Custom splash screen image saved! Restart the app to see changes.');
       };
       reader.readAsDataURL(file);
     }
@@ -221,7 +222,7 @@ export function DisplaySettings({
                   <option value="">Choose a secondary screen</option>
                   {secondaryDisplays.map(display => <option key={display.id} value={display.id}>{display.label}</option>)}
                 </select>
-                <button type="button" disabled={timerDisplay === null} onClick={async () => { if (timerDisplay !== null) { const r = await window.electronAPI?.testDisplay?.(timerDisplay, 'timer'); if (r && r.ok === false) alert(r.message || 'Could not test the Timer display.'); } }} className="mt-2.5 inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-blue-800/70 bg-blue-950/50 px-2.5 text-[11px] font-semibold text-blue-200 transition-all duration-200 hover:bg-blue-900/60 hover:text-white active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"><Play size={11} /> Test Timer display</button>
+                <button type="button" disabled={timerDisplay === null} onClick={async () => { if (timerDisplay !== null) { const r = await window.electronAPI?.testDisplay?.(timerDisplay, 'timer'); if (r && r.ok === false) void notifyAction(r.message || 'Could not test the Timer display.'); } }} className="mt-2.5 inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-blue-800/70 bg-blue-950/50 px-2.5 text-[11px] font-semibold text-blue-200 transition-all duration-200 hover:bg-blue-900/60 hover:text-white active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"><Play size={11} /> Test Timer display</button>
               </div>
               <div className="min-w-0 rounded-xl border border-cyan-800/60 bg-cyan-950/20 p-3.5 transition-colors duration-200 hover:border-cyan-700">
                 <div className="mb-2.5 flex items-center gap-2">
@@ -233,7 +234,7 @@ export function DisplaySettings({
                   <option value="">Choose a secondary screen</option>
                   {secondaryDisplays.map(display => <option key={display.id} value={display.id}>{display.label}</option>)}
                 </select>
-                <button type="button" disabled={bibleDisplay === null} onClick={async () => { if (bibleDisplay !== null) { const r = await window.electronAPI?.testDisplay?.(bibleDisplay, 'bible'); if (r && r.ok === false) alert(r.message || 'Could not test the Bible/Songs display.'); } }} className="mt-2.5 inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-cyan-800/70 bg-cyan-950/50 px-2.5 text-[11px] font-semibold text-cyan-200 transition-all duration-200 hover:bg-cyan-900/60 hover:text-white active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"><Play size={11} /> Test Bible &amp; Songs display</button>
+                <button type="button" disabled={bibleDisplay === null} onClick={async () => { if (bibleDisplay !== null) { const r = await window.electronAPI?.testDisplay?.(bibleDisplay, 'bible'); if (r && r.ok === false) void notifyAction(r.message || 'Could not test the Bible/Songs display.'); } }} className="mt-2.5 inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-cyan-800/70 bg-cyan-950/50 px-2.5 text-[11px] font-semibold text-cyan-200 transition-all duration-200 hover:bg-cyan-900/60 hover:text-white active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"><Play size={11} /> Test Bible &amp; Songs display</button>
               </div>
             </div>
             {timerDisplay !== null && timerDisplay === bibleDisplay && <div className="mx-4 mb-4 rounded-lg border border-emerald-800 bg-emerald-950/60 p-4 text-sm text-emerald-100"><strong>Shared screen</strong><p className="mt-1 text-xs">Bible and lyrics temporarily replace the timer. Escape returns to the running countdown.</p></div>}
@@ -341,7 +342,7 @@ export function DisplaySettings({
                   <button type="button" onClick={() => splashInputRef.current?.click()} className="inline-flex h-9 flex-1 items-center justify-center gap-1.5 rounded-lg bg-gradient-to-r from-indigo-500 to-indigo-600 px-3 text-xs font-bold text-white shadow-lg shadow-indigo-950/50 transition-all duration-200 hover:brightness-110 active:scale-[0.98]">
                     <Image size={14} /> Upload Splash
                   </button>
-                  <button type="button" onClick={() => { localStorage.removeItem('splashImage'); alert('Splash screen reset to default gradient background'); }} className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 text-xs font-semibold text-slate-300 transition-all duration-200 hover:border-slate-500 hover:text-white active:scale-[0.98]">
+                  <button type="button" onClick={() => { localStorage.removeItem('splashImage'); void notifyAction('Splash screen reset to default gradient background'); }} className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 text-xs font-semibold text-slate-300 transition-all duration-200 hover:border-slate-500 hover:text-white active:scale-[0.98]">
                     <RefreshCw size={13} /> Reset Default
                   </button>
                 </div>

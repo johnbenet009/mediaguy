@@ -283,10 +283,10 @@ function TimerDisplay() {
 
   return (
     <div className="fixed inset-0 bg-black overflow-hidden">
-      <LiveCaptionOverlay caption={remote.state.caption} />
-      {!showLaunchSplash && <NewsTickerOverlay ticker={remote.state.newsTicker} captionActive={remote.state.caption?.enabled}/>}
-      {!showLaunchSplash && !scheduledBackground && (showBibleProjection || !remote.state.timer?.backgroundCleared) && <LiveProgramBackground settings={backgroundSettings} connection={remote} />}
-      {showBibleProjection ? <BibleProjection suppressLaunchSplash embedded onThemeOverride={setBibleOverride} onScheduledChange={setScheduledBackground} connection={remote} /> : <>
+      <div ><LiveCaptionOverlay caption={remote.state.caption} />
+      {!showLaunchSplash && <NewsTickerOverlay ticker={remote.state.newsTicker} captionActive={remote.state.caption?.enabled}/>}</div>
+      {(!showLaunchSplash && !scheduledBackground && (showBibleProjection || !remote.state.timer?.backgroundCleared)) && <LiveProgramBackground settings={backgroundSettings} connection={remote} />}
+      <div >{showBibleProjection ? <BibleProjection suppressLaunchSplash embedded onThemeOverride={setBibleOverride} onScheduledChange={setScheduledBackground} connection={remote} /> : <>
       {hasTimerContent && !showClock && <> 
       {(autoTimerDisplay.enabled && autoTimerDisplay.deadline && currentTimestamp < autoTimerDisplay.deadline + 900) || (handoffFadeUntil !== null && currentTimestamp < handoffFadeUntil) ? (
         <AutoRunDisplay
@@ -372,7 +372,7 @@ function TimerDisplay() {
       
       </>}
       <BrandingOverlay />
-      {showLaunchSplash && <DisplayLaunchSplash />}
+      {showLaunchSplash && <DisplayLaunchSplash />}</div>
 
     </div>
   );

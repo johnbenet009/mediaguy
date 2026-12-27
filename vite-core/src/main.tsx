@@ -1,3 +1,4 @@
+import { confirmAction, notifyAction } from './components/actionDialog';
 import { StrictMode, Suspense, lazy, useLayoutEffect } from 'react';
 import { createRoot } from 'react-dom/client';
 import { HashRouter, Routes, Route, useLocation } from 'react-router-dom';
@@ -29,6 +30,18 @@ export function ScrollToTop() {
   }, [pathname, search]);
 
   return null;
+}
+
+if (location.hash === '' || location.hash === '#/') {
+  window.electronAPI?.onOperatorDialog?.(async request => {
+    let accepted = false;
+    try {
+      if (request.mode === 'notice') await notifyAction(request.message, request.title);
+      else accepted = await confirmAction(request.message, { title: request.title, confirmLabel: request.confirmLabel });
+    } finally {
+      window.electronAPI?.respondOperatorDialog?.(request.id, accepted);
+    }
+  });
 }
 
 async function start() {

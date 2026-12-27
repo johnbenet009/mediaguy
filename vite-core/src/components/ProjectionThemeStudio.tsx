@@ -65,7 +65,7 @@ export function ProjectionThemeStudio({ settings, onChange }: { settings: Projec
     </div>
     <label className="block text-xs font-semibold text-slate-300">Performance profile
       <select value={profile} onChange={event => setProfile(event.target.value as PerformanceProfile)} className="mt-1 w-full rounded border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white">
-        <option value="lite">Lite · 480p / 15 fps</option><option value="balanced">Balanced · 720p / 24 fps</option><option value="high">High · 1080p / 30 fps</option><option value="qhd">1440p / 30 fps</option><option value="ultra">4K / 30 fps</option>
+        <option value="auto">Auto · based on processor</option><option value="lite">Lite · 480p / 15 fps</option><option value="balanced">Balanced · 720p / 24 fps</option><option value="high">High · 1080p / 30 fps</option><option value="qhd">1440p / 30 fps</option><option value="ultra">4K / 30 fps</option>
       </select>
     </label>
     <p className="text-xs text-slate-400">Camera profile changes apply to newly opened cameras. Lite mode uses cuts instead of animated camera transitions.</p>

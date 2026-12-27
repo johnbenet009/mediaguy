@@ -1,3 +1,4 @@
+import { confirmAction } from './actionDialog';
 import React, { useState } from 'react';
 import { Download, Upload, FileText, X } from 'lucide-react';
 import { Program, Category } from '../types';
@@ -11,7 +12,7 @@ interface ExportImportManagerProps {
   onImportCategories: (categories: Category[]) => void;
 }
 
-const workspaceKeys = ['programs', 'categories', 'displaySizes', 'churchLogo','mediaguy.branding.v1', 'splashImage', 'remoteCameraMixer', 'mediaguy.captures', 'mediaguy.newsTickerDraft', 'mediaguy.newsTickerPresets', 'stageTimerBibleTranslation', 'mediaguy.outputStyles', 'mediaguy.serviceCues', 'mediaguy.transcriptHistory', 'stageTimerTranscript', 'stageTimerTranscriptUpdatedAt', 'bibleSongsLibrary', 'bibleScreenSettings', 'mediaguy.projectionThemes', 'mediaguy.performance', 'projectionTheme', 'textCase', 'use12HourFormat', 'appNavigationOrder', 'autoTimerCooldownSec', 'stageTimerAutoProjectBible', 'stageTimerBibleAutoDetect', 'customVocabulary', 'showTimestamps', 'highContrast', 'fontScale', 'geminiModel', 'openaiModel', 'openrouterModel'];
+const workspaceKeys = ['programs', 'categories', 'displaySizes', 'churchLogo','mediaguy.branding.v1', 'splashImage', 'remoteCameraMixer', 'mediaguy.captures', 'mediaguy.newsTickerDraft', 'mediaguy.newsTickerPresets', 'stageTimerBibleTranslation', 'mediaguy.outputStyles', 'mediaguy.serviceCues','mediaguy.servicePlans','mediaguy.serviceLog','mediaguy.scenes.v1','mediaguy.bibleFavorites','mediaguy.songFavorites','mediaguy.mediaFavorites','mediaguy.timerOverlay','mediaguy.transcriptMarkers', 'mediaguy.transcriptHistory', 'stageTimerTranscript', 'stageTimerTranscriptUpdatedAt', 'bibleSongsLibrary', 'bibleScreenSettings', 'mediaguy.projectionThemes', 'mediaguy.performance', 'projectionTheme', 'textCase', 'use12HourFormat', 'appNavigationOrder','appNavigationOrderVersion', 'autoTimerCooldownSec', 'stageTimerAutoProjectBible', 'stageTimerBibleAutoDetect', 'customVocabulary', 'showTimestamps', 'highContrast', 'fontScale', 'geminiModel', 'openaiModel', 'openrouterModel','copilotModel','openrouterModelSelection','aiProviderPreference'];
 
 const readWorkspacePreferences = () => Object.fromEntries(workspaceKeys.flatMap(key => {
   const value = localStorage.getItem(key);
@@ -77,7 +78,7 @@ export function ExportImportManager({
       if (file.size > 50 * 1024 * 1024) throw new Error('Backup exceeds the 50 MB limit.');
       const parsed = JSON.parse(await file.text());
       if (!parsed || ![1, 2].includes(parsed.version) || !parsed.settings || typeof parsed.settings !== 'object') throw new Error('Invalid workspace backup.');
-      if (!window.confirm('Restore these settings? Export your current workspace first. Media files and imported Bible translations are not included.')) return;
+      if (!await confirmAction('Restore these settings? Export your current workspace first. Media files and imported Bible translations are not included.')) return;
       const original = readWorkspacePreferences();
       const updates = workspaceKeys.flatMap(key => typeof parsed.preferences?.[key] === 'string' ? [[key, parsed.preferences[key] as string]] : []);
       try {

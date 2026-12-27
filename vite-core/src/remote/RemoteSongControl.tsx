@@ -1,3 +1,4 @@
+import { confirmAction } from '../components/actionDialog';
 import { useEffect, useMemo, useState } from 'react';
 import { Home, Music, Plus, Save, Search, Trash2, Eye, EyeOff } from 'lucide-react';
 import { Link } from 'react-router-dom';
@@ -108,10 +109,10 @@ export default function RemoteSongControl() {
 		setMessage('Saving to the main computer…');
 	};
 
-	const deleteSong = () => {
+	const deleteSong = async () => {
 		if (!selectedId) return;
 		if (!ensureConnected()) return;
-		if (!window.confirm(`Delete "${title}" from the song library?`)) return;
+		if (!await confirmAction(`Delete "${title}" from the song library?`)) return;
 		const requestId = globalThis.crypto?.randomUUID?.() ?? `request-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 		conn.sendCommand('songs', 'delete', { songId: selectedId, requestId });
 		setPendingRequestId(requestId);

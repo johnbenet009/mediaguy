@@ -225,6 +225,11 @@ export const RemoteAccessModal: React.FC<RemoteAccessModalProps> = ({ onClose, o
                         {pinSaved ? <Check size={14} className="text-emerald-400" /> : 'Save PIN'}
                       </button>
                     </div>
+                    <div className="mt-4 space-y-2 border-t border-slate-700 pt-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2"><strong className="text-sm text-white">Connected devices</strong><button className="rounded bg-slate-700 px-3 py-2 text-xs text-white" onClick={async()=>{try{const next=await window.electronAPI?.remoteRotateCameraInvite?.();if(next)applyStatus(next);}catch{setError('Could not renew camera link.');}}}>Renew camera invitation</button></div>
+                      <p className="text-xs text-slate-400">New camera links expire after 12 hours. Renewal does not disconnect active cameras.</p>
+                      {(status?.devices||[]).map(device=><div key={device.id} className="flex items-center justify-between text-xs text-slate-200"><span>{device.role==='camera'?'Phone camera':'Remote controller'} · {device.id.slice(0,8)}</span><button className="rounded border border-rose-700 px-2 py-1 text-rose-200" onClick={async()=>{try{const next=await window.electronAPI?.remoteDisconnectClient?.(device.id);if(next)applyStatus(next);}catch{setError('Could not disconnect device.');}}}>Disconnect</button></div>)}
+                    </div>
                   </div>
                 </div>
               </div>

@@ -32,8 +32,8 @@ export default function RemoteTimerDisplay() {
 						<BackgroundLayer bg={bg} />
 						<RemoteCameraVideo conn={conn} enabled className="absolute inset-0 h-full w-full object-cover" />
 					</>}
-				<TimerFeed conn={conn} showCooldownInfo={showCooldownInfo} />
-                <NewsTickerOverlay ticker={conn.state.newsTicker}/>
+				<div ><TimerFeed conn={conn} showCooldownInfo={showCooldownInfo} />
+                <NewsTickerOverlay ticker={conn.state.newsTicker}/></div>
 				<DisplayChrome
 					connected={conn.connected}
 					bg={bg}

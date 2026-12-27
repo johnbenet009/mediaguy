@@ -1,3 +1,5 @@
+import { notifyAction } from './components/actionDialog';
+import { resolveNavigationOrder } from './navigationOrder.js';
 import { TimerVisibilityButtons } from './components/TimerVisibilityButtons';
 import { CLOCK_MODES, type ClockMode } from './components/clockMode';
 import { BrandingOverlay } from './components/BrandingOverlay';
@@ -75,7 +77,7 @@ const isTimerHistoryEntry = (value: unknown): value is TimerHistoryEntry =>
 
 function App() {
   const [showSplash, setShowSplash] = useState(true);
-  const [appVersion, setAppVersion] = useState('2.0.2');
+  const [appVersion, setAppVersion] = useState('1.0.4');
   const [appUpdate, setAppUpdate] = useState<AppUpdateStatus>({ status: 'idle' });
   const [dismissedUpdateKey, setDismissedUpdateKey] = useState('');
   const [isTranscribing, setIsTranscribing] = useState(false);
@@ -316,17 +318,12 @@ function App() {
   }, []);
 
   const [navigationOrder, setNavigationOrder] = useState<Array<'main' | 'bible' | 'cameras' | 'guide'>>(() => {
-    const defaultOrder = ['main', 'bible', 'cameras', 'guide'] as const;
     try {
       const saved = parseStoredValue<unknown>('appNavigationOrder', localStorage.getItem('appNavigationOrder'), null);
-      if (Array.isArray(saved)) {
-        const migrated = [...new Set(saved.filter((id): id is typeof defaultOrder[number] => defaultOrder.includes(id as typeof defaultOrder[number])))];
-        return [...migrated, ...defaultOrder.filter(id => !migrated.includes(id))];
-      }
+      return resolveNavigationOrder(saved, localStorage.getItem('appNavigationOrderVersion') === '2');
     } catch {
-      return [...defaultOrder];
+      return resolveNavigationOrder(null, false);
     }
-    return [...defaultOrder];
   });
   const [activeTab, setActiveTab] = useState<'main' | 'guide' | 'bible' | 'songs' | 'cameras'>(() => navigationOrder[0]);
   const activeTabRef = useRef(activeTab);
@@ -335,6 +332,7 @@ function App() {
 
   useEffect(() => {
     localStorage.setItem('appNavigationOrder', JSON.stringify(navigationOrder));
+    localStorage.setItem('appNavigationOrderVersion', '2');
   }, [navigationOrder]);
 
   useEffect(() => {
@@ -1207,7 +1205,7 @@ function App() {
 
   useEffect(() => {
     const handleKeyPress = (event: KeyboardEvent) => {
-      if (activeTab !== 'main') return;
+      if (activeTab !== 'main' || event.altKey || event.ctrlKey || event.metaKey) return;
       if (event.target instanceof HTMLElement && (event.target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(event.target.tagName))) {
         return;
       }
@@ -1463,13 +1461,13 @@ function App() {
     try {
       const result = await window.electronAPI?.clearCache?.();
       if (!result) {
-        window.alert('Cache clearing is unavailable in this app session.');
+        void notifyAction('Cache clearing is unavailable in this app session.');
       } else if (!result.success) {
-        window.alert(`Unable to clear the app cache: ${result.error || 'Unknown error'}`);
+        void notifyAction(`Unable to clear the app cache: ${result.error || 'Unknown error'}`);
       }
     } catch (error) {
       console.error('Failed to clear the app cache:', error);
-      window.alert('Unable to clear the app cache. See the app log for details.');
+      void notifyAction('Unable to clear the app cache. See the app log for details.');
     }
   };
 
@@ -1892,7 +1890,7 @@ function App() {
       return;
     }
     setDismissedUpdateKey('');
-    setAppUpdate(current => ({ ...current, status: 'checking', message: 'Checking GitHub Releasesâ€¦' }));
+    setAppUpdate(current => ({ ...current, status: 'checking', message: 'Checking GitHub Releases…' }));
     void window.electronAPI.checkForAppUpdates().then(status => {
       if (status.status !== 'checking') setAppUpdate(status);
     }).catch(() => {
@@ -1902,7 +1900,7 @@ function App() {
 
   const downloadUpdate = () => {
     if (!window.electronAPI?.downloadAppUpdate) return;
-    setAppUpdate(current => ({ ...current, status: 'downloading', percent: 0, message: 'Starting downloadâ€¦' }));
+    setAppUpdate(current => ({ ...current, status: 'downloading', percent: 0, message: 'Starting download…' }));
     void window.electronAPI.downloadAppUpdate().then(status => {
       if (status.status !== 'downloading') setAppUpdate(status);
     }).catch(() => {
@@ -1914,13 +1912,13 @@ function App() {
   return (
     <div className={`${activeTab === 'bible' || activeTab === 'songs' || activeTab === 'cameras' ? 'h-screen overflow-hidden' : 'min-h-screen'} bg-gray-900 flex flex-col`}>
       {/* Top Navigation Bar */}
-      <div className="sticky top-0 z-50 bg-gray-800/95 backdrop-blur-sm border-b border-gray-700 px-2 sm:px-4 py-2 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 shadow-md select-none" style={{ WebkitAppRegion: 'drag' } as React.CSSProperties & { WebkitAppRegion: 'drag' | 'no-drag' }}>
-        <div className="flex items-center space-x-3" style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties & { WebkitAppRegion: 'drag' | 'no-drag' }}>
-          <img src="./icon.png" alt="MediaGuy" className="h-8 w-8 rounded object-contain" />
+      <div className="app-titlebar sticky top-0 z-50 shrink-0 bg-gray-800 border-b border-gray-700 px-2 sm:px-3 py-2 flex flex-nowrap items-center gap-2 shadow-md select-none" style={{ WebkitAppRegion: 'drag' } as React.CSSProperties & { WebkitAppRegion: 'drag' | 'no-drag' }}>
+        <div className="flex shrink-0 cursor-default items-center gap-2" title="Drag to move MediaGuy">
+          <img draggable={false} src="./icon.png" alt="MediaGuy" className="h-8 w-8 rounded object-contain" />
           <h1 className="text-xl font-bold text-white tracking-tight">MediaGuy <span className="text-xs text-blue-400 font-normal">v{appVersion}</span></h1>
         </div>
         
-        <div className="flex min-w-0 max-w-full flex-[1_1_420px] flex-nowrap justify-center overflow-x-auto bg-gray-900 rounded-lg p-1 border border-gray-700" style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties & { WebkitAppRegion: 'drag' | 'no-drag' }}>
+        <div className="flex min-w-0 flex-1 flex-nowrap overflow-x-auto bg-gray-900 rounded-lg p-1 border border-gray-700">
           {navigationOrder.map(id => {
             const tab = navigationTabs.find(item => item.id === id);
             if (!tab) return null;
@@ -1947,7 +1945,7 @@ function App() {
           })}
         </div>
 
-        <div className="flex items-center space-x-4" style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties & { WebkitAppRegion: 'drag' | 'no-drag' }}>
+        <div className="flex shrink-0 items-center gap-2">
           <button type="button" onClick={() => setShowRundown(true)} title="Service rundown" className="rounded-lg border border-slate-600 bg-slate-800 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-700">Rundown</button>
           <button type="button" onClick={() => void window.electronAPI?.openConfidenceMonitor?.()} title="Open stage confidence window" className="rounded-lg border border-slate-600 bg-slate-800 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-700">Stage</button>
           <HelpShortcut
@@ -1962,27 +1960,27 @@ function App() {
             <Radio size={14} />
             {remoteRunning && <span className={`absolute -top-1 -right-1 h-2.5 w-2.5 rounded-full border border-gray-900 ${remoteClients > 0 ? 'bg-emerald-400' : 'bg-emerald-700'}`} />}
           </button>
-          <div className="hidden text-sm font-mono font-bold text-blue-400 md:block" aria-label="System clock" title="System clock">
+          <div className="hidden text-sm font-mono font-bold text-blue-400 md:block" aria-label="System clock" title="System clock · drag to move window">
             {currentTime}
           </div>
           <div className="flex items-center">
             <button
               onClick={() => window.electronAPI?.windowMinimize?.()}
-              className="w-10 h-8 flex items-center justify-center text-gray-300 hover:text-white hover:bg-gray-700 rounded"
+              className="w-9 h-8 flex items-center justify-center text-gray-300 hover:text-white hover:bg-gray-700 rounded"
               title="Minimize"
             >
               <Minus size={16} />
             </button>
             <button
               onClick={() => window.electronAPI?.windowToggleMaximize?.()}
-              className="w-10 h-8 flex items-center justify-center text-gray-300 hover:text-white hover:bg-gray-700 rounded"
+              className="w-9 h-8 flex items-center justify-center text-gray-300 hover:text-white hover:bg-gray-700 rounded"
               title="Maximize"
             >
               <Square size={14} />
             </button>
             <button
               onClick={() => window.electronAPI?.windowClose?.()}
-              className="w-10 h-8 flex items-center justify-center text-gray-300 hover:text-white hover:bg-red-600 rounded"
+              className="w-9 h-8 flex items-center justify-center text-gray-300 hover:text-white hover:bg-red-600 rounded"
               title="Close"
             >
               <X size={16} />
@@ -2231,7 +2229,7 @@ function App() {
                     <div className="min-w-0">
                       <div className="flex items-center gap-2 text-[11px] font-black uppercase tracking-widest text-amber-300">
                         <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-ping" />
-                        Autopilot Â· Program {Math.min(autoQueueIndex + 1, autoQueueIds.length)} of {autoQueueIds.length}
+                        Autopilot · Program {Math.min(autoQueueIndex + 1, autoQueueIds.length)} of {autoQueueIds.length}
                       </div>
                       <div className="mt-0.5 truncate text-sm font-bold text-white">
                         {autoTransition
@@ -2544,7 +2542,7 @@ function App() {
                     <div>
                       <div className="text-white font-medium">{entry.programName}</div>
                       <div className="text-gray-400 text-sm">
-                        {entry.duration} min â€¢ {new Date(entry.timestamp).toLocaleString()}
+                        {entry.duration} min • {new Date(entry.timestamp).toLocaleString()}
                       </div>
                     </div>
                   <button
@@ -2576,6 +2574,7 @@ function App() {
         <div className={`h-full min-h-0 ${activeTab === 'cameras' ? 'block' : 'hidden'}`}>
           <RemoteCameraMixer
             active={activeTab === 'cameras'}
+            hasAudience={remoteClients>0||Object.values(displayOutputState?.outputs||{}).some(output=>output.status==='live'||output.status==='opening')}
             onUnreadChange={setUnreadCameraCount}
             onOpenDisplaySettings={() => setShowDisplaySettings(true)}
             scheduledVideoTargetLabel={scheduledVideoTarget?.label || 'No external Bible/Songs display'}
@@ -2681,7 +2680,7 @@ function App() {
           {appUpdate.status === 'available' && appUpdate.releaseNotes && <p className="mt-2 max-h-24 overflow-y-auto whitespace-pre-wrap text-xs leading-relaxed text-gray-300">{appUpdate.releaseNotes}</p>}
           {appUpdate.status === 'downloading' && <div className="mt-3 h-1.5 overflow-hidden bg-gray-800"><div className="h-full bg-cyan-400 transition-[width]" style={{ width: `${appUpdate.percent ?? 0}%` }} /></div>}
           <div className="mt-3 flex items-center justify-between gap-3">
-            <span className="text-[11px] text-gray-500">Installed: {appVersion}{appUpdate.status === 'downloading' && appUpdate.percent !== undefined ? ` Â· ${appUpdate.percent}%` : ''}</span>
+            <span className="text-[11px] text-gray-500">Installed: {appVersion}{appUpdate.status === 'downloading' && appUpdate.percent !== undefined ? ` · ${appUpdate.percent}%` : ''}</span>
             {appUpdate.status === 'available' && appUpdate.installMode === 'manual' && <button type="button" onClick={() => void window.electronAPI?.openAppUpdateRelease?.()} className="min-h-10 bg-cyan-700 px-4 text-sm font-bold text-white hover:bg-cyan-600">Open release</button>}
             {appUpdate.status === 'available' && appUpdate.installMode !== 'manual' && <button type="button" onClick={downloadUpdate} className="min-h-10 bg-cyan-700 px-4 text-sm font-bold text-white hover:bg-cyan-600">Download update</button>}
             {appUpdate.status === 'downloaded' && <button type="button" onClick={() => void window.electronAPI?.installAppUpdate?.()} className="min-h-10 bg-emerald-700 px-4 text-sm font-bold text-white hover:bg-emerald-600">Restart to install</button>}

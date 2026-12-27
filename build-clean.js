@@ -11,16 +11,7 @@ function removePath(targetPath, label) {
 function cleanUnpackedDir(unpackedPath) {
   if (!fs.existsSync(unpackedPath) || !fs.statSync(unpackedPath).isDirectory()) return;
 
-  removePath(path.join(unpackedPath, 'locales'), `language packs from ${path.basename(unpackedPath)}`);
-  removePath(path.join(unpackedPath, 'resources', 'public'), `duplicate public resources from ${path.basename(unpackedPath)}`);
-
-  for (const file of ['chrome_100_percent.pak', 'chrome_200_percent.pak']) {
-    const filePath = path.join(unpackedPath, file);
-    if (fs.existsSync(filePath)) {
-      fs.rmSync(filePath, { force: true });
-      console.log(`Removed ${file} from ${path.basename(unpackedPath)}`);
-    }
-  }
+  console.log('Preserved Electron runtime resources in ' + path.basename(unpackedPath));
 }
 
 // Remove bulky/unnecessary files from Windows electron-builder outputs.

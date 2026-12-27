@@ -458,3 +458,43 @@ input.range-knob::-moz-range-track {
 .display-settings-shell button:disabled { cursor: not-allowed; }
 .display-settings-shell { color: #e2e8f0; color-scheme: dark; }
 .display-settings-shell .ds-section-in { animation: none; }
+
+.app-titlebar {
+  -webkit-app-region: drag;
+}
+
+.app-titlebar button,
+.app-titlebar a,
+.app-titlebar input,
+.app-titlebar select,
+.operator-dialog {
+  -webkit-app-region: no-drag;
+}
+
+.mediaguy-action-dialog {
+  -webkit-app-region: no-drag;
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  width: min(30rem, calc(100vw - 2rem));
+  max-height: calc(100dvh - 2rem);
+  overflow: auto;
+  padding: 0;
+  color: #f1f5f9;
+  background: #111827;
+  border: 1px solid #475569;
+  border-radius: 12px;
+  box-shadow: 0 20px 55px #0008;
+}
+.mediaguy-action-dialog::backdrop { background: #020617b8; }
+.mediaguy-action-body { padding: 20px; }
+.mediaguy-action-body h2 { font-size: 17px; font-weight: 700; }
+.mediaguy-action-body p { margin-top: 12px; color: #cbd5e1; line-height: 1.6; font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.mediaguy-action-body textarea { width: 100%; min-height: 100px; margin-top: 12px; padding: 10px; background: #020617; border: 1px solid #64748b; border-radius: 6px; }
+.mediaguy-action-footer { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 24px; }
+.mediaguy-action-footer button { min-height: 40px; padding: 8px 18px; font-size: 13px; font-weight: 600; border: 1px solid #64748b; border-radius: 6px; background: #1e293b; }
+.mediaguy-action-footer .mediaguy-action-accept { background: #0e7490; border-color: #22d3ee; color: white; }
+.mediaguy-action-footer button:hover { filter: brightness(1.2); }
+.mediaguy-action-footer button:focus-visible { outline: 2px solid #67e8f9; outline-offset: 3px; }
+
+.mediaguy-action-footer .mediaguy-action-danger { background: #b91c1c; border-color: #ef4444; }

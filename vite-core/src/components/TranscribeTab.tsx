@@ -1,3 +1,7 @@
+import { AiProviderModels, type DirectProvider } from './AiProviderModels';
+import { OpenRouterSettings } from './OpenRouterSettings';
+import { readOpenRouterSelection, OPENROUTER_SELECTION_KEY, type OpenRouterSelection } from './openrouterPreferences';
+import { confirmAction, promptAction } from './actionDialog';
 import { SocialPlanner } from './SocialPlanner';
 import { TranscriptTools } from './TranscriptTools';
 import React, { useEffect, useRef, useState } from 'react';
@@ -341,6 +345,7 @@ const AiSetupNotice: React.FC<{ message: string; onOpenSettings: () => void }> =
               ? 'This optional feature needs an AI provider. Choose one in AI settings, then add its token or API key. Open Help for simple setup instructions.'
               : 'Check your internet connection and AI provider settings, then try again.'}
           </p>
+          <p className="mt-2 break-words text-xs leading-relaxed text-amber-100">{message}</p>
           <div className="mt-3 flex flex-wrap gap-2">
             <button type="button" onClick={onOpenSettings} className="inline-flex h-8 items-center gap-1.5 rounded bg-amber-300 px-2.5 text-[10px] font-bold text-slate-950 hover:bg-amber-200">
               <Settings2 size={12} /> Open AI settings
@@ -420,13 +425,31 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
   const [graphicFormat,setGraphicFormat]=useState<'feed'|'story'>('feed');
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [activeSettingsTab, setActiveSettingsTab] = useState<'ai' | 'meta' | 'branding' | 'general' | 'shortcuts'>('ai');
-  const [aiProvider, setAiProvider] = useState<'copilot' | 'gemini' | 'openai' | 'openrouter'>('copilot');
-  const [geminiApiKey, setGeminiApiKey] = useState(() => localStorage.getItem('geminiApiKey') || '');
-  const [openaiApiKey, setOpenaiApiKey] = useState(() => localStorage.getItem('openaiApiKey') || '');
-  const [openrouterApiKey, setOpenrouterApiKey] = useState(() => localStorage.getItem('openrouterApiKey') || '');
-  const [geminiModel, setGeminiModel] = useState(() => localStorage.getItem('geminiModel') || 'gemini-1.5-flash');
-  const [openaiModel, setOpenaiModel] = useState(() => localStorage.getItem('openaiModel') || 'gpt-4o-mini');
-  const [openrouterModel, setOpenrouterModel] = useState(() => localStorage.getItem('openrouterModel') || 'anthropic/claude-3.5-sonnet');
+  const [aiProvider, setAiProvider] = useState<'copilot' | 'gemini' | 'openai' | 'openrouter'>(() => {
+    const saved = localStorage.getItem('aiProviderPreference');
+    return saved === 'gemini' || saved === 'openai' || saved === 'openrouter' ? saved : 'copilot';
+  });
+  const [openrouterSelection, setOpenrouterSelection] = useState(readOpenRouterSelection);
+  const [analysisModel, setAnalysisModel] = useState('');
+  const analysisBusy = useRef(false);
+  const changeOpenRouterSelection = (selection: OpenRouterSelection) => {
+    localStorage.setItem(OPENROUTER_SELECTION_KEY, JSON.stringify(selection));
+    setOpenrouterSelection(selection);
+  };
+  const [directModels, setDirectModels] = useState<Record<DirectProvider, string>>(() => ({
+    gemini: localStorage.getItem('geminiModel') || '',
+    openai: localStorage.getItem('openaiModel') || '',
+    copilot: localStorage.getItem('copilotModel') || '',
+  }));
+  const changeDirectModel = (provider: DirectProvider, model: string) => {
+    localStorage.setItem(provider + 'Model', model);
+    setDirectModels(previous => ({ ...previous, [provider]: model }));
+  };
+  const refreshCredentialStatus = () => {
+    void window.electronAPI?.getAiProviderStatus?.().then(status => {
+      if (status) { setTokenConfigured(status.copilot); setSecureStorageAvailable(status.encryptionAvailable); }
+    }).catch(() => undefined);
+  };
   const [customVocabulary, setCustomVocabulary] = useState(() => localStorage.getItem('customVocabulary') || '');
   const [speakerSegments, setSpeakerSegments] = useState<Array<{ speaker: string; text: string; startTime: number; endTime: number }>>([]);
   const [showTimestamps, setShowTimestamps] = useState(() => localStorage.getItem('showTimestamps') === 'true');
@@ -626,6 +649,13 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
         if (result) {
           setTokenConfigured(result.copilot);
           setSecureStorageAvailable(result.encryptionAvailable);
+          if (!localStorage.getItem('aiProviderPreference')) {
+            const configured = (['copilot','gemini','openai','openrouter'] as const).find(provider=>result[provider]);
+            if (configured) {
+              localStorage.setItem('aiProviderPreference', configured);
+              setAiProvider(configured);
+            }
+          }
         }
       })
       .catch(() => undefined);
@@ -751,11 +781,23 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
   }, []);
 
   useEffect(() => {
-    const entries = [['geminiApiKey', window.electronAPI?.saveGeminiKey], ['openaiApiKey', window.electronAPI?.saveOpenAIKey], ['openrouterApiKey', window.electronAPI?.saveOpenRouterKey]] as const;
-    for (const [key, save] of entries) {
-      const legacy = localStorage.getItem(key);
-      if (legacy && save) void save(legacy).then(result => { if (result.ok) localStorage.removeItem(key); }).catch(() => undefined);
-    }
+    const entries = [['gemini', 'geminiApiKey', window.electronAPI?.saveGeminiKey], ['openai', 'openaiApiKey', window.electronAPI?.saveOpenAIKey], ['openrouter', 'openrouterApiKey', window.electronAPI?.saveOpenRouterKey]] as const;
+    void (async () => {
+      const status = await window.electronAPI?.getAiProviderStatus?.();
+      for (const [provider, key, save] of entries) {
+        const legacy = localStorage.getItem(key);
+        if (!legacy || !save) continue;
+        if (status?.[provider]) { localStorage.removeItem(key); continue; }
+        const result = await save(legacy);
+        if (result.ok) {
+          localStorage.removeItem(key);
+          if (!localStorage.getItem('aiProviderPreference')) {
+            localStorage.setItem('aiProviderPreference', provider);
+            setAiProvider(provider);
+          }
+        }
+      }
+    })().catch(() => undefined);
   }, []);
   const meterVisibleRef = useRef(visible);
   meterVisibleRef.current = visible;
@@ -978,6 +1020,7 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
     setUserScrolledUp(false);
     setTranscriptCopyStatus('idle');
     setAnalysis('');
+    setAnalysisModel('');
     setAnalysisError('');
     setSocialGraphics([]);
     setSelectedGraphicDay(null);
@@ -1074,23 +1117,33 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
   };
 
   const analyzeTranscript = async () => {
-    if (!transcript.trim()) return;
+    if (!transcript.trim() || analysisBusy.current) return;
+    analysisBusy.current = true;
     setIsAnalyzing(true);
     setAnalysisError('');
-    setAnalysis('');
-    setSocialGraphics([]);
-    setSelectedGraphicDay(null);
     try {
-      const result: { text: string; provider?: string } | undefined = await window.electronAPI?.analyzeChurchTranscript?.({ transcript });
+      let allowPaidOpenRouter = false;
+      if (aiProvider === 'openrouter' && openrouterSelection.billing === 'paid') {
+        allowPaidOpenRouter = await confirmAction('This OpenRouter model may use paid credits. Generate the plan with ' + openrouterSelection.id + '?', { title: 'Confirm paid AI usage', confirmLabel: 'Generate plan' });
+        if (!allowPaidOpenRouter) return;
+      }
+      if (aiProvider !== 'openrouter' && !directModels[aiProvider]) {
+        setActiveSettingsTab('ai');
+        setShowSettingsModal(true);
+        throw new Error('Choose an available model in AI settings before generating.');
+      }
+      const result = await window.electronAPI?.analyzeChurchTranscript?.({ transcript, provider: aiProvider, model: aiProvider === 'openrouter' ? undefined : directModels[aiProvider], openrouterModel: openrouterSelection.id, allowPaidOpenRouter });
       if (!result?.text) throw new Error('The analysis did not return any content.');
       setAnalysis(result.text);
+      setAnalysisModel(result.model || '');
+      setSocialGraphics([]);
+      setSelectedGraphicDay(null);
+      setPreviewGraphic(null);
       setWorkspaceTab("social");
-      if (result.provider) {
-        console.log(`[AI] Analysis completed using ${result.provider}`);
-      }
     } catch (cause) {
       setAnalysisError(cause instanceof Error ? cause.message : 'Analysis failed. Check your AI provider settings and internet connection.');
     } finally {
+      analysisBusy.current = false;
       setIsAnalyzing(false);
     }
   };
@@ -1220,46 +1273,6 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
   useEffect(() => {
     for (const key of ['metaAppSecret','metaPageToken','metaUserToken','metaIgToken']) localStorage.removeItem(key);
   }, []);
-  // --- AI Provider Key Handlers ---
-  const saveGeminiKey = async (key: string) => {
-    setGeminiApiKey(key);
-    
-    try {
-      if (!key.trim()) return;
-      const result = await window.electronAPI?.saveGeminiKey?.(key);
-      if (!result?.ok) throw new Error(result?.error || 'Secure storage unavailable');
-      localStorage.removeItem('geminiApiKey');
-    } catch (e) {
-      console.error('Failed to save Gemini key:', e);
-    }
-  };
-
-  const saveOpenAIKey = async (key: string) => {
-    setOpenaiApiKey(key);
-    
-    try {
-      if (!key.trim()) return;
-      const result = await window.electronAPI?.saveOpenAIKey?.(key);
-      if (!result?.ok) throw new Error(result?.error || 'Secure storage unavailable');
-      localStorage.removeItem('openaiApiKey');
-    } catch (e) {
-      console.error('Failed to save OpenAI key:', e);
-    }
-  };
-
-  const saveOpenRouterKey = async (key: string) => {
-    setOpenrouterApiKey(key);
-    
-    try {
-      if (!key.trim()) return;
-      const result = await window.electronAPI?.saveOpenRouterKey?.(key);
-      if (!result?.ok) throw new Error(result?.error || 'Secure storage unavailable');
-      localStorage.removeItem('openrouterApiKey');
-    } catch (e) {
-      console.error('Failed to save OpenRouter key:', e);
-    }
-  };
-
   // --- Prompt Template Handlers ---
   const savePromptTemplate = async (template: { name: string; prompt: string; isDefault?: boolean; id?: string }) => {
     try {
@@ -1475,7 +1488,7 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
       </aside>}
 
       <section className={embedded ? 'flex h-full min-h-0 flex-col overflow-hidden' : 'flex min-h-[68vh] flex-col overflow-hidden border border-slate-700 bg-[#090d13] lg:min-h-[calc(100vh-7rem)]'}>
-        <header className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 bg-[#111a26] px-3 py-2.5 sm:px-4">
+        <header className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-[#111a26] px-3 py-2.5 sm:px-4">
           <div className="min-w-0">
             <div className="flex items-center gap-2 text-base font-semibold text-slate-100"><span className={`h-2 w-2 rounded-full ${isListening ? 'animate-pulse bg-emerald-400' : 'bg-slate-600'}`} />{isListening ? 'Transcription live' : 'Transcript'}</div>
             <span className="mt-1 block text-[10px] text-slate-500">{transcript.trim() ? `${transcript.trim().split(/\s+/).length.toLocaleString()} words` : 'Editable transcript'} · {transcriptSaveError ? 'Local save unavailable' : 'Saved on this device'}</span>
@@ -1498,6 +1511,7 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
               {isListening || isPreparing ? <Square size={12} /> : <Mic size={13} />}
               {isPreparing ? 'Cancel connection' : isListening ? 'Stop transcription' : internetStatus === 'online' ? 'Start transcription' : 'Internet required'}
             </button>
+            <button type="button" onClick={async()=>{if(await confirmAction("Clear the current transcript and social draft? Save or archive them first if you need them."))clearTranscript();}} disabled={!transcript && !interim && !analysis && transcriptChunks.length === 0 && speakerSegments.length === 0 && !searchQuery && !detectedBibleReference && !analysisError && !graphicError} title="Clear transcript, saved copy, and transcript analysis" aria-label="Clear transcript" className="inline-flex h-10 rounded-md items-center justify-center gap-1.5 border border-red-900/70 px-3 text-xs font-semibold text-red-200 hover:bg-red-950/60 hover:text-white disabled:opacity-30"><X size={14} /> Clear</button>
             {isListening && !embedded && (
               <label className="inline-flex h-10 rounded-md items-center gap-1.5 rounded border border-slate-700 bg-slate-950 px-2 text-[10px] text-slate-300" title="Adjust the peak input sensitivity shown by the microphone meter">
                 <Volume2 size={12} /> Peak
@@ -1514,10 +1528,18 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
 
         {embedded && (
           <div className="shrink-0 border-b border-slate-800 bg-slate-950/60 px-3 py-1.5">
-            <div className="flex min-w-0 items-center gap-2">
-              <span className="flex min-w-0 flex-1 items-center gap-1.5 text-[10px] text-slate-400" title={inputLabel}>
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <label className="flex h-8 min-w-[8rem] max-w-[16rem] flex-1 items-center gap-1.5 rounded-md border border-slate-700 bg-slate-950 px-2 text-[10px] text-slate-400">
+                <Mic size={12} className="shrink-0" />
+                <select value={selectedDeviceId} onChange={event => setSelectedDeviceId(event.target.value)} disabled={isListening || isPreparing} aria-label="Microphone source" className="min-w-0 flex-1 bg-slate-950 text-[10px] font-semibold text-slate-200 outline-none disabled:opacity-50">
+                  <option className="bg-slate-950 text-white" value="">System default microphone</option>
+                  {devices.map((device, index) => <option className="bg-slate-950 text-white" key={device.deviceId || index} value={device.deviceId}>{device.label || `Microphone ${index + 1}`}</option>)}
+                </select>
+              </label>
+
+              <span className="flex min-w-0 items-center gap-1.5 text-[10px] text-slate-400" title={inputLabel}>
                 <Mic size={12} className={`shrink-0 ${isListening ? 'text-emerald-300' : 'text-slate-500'}`} />
-                <span className="max-w-40 truncate">{inputLabel}</span>
+                <span className="max-w-28 truncate">{inputLabel}</span>
                 <span className="shrink-0 font-mono">{inputDb} dB</span>
               </span>
               <div className="flex h-2 w-24 shrink-0 gap-0.5" role="meter" aria-label="Microphone input level" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(inputLevel * 100)}>
@@ -1528,7 +1550,7 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
                 })}
               </div>
               {!isListening && !isPreparing && (
-                <button type="button" onClick={() => void toggleMicrophoneTest()} className="h-7 shrink-0 border border-slate-700 px-2 text-[10px] font-semibold text-slate-300 hover:bg-slate-800">
+                <button type="button" onClick={() => void toggleMicrophoneTest()} className="h-8 shrink-0 rounded-md border border-slate-700 px-2 text-[10px] font-semibold text-slate-300 hover:bg-slate-800">
                   {streamRef.current ? 'Stop mic test' : 'Test mic'}
                 </button>
               )}
@@ -1540,69 +1562,24 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
                       : 'No mic signal detected. Check the selected input and Windows microphone privacy.'}
                   </span>
                   {speechHealth === 'stalled' && (
-                    <button type="button" onClick={() => void restartSpeechRecognition('Manually reconnecting speech recognition…')} disabled={isPreparing || isRestartingRef.current} className="h-7 shrink-0 border border-amber-700 px-2 text-[10px] font-semibold text-amber-200 hover:bg-amber-950 disabled:opacity-40">
+                    <button type="button" onClick={() => void restartSpeechRecognition('Manually reconnecting speech recognition…')} disabled={isPreparing || isRestartingRef.current} className="h-8 shrink-0 rounded-md border border-amber-700 px-2 text-[10px] font-semibold text-amber-200 hover:bg-amber-950 disabled:opacity-40">
                       Reconnect
                     </button>
                   )}
                 </>
               )}
+            <HelpShortcut section="auto-detect" label="Transcription help" />
             </div>
+            {error && <p role="alert" className="mt-1 text-xs text-red-300">{error}</p>}
           </div>
         )}
 
-        {embedded && (
-          <div className="shrink-0 border-b border-slate-800 bg-slate-950/80 px-3 py-2">
-            <div className="flex min-w-0 flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={() => { setActiveSettingsTab('ai'); setShowSettingsModal(true); }}
-                aria-label="AI provider settings"
-                title={tokenConfigured ? 'Manage AI provider settings' : 'Set up AI to create sermon post drafts'}
-                className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap border border-slate-700 px-2.5 text-[11px] font-semibold text-slate-300 hover:bg-slate-800"
-              >
-                <Settings2 size={12} /> AI settings
-              </button>
-              <button
-                type="button"
-                onClick={() => void analyzeTranscript()}
-                disabled={!transcript.trim() || isAnalyzing}
-                className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap bg-emerald-800 px-2.5 text-[11px] font-bold text-white hover:bg-emerald-700 disabled:opacity-40"
-              >
-                {isAnalyzing ? <Loader2 size={12} className="animate-spin" /> : <Sparkles size={12} />} {isAnalyzing ? 'Analyzing…' : 'Generate weekly plan'}
-              </button>
-              <HelpShortcut section="auto-detect" label="Auto Detect and AI setup help" />
-              <label className="ml-auto flex h-8 min-w-[7rem] max-w-[13rem] flex-1 basis-52 items-center gap-1.5 border border-slate-700 bg-slate-950 px-2 text-[10px] text-slate-400">
-                <Mic size={12} className="shrink-0" />
-                <select value={selectedDeviceId} onChange={event => setSelectedDeviceId(event.target.value)} disabled={isListening} aria-label="Microphone source" className="min-w-0 flex-1 bg-slate-950 text-[10px] font-semibold text-slate-200 outline-none disabled:opacity-50">
-                  <option className="bg-slate-950 text-white" value="">System default microphone</option>
-                  {devices.map((device, index) => <option className="bg-slate-950 text-white" key={device.deviceId || index} value={device.deviceId}>{device.label || `Microphone ${index + 1}`}</option>)}
-                </select>
-              </label>
-            </div>
-            {analysisError && <div className="mt-2"><AiSetupNotice message={analysisError} onOpenSettings={() => {
-              setActiveSettingsTab('ai');
-              setShowSettingsModal(true);
-            }} /></div>}
-          </div>
-        )}
-
-        <nav className="flex shrink-0 gap-1 border-b border-slate-700 bg-slate-900 p-2" aria-label="Transcript workspace">{(['transcript','social'] as const).map(tab=><button key={tab} aria-pressed={workspaceTab===tab} onClick={()=>setWorkspaceTab(tab)} className={`flex-1 rounded-md px-3 py-2.5 text-sm font-semibold ${workspaceTab===tab?'bg-cyan-800 text-white':'text-slate-400 hover:bg-slate-800'}`}>{tab==='transcript'?'Transcript':'Social studio'}</button>)}</nav>
-        {workspaceTab==='transcript' && <div className="flex flex-wrap gap-2 border-b border-slate-800 bg-slate-950 px-4 py-2">            <button type="button" onClick={() => setShowTimestamps(v => {localStorage.setItem("showTimestamps",String(!v));return !v;})} aria-pressed={showTimestamps} title={showTimestamps ? 'Hide segment timestamps' : 'Show segment timestamps'} className={`inline-flex h-7 items-center justify-center gap-1 px-2 text-[10px] font-semibold transition-colors ${showTimestamps ? 'bg-cyan-900 text-cyan-100 border border-cyan-700' : 'bg-slate-800 text-slate-300 hover:bg-slate-700 border border-slate-700'}`}>
-              <Clock size={11} /> Timestamps
-            </button>
-            <button type="button" onClick={() => void copyTranscript()} disabled={!transcript} title="Copy transcript to clipboard" aria-label="Copy transcript" className="inline-flex h-8 items-center justify-center gap-1.5 border border-slate-700 px-2 text-xs font-semibold text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-30">
-              {transcriptCopyStatus === 'copied' ? <Check size={14} /> : transcriptCopyStatus === 'failed' ? <AlertTriangle size={14} /> : <Copy size={14} />}
-              {transcriptCopyStatus === 'copied' ? 'Copied' : transcriptCopyStatus === 'failed' ? 'Copy failed' : 'Copy'}
-            </button>
-            <button type="button" onClick={downloadTranscript} disabled={!transcript} title="Download transcript" aria-label="Download transcript" className="inline-flex h-8 items-center justify-center gap-1.5 border border-slate-700 px-2 text-xs font-semibold text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-30"><Download size={14} /> Download</button>
-            <button type="button" onClick={()=>{if(window.confirm("Clear the current transcript and social draft? Save or archive them first if you need them."))clearTranscript();}} disabled={!transcript && !interim && !analysis && transcriptChunks.length === 0 && speakerSegments.length === 0 && !searchQuery && !detectedBibleReference && !analysisError && !graphicError} title="Clear transcript, saved copy, and transcript analysis" aria-label="Clear transcript" className="inline-flex h-8 items-center justify-center gap-1.5 border border-red-900/70 px-2 text-xs font-semibold text-red-200 hover:bg-red-950/60 hover:text-white disabled:opacity-30"><X size={14} /> Clear transcript</button>
-</div>}
-        <div className={workspaceTab==='transcript'?'flex min-h-0 flex-1 flex-col overflow-y-auto p-4':'hidden'} aria-label="Transcription output" onScroll={event => {
-            const target = event.currentTarget;
-            const isAtBottom = target.scrollHeight - target.scrollTop - target.clientHeight < 50;
-            setUserScrolledUp(!isAtBottom);
-          }}>
-          <div className="mb-2 flex shrink-0 items-center gap-2 border border-slate-700 bg-[#111a26] px-2.5 py-1.5">
+        <nav className="flex shrink-0 flex-wrap items-center gap-1 border-b border-slate-700 bg-slate-900 px-3 py-1.5" aria-label="Transcript workspace">
+          {(['transcript','social'] as const).map(tab=><button key={tab} aria-pressed={workspaceTab===tab} onClick={()=>setWorkspaceTab(tab)} className={`rounded-md px-3 py-2 text-xs font-semibold ${workspaceTab===tab?'bg-cyan-800 text-white':'text-slate-400 hover:bg-slate-800'}`}>{tab==='transcript'?'Transcript':'Social studio'}</button>)}
+          {workspaceTab==='transcript' && <label className="ml-auto flex cursor-pointer items-center gap-2 rounded-md px-2 py-1 text-xs font-semibold text-slate-300" title="Display live speech captions on the audience screen"><input type="checkbox" className="accent-cyan-500" checked={showLiveCaptions} onChange={event=>setShowLiveCaptions(event.target.checked)}/> Live captions</label>}
+        </nav>
+        <div className={workspaceTab==='transcript'?'flex shrink-0 flex-wrap items-center gap-1.5 border-b border-slate-800 bg-slate-950 px-3 py-2':'hidden'}>
+          <div className="flex h-9 min-w-[11rem] flex-[1_1_12rem] items-center gap-1 rounded-md border border-slate-700 bg-[#111a26] px-2.5 py-1.5">
             <Search size={15} className="text-gray-400 shrink-0" />
             <input
               type="text"
@@ -1614,8 +1591,8 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
                   navigateTranscriptMatch(event.shiftKey ? -1 : 1);
                 }
               }}
-              placeholder="Search transcript for keywords, topics or scriptures..."
-              className="w-full bg-transparent text-xs text-white outline-none placeholder:text-slate-500 font-medium"
+              placeholder="Search transcript…"
+              className="min-w-0 w-full bg-transparent text-xs text-white outline-none placeholder:text-slate-500 font-medium"
             />
             {normalizedSearch && <span className="shrink-0 text-[11px] tabular-nums text-gray-400">{transcriptMatches.length ? `${searchMatchIndex + 1}/${transcriptMatches.length}` : 'No matches'}</span>}
             <button type="button" onClick={() => navigateTranscriptMatch(-1)} disabled={!transcriptMatches.length} title="Previous match (Shift+Enter)" aria-label="Previous transcript match" className="flex h-7 w-7 shrink-0 items-center justify-center text-gray-400 hover:bg-gray-800 hover:text-white disabled:opacity-30"><ArrowUp size={14} /></button>
@@ -1626,8 +1603,22 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
               </button>
             )}
           </div>
+            <button type="button" onClick={() => setShowTimestamps(v => {localStorage.setItem("showTimestamps",String(!v));return !v;})} aria-pressed={showTimestamps} title={showTimestamps ? 'Hide segment timestamps' : 'Show segment timestamps'} className={`inline-flex h-9 rounded-md items-center justify-center gap-1 px-2 text-xs font-semibold transition-colors ${showTimestamps ? 'bg-cyan-900 text-cyan-100 border border-cyan-700' : 'bg-slate-800 text-slate-300 hover:bg-slate-700 border border-slate-700'}`}>
+              <Clock size={11} /> Timestamps
+            </button>
+            <button type="button" onClick={() => void copyTranscript()} disabled={!transcript} title="Copy transcript to clipboard" aria-label="Copy transcript" className="inline-flex h-9 rounded-md items-center justify-center gap-1.5 border border-slate-700 px-2 text-xs font-semibold text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-30">
+              {transcriptCopyStatus === 'copied' ? <Check size={14} /> : transcriptCopyStatus === 'failed' ? <AlertTriangle size={14} /> : <Copy size={14} />}
+              {transcriptCopyStatus === 'copied' ? 'Copied' : transcriptCopyStatus === 'failed' ? 'Copy failed' : 'Copy'}
+            </button>
+            <button type="button" onClick={downloadTranscript} disabled={!transcript} title="Download transcript" aria-label="Download transcript" className="inline-flex h-9 rounded-md items-center justify-center gap-1.5 border border-slate-700 px-2 text-xs font-semibold text-slate-300 hover:bg-slate-800 hover:text-white disabled:opacity-30"><Download size={14} /> Download</button>
+          <TranscriptTools transcript={transcript} segments={speakerSegments} listening={isListening || isPreparing} onRestore={(text, segments) => { updateTranscript(text); setSpeakerSegments(segments); }} />
+        </div>
+        <div className={workspaceTab==='transcript'?'flex min-h-0 flex-1 flex-col overflow-y-auto p-4':'hidden'} aria-label="Transcription output" onScroll={event => {
+            const target = event.currentTarget;
+            const isAtBottom = target.scrollHeight - target.scrollTop - target.clientHeight < 50;
+            setUserScrolledUp(!isAtBottom);
+          }}>
           {showTimestamps && speakerSegments.length > 0 && <div className="mb-2 flex items-center justify-between gap-2 rounded border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-slate-300"><span>Timestamp view · estimated speech times</span><button onClick={()=>{setShowTimestamps(false);localStorage.setItem('showTimestamps','false');}} className="rounded bg-slate-700 px-3 py-1.5 font-semibold">Edit transcript</button></div>}
-          <TranscriptTools transcript={transcript} segments={speakerSegments} listening={isListening} captions={showLiveCaptions} onCaptions={setShowLiveCaptions} onRestore={(text, segments) => { updateTranscript(text); setSpeakerSegments(segments); }} />
           {isListening && (
             <div role="status" aria-live="polite" className="mb-2 flex shrink-0 items-start gap-2 border border-emerald-900/70 bg-emerald-950/25 px-3 py-2">
               <span className="mt-1.5 h-2 w-2 shrink-0 rounded-full bg-emerald-400" />
@@ -1659,7 +1650,13 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
         </div>
 
         <div className={workspaceTab==='social'?'min-h-0 flex-1 overflow-y-auto':'hidden'}>
-        {!analysis && <section className="m-4 space-y-3 rounded-xl border border-slate-700 bg-slate-900 p-5"><h3 className="text-lg font-bold">Create a week of posts</h3><p className="text-sm text-slate-300">Turn your sermon into seven daily graphics and captions. Review the plan before sharing.</p><button disabled={!transcript.trim()||isAnalyzing} onClick={()=>void analyzeTranscript()} className="rounded-md bg-cyan-800 px-4 py-2 text-sm font-semibold text-white disabled:opacity-40">{isAnalyzing?'Generating…':'Generate weekly plan'}</button><button onClick={()=>{setActiveSettingsTab('ai');setShowSettingsModal(true);}} className="ml-2 rounded-md border border-slate-600 px-3 py-2 text-sm">AI settings</button>{analysisError&&<p className="text-sm text-amber-200">{analysisError}</p>}</section>}
+        <section className="flex flex-wrap items-center gap-2 border-b border-slate-700 bg-slate-900 p-3">
+          <button disabled={!transcript.trim()||isAnalyzing} onClick={()=>void analyzeTranscript()} className="inline-flex h-9 items-center gap-2 rounded-md bg-emerald-800 px-3 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-40">{isAnalyzing?<Loader2 size={14} className="animate-spin"/>:<Sparkles size={14}/>} {isAnalyzing?'Generating…':analysis?'Regenerate weekly plan':'Generate weekly plan'}</button>
+          <button onClick={()=>{setActiveSettingsTab('ai');setShowSettingsModal(true);}} title={tokenConfigured?'Manage AI provider settings':'Set up AI to create sermon post drafts'} className="inline-flex h-9 items-center gap-2 rounded-md border border-slate-600 px-3 text-xs"><Settings2 size={14}/> AI settings</button>
+          <HelpShortcut section="auto-detect" label="AI setup help" />
+        </section>
+        {analysisError && <div className="p-3"><AiSetupNotice message={analysisError} onOpenSettings={()=>{setActiveSettingsTab('ai');setShowSettingsModal(true);}} /></div>}
+        {!analysis && <section className="m-4 rounded-xl border border-slate-700 bg-slate-900 p-5"><h3 className="text-lg font-bold">Create a week of posts</h3><p className="mt-2 text-sm text-slate-300">{transcript.trim()?'Generate seven daily graphics and captions from your sermon. Review the plan before sharing.':'Record or paste a sermon transcript first, then generate your weekly plan.'}</p></section>}
         {analysis && (
           <section className="border-t border-gray-700 bg-gray-900/70">
             <header className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-800 px-4 py-3">
@@ -1668,6 +1665,7 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
                 Draft social plan
               </button>
               <div className="flex flex-wrap items-center justify-end gap-2">
+                {analysisModel && <span title={analysisModel} className="max-w-52 truncate text-xs text-slate-400">Model: {analysisModel}</span>}
                 {copyStatus !== 'idle' && <span role="status" className={`text-xs ${copyStatus === 'copied' ? 'text-emerald-300' : 'text-red-300'}`}>{copyStatus === 'copied' ? 'Plan copied' : 'Could not copy plan'}</span>}
                 <button type="button" onClick={() => void makeSocialPosts()} disabled={isGeneratingGraphics} className="inline-flex min-w-44 items-center justify-center gap-2 bg-emerald-800 px-3 py-2 text-xs font-bold text-white transition-colors hover:bg-emerald-700 disabled:cursor-wait disabled:opacity-70">
                   {isGeneratingGraphics ? <Loader2 size={14} className="animate-spin" /> : <ImagePlus size={14} />}
@@ -1851,93 +1849,19 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
                   <div className="space-y-3">
                     <label className="block space-y-1 text-sm font-semibold text-slate-300">
                       AI Provider
-                      <select value={aiProvider} onChange={event => setAiProvider(event.target.value as typeof aiProvider)} className="mt-1 w-full border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white focus:border-cyan-500 focus:outline-none">
-                        <option value="copilot">GitHub Copilot (free with GitHub account)</option>
+                      <select value={aiProvider} onChange={event => { const provider = event.target.value as typeof aiProvider; setAiProvider(provider); localStorage.setItem('aiProviderPreference', provider); }} className="mt-1 w-full border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white focus:border-cyan-500 focus:outline-none">
+                        <option value="copilot">GitHub Copilot (uses your Copilot plan)</option>
                         <option value="gemini">Google Gemini (free tier available)</option>
                         <option value="openai">OpenAI (requires API key)</option>
-                        <option value="openrouter">OpenRouter (access to 100+ models)</option>
+                        <option value="openrouter">OpenRouter (AutoFree and manual models)</option>
                       </select>
                     </label>
                     <p className="text-[11px] text-slate-400">Select your preferred AI provider for transcript analysis and content generation.</p>
 
-                    {aiProvider === 'copilot' && (
-                      <div className="space-y-3 border border-slate-700 bg-slate-900/50 p-3 rounded">
-                        <h4 className="font-semibold text-white">GitHub Copilot</h4>
-                        <p className="text-sm text-slate-400">Uses your GitHub Copilot subscription. No separate API key needed.</p>
-                        <label className="block space-y-1 text-sm font-semibold text-slate-300">
-                          GitHub token with Copilot access
-                          <input value={token} onChange={event => setToken(event.target.value)} type="password" autoComplete="new-password" placeholder={tokenConfigured ? 'Token saved securely; enter a new one to replace' : 'Paste token here'} className="mt-1 w-full border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-white placeholder:text-slate-600" />
-                        </label>
-                        <p className="text-[11px] text-slate-400">Create a GitHub personal access token with Copilot access at <a href="https://github.com/settings/tokens" target="_blank" rel="noopener" className="text-cyan-300 hover:underline">github.com/settings/tokens</a>.</p>
-                        {!secureStorageAvailable && <div className="flex items-start gap-2 border-l-2 border-amber-500 bg-amber-500/10 p-2 text-[10px] text-amber-100"><AlertTriangle size={12} className="shrink-0" />OS-encrypted storage unavailable. Update the app for secure token storage.</div>}
-                        {analysisError && <p className="text-[11px] text-red-300">{analysisError}</p>}
-                        <div className="flex justify-end gap-2">
-                          {tokenConfigured && <button type="button" onClick={() => void clearToken()} className="border border-red-900 px-3 py-1.5 text-xs font-semibold text-red-300 hover:bg-red-950">Remove saved token</button>}
-                          <button type="button" onClick={() => void saveToken()} disabled={!token.trim() || !secureStorageAvailable} className="bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-600 disabled:opacity-40">Save securely</button>
-                        </div>
-                      </div>
-                    )}
+                    {aiProvider !== 'openrouter' && <AiProviderModels key={aiProvider} provider={aiProvider} selected={directModels[aiProvider]} onSelect={id=>changeDirectModel(aiProvider,id)} onCredentialChange={refreshCredentialStatus}/>}
 
-                    {aiProvider === 'gemini' && (
-                      <div className="space-y-3 border border-slate-700 bg-slate-900/50 p-3 rounded">
-                        <h4 className="font-semibold text-white">Google Gemini</h4>
-                        <p className="text-sm text-slate-400">Free tier available. Get API key at <a href="https://aistudio.google.com/app/apikey" target="_blank" rel="noopener" className="text-cyan-300 hover:underline">aistudio.google.com/app/apikey</a>.</p>
-                        <label className="block space-y-1 text-sm font-semibold text-slate-300">
-                          API Key
-                          <input value={geminiApiKey} onChange={event => { setGeminiApiKey(event.target.value); }} onBlur={event => void saveGeminiKey(event.target.value)} type="password" autoComplete="new-password" placeholder="Enter Gemini API key" className="mt-1 w-full border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-white placeholder:text-slate-600" />
-                        </label>
-                        <label className="block space-y-1 text-sm font-semibold text-slate-300">
-                          Model
-                          <select value={geminiModel} onChange={event => { setGeminiModel(event.target.value); localStorage.setItem('geminiModel', event.target.value); }} className="mt-1 w-full border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white focus:border-cyan-500 focus:outline-none">
-                            <option value="gemini-1.5-flash">Gemini 1.5 Flash (fast, free)</option>
-                            <option value="gemini-1.5-pro">Gemini 1.5 Pro (more capable)</option>
-                            <option value="gemini-1.0-pro">Gemini 1.0 Pro</option>
-                          </select>
-                        </label>
-                      </div>
-                    )}
+                    {aiProvider === 'openrouter' && <OpenRouterSettings selection={openrouterSelection} onSelection={changeOpenRouterSelection}/>}
 
-                    {aiProvider === 'openai' && (
-                      <div className="space-y-3 border border-slate-700 bg-slate-900/50 p-3 rounded">
-                        <h4 className="font-semibold text-white">OpenAI</h4>
-                        <p className="text-sm text-slate-400">Requires API key. Get one at <a href="https://platform.openai.com/api-keys" target="_blank" rel="noopener" className="text-cyan-300 hover:underline">platform.openai.com/api-keys</a>.</p>
-                        <label className="block space-y-1 text-sm font-semibold text-slate-300">
-                          API Key
-                          <input value={openaiApiKey} onChange={event => { setOpenaiApiKey(event.target.value); }} onBlur={event => void saveOpenAIKey(event.target.value)} type="password" autoComplete="new-password" placeholder="Enter OpenAI API key" className="mt-1 w-full border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-white placeholder:text-slate-600" />
-                        </label>
-                        <label className="block space-y-1 text-sm font-semibold text-slate-300">
-                          Model
-                          <select value={openaiModel} onChange={event => { setOpenaiModel(event.target.value); localStorage.setItem('openaiModel', event.target.value); }} className="mt-1 w-full border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white focus:border-cyan-500 focus:outline-none">
-                            <option value="gpt-4o-mini">GPT-4o mini (cheap, fast)</option>
-                            <option value="gpt-4o">GPT-4o (most capable)</option>
-                            <option value="gpt-4-turbo">GPT-4 Turbo</option>
-                            <option value="gpt-3.5-turbo">GPT-3.5 Turbo</option>
-                          </select>
-                        </label>
-                      </div>
-                    )}
-
-                    {aiProvider === 'openrouter' && (
-                      <div className="space-y-3 border border-slate-700 bg-slate-900/50 p-3 rounded">
-                        <h4 className="font-semibold text-white">OpenRouter</h4>
-                        <p className="text-sm text-slate-400">Access 100+ models with one key. Get one at <a href="https://openrouter.ai/keys" target="_blank" rel="noopener" className="text-cyan-300 hover:underline">openrouter.ai/keys</a>.</p>
-                        <label className="block space-y-1 text-sm font-semibold text-slate-300">
-                          API Key
-                          <input value={openrouterApiKey} onChange={event => { setOpenrouterApiKey(event.target.value); }} onBlur={event => void saveOpenRouterKey(event.target.value)} type="password" autoComplete="new-password" placeholder="Enter OpenRouter API key" className="mt-1 w-full border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-white placeholder:text-slate-600" />
-                        </label>
-                        <label className="block space-y-1 text-sm font-semibold text-slate-300">
-                          Model
-                          <select value={openrouterModel} onChange={event => { setOpenrouterModel(event.target.value); localStorage.setItem('openrouterModel', event.target.value); }} className="mt-1 w-full border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white focus:border-cyan-500 focus:outline-none">
-                            <option value="anthropic/claude-3.5-sonnet">Claude 3.5 Sonnet</option>
-                            <option value="anthropic/claude-3-haiku">Claude 3 Haiku (fast)</option>
-                            <option value="openai/gpt-4o">GPT-4o</option>
-                            <option value="google/gemini-pro-1.5">Gemini 1.5 Pro</option>
-                            <option value="meta-llama/llama-3.1-70b">Llama 3.1 70B</option>
-                            <option value="mistralai/mistral-large">Mistral Large</option>
-                          </select>
-                        </label>
-                      </div>
-                    )}
                   </div>
                 </div>
               )}
@@ -1995,10 +1919,10 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
                           </div>
                         </div>
                       ))}
-                      <button type="button" onClick={() => {
-                        const name = prompt('Template name:');
+                      <button type="button" onClick={async () => {
+                        const name = await promptAction('Template name:');
                         if (!name) return;
-                        const promptText = prompt('System prompt:');
+                        const promptText = await promptAction('System prompt:');
                         if (!promptText) return;
                         savePromptTemplate({ name, prompt: promptText, isDefault: promptTemplates.length === 0 });
                       }} className="w-full mt-2 border-2 border-dashed border-slate-700 bg-slate-900/50 px-3 py-2 text-sm text-slate-400 hover:border-cyan-500 hover:text-white transition">

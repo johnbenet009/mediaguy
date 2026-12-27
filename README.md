@@ -18,6 +18,10 @@ Auto Detect also offers an optional, cancellable Auto Project cue while transcri
 
 [![Auto Project prompt](docs/screenshots/auto-project.png)](docs/screenshots/auto-project.png)
 
+## Production workflow
+
+The 1.0.4 maintenance update adds the Studio (lower thirds, emergency visuals and system health), reusable background scenes, saved service plans and cue reports, Bible and song favorites, media filters and missing-file checks, transcript bookmarks, remote device controls, and an optional automatic camera profile. Existing 1080p/30 startup quality remains unchanged. New daily database snapshots retain the latest seven; portable workspace exports remain necessary for media and complete transfer. See the built-in Help guide and the maintenance notes for testing instructions.
+
 ## Features
 
 ### Desktop app
@@ -163,6 +167,8 @@ Contributions that improve transcription reliability and reference detection are
 For transcription changes, preserve the distinction between interim speech and finalized transcript text, avoid duplicating recognized words during reconnects, and keep the locally saved transcript intact unless the operator clears it. Add regression tests for the exact failure being fixed and verify behavior with the microphone/network conditions relevant to the change. Do not claim a recognition-accuracy improvement from code inspection alone; compare representative audio and document the test conditions. If replacing Chrome Web Speech recognition, explain the runtime, licensing, model download, and offline behavior clearly.
 
 ## Contributing
+
+I took the Bible UI/UX inspiration from @holyrics, thank you guys.
 
 Ideas, bug reports, documentation improvements, and code contributions are welcome. **Our mission is to make MediaGuy a more complete, dependable toolkit for church media teams**, and the people running services are an important part of deciding what to build next.
 

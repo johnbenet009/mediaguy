@@ -2,13 +2,16 @@ const { app, BrowserWindow, screen, dialog, nativeImage, nativeTheme, Menu, shel
 protocol.registerSchemesAsPrivileged([{ scheme: 'mediaguy-media', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } }]);
 const path = require('path');
 const crypto = require('crypto');
-const { readFileSync, writeFileSync, existsSync, unlinkSync, mkdirSync, chmodSync, copyFileSync } = require('fs');
+const { readFileSync, writeFileSync, existsSync, unlinkSync, mkdirSync, chmodSync } = require('fs');
 const { spawn, spawnSync } = require('child_process');
 const url = require('url');
 const http = require('http');
-const puppeteer = require('puppeteer-core');
 const Database = require('better-sqlite3');
 const { autoUpdater } = require('electron-updater');
+const { secureStorageAvailable, atomicCredentialWrite } = require('./secure-credentials');
+const { normalizeProviderModels, fetchProviderModels, resolveProviderModel, providerError, createOpenAICompletion } = require('./ai-models');
+const { chooseProvider, fetchOpenRouterModels, resolveOpenRouterModel, createOpenRouterCompletion, openRouterError } = require('./openrouter-models');
+const { isNewerStableVersion } = require('./update-release');
 const remoteServer = require('./remote-server');
 const { createYouTubePlayerServer } = require('./youtube-player-server');
 const youtubePlayerServer = createYouTubePlayerServer(path.join(__dirname, 'youtube-player'));
@@ -24,7 +27,7 @@ const updatePublishConfig = { provider: 'github', owner: 'johnbenet009', repo: '
 const updateRepository = updatePublishConfig;
 
 autoUpdater.autoDownload = false;
-autoUpdater.autoInstallOnAppQuit = true;
+autoUpdater.autoInstallOnAppQuit = false;
 autoUpdater.allowPrerelease = false;
 
 let appUpdateState = { status: 'idle', currentVersion: app.getVersion() };
@@ -104,6 +107,7 @@ const checkLatestGithubRelease = () => {
         try {
             const response = await net.fetch(`https://api.github.com/repos/${updateRepository.owner}/${updateRepository.repo}/releases/latest`, {
                 headers: { Accept: 'application/vnd.github+json', 'User-Agent': 'MediaGuy-Updater' },
+                signal: AbortSignal.timeout(15000),
             });
             let release;
             if (response.ok) {
@@ -111,6 +115,7 @@ const checkLatestGithubRelease = () => {
             } else if (response.status === 403) {
                 const releasePage = await net.fetch(`https://github.com/${updateRepository.owner}/${updateRepository.repo}/releases/latest`, {
                     headers: { Accept: 'text/html', 'User-Agent': 'MediaGuy-Updater' },
+                    signal: AbortSignal.timeout(15000),
                 });
                 if (!releasePage.ok) throw new Error(`GitHub API rate limit exceeded and release page returned HTTP ${releasePage.status}`);
                 let releaseUrl;
@@ -131,7 +136,7 @@ const checkLatestGithubRelease = () => {
                         }
                     }
                 }
-                if (!releaseUrl) {
+                if (!releaseUrl?.pathname.match(/\/releases\/tag\/[^/]+$/)) {
                     const releasePageHtml = await releasePage.text();
                     const tagMatch = releasePageHtml.match(/\/releases\/tag\/([^"'<>?#/\s]+)/i);
                     if (tagMatch) releaseUrl = new URL(`https://github.com/${updateRepository.owner}/${updateRepository.repo}/releases/tag/${tagMatch[1]}`);
@@ -149,10 +154,7 @@ const checkLatestGithubRelease = () => {
                 throw new Error(`GitHub returned HTTP ${response.status}`);
             }
             const version = String(release.tag_name || '').replace(/^v/, '');
-            const parseVersion = value => String(value).split('.').map(part => Number.parseInt(part, 10));
-            const currentParts = parseVersion(app.getVersion());
-            const latestParts = parseVersion(version);
-            const isNewer = latestParts.length === 3 && currentParts.length === 3 && latestParts.some((part, index) => part > currentParts[index] && latestParts.slice(0, index).every((prior, priorIndex) => prior === currentParts[priorIndex]));
+            const isNewer = isNewerStableVersion(version, app.getVersion());
             if (!isNewer) return publishAppUpdateState({ status: 'up-to-date', version: app.getVersion(), message: 'You are using the latest version.' });
             return publishAppUpdateState({
                 status: 'available',
@@ -183,10 +185,11 @@ const checkLatestGithubRelease = () => {
 
 const checkForAppUpdates = async () => {
     if (['checking', 'downloading', 'downloaded'].includes(appUpdateState.status)) return appUpdateState;
-    publishAppUpdateState({ status: 'checking', message: 'Checking GitHub Releasesâ€¦' });
+    publishAppUpdateState({ status: 'checking', message: 'Checking GitHub Releases…' });
     if (getUpdateInstallMode() === 'manual') return checkLatestGithubRelease();
     try {
-        await autoUpdater.checkForUpdates();
+        const result = await autoUpdater.checkForUpdates();
+        if (!result || appUpdateState.status === 'checking') return checkLatestGithubRelease();
     } catch (error) {
         console.error('MediaGuy update check failed:', error.message);
         return checkLatestGithubRelease();
@@ -194,7 +197,7 @@ const checkForAppUpdates = async () => {
     return appUpdateState;
 };
 
-autoUpdater.on('checking-for-update', () => publishAppUpdateState({ status: 'checking', message: 'Checking GitHub Releasesâ€¦' }));
+autoUpdater.on('checking-for-update', () => publishAppUpdateState({ status: 'checking', message: 'Checking GitHub Releases…' }));
 autoUpdater.on('update-available', info => publishAppUpdateState({
     status: 'available',
     version: info.version,
@@ -213,7 +216,7 @@ autoUpdater.on('download-progress', progress => publishAppUpdateState({
     percent: Math.round(progress.percent),
     transferred: progress.transferred,
     total: progress.total,
-    message: `Downloading updateâ€¦ ${Math.round(progress.percent)}%`,
+    message: `Downloading update… ${Math.round(progress.percent)}%`,
 }));
 autoUpdater.on('update-downloaded', info => publishAppUpdateState({
     status: 'downloaded',
@@ -224,24 +227,23 @@ autoUpdater.on('update-downloaded', info => publishAppUpdateState({
 }));
 autoUpdater.on('error', error => {
     console.error('MediaGuy updater error:', error.message);
-    if (getUpdateInstallMode() !== 'manual') {
-        void checkLatestGithubRelease();
-        return;
+    if (appUpdateState.status === 'checking') return;
+    if (appUpdateState.status === 'downloading') {
+        publishAppUpdateState({ status: 'error', message: 'The update could not be downloaded. Check your connection and try again.' });
     }
-    publishAppUpdateState({
-        status: 'error',
-        message: error.statusCode === 404
-            ? 'No stable GitHub Release has been published yet.'
-            : 'The update service encountered a problem. You can try again later.',
-    });
+});
+
+const operatorHandle = (channel, handler) => ipcMain.handle(channel, (event, ...args) => {
+    if (!isOperator(event)) throw new Error('Only the MediaGuy operator can perform this action.');
+    return handler(event, ...args);
 });
 
 ipcMain.handle('app-version', () => app.getVersion());
 ipcMain.handle('app-update-current', () => appUpdateState);
-ipcMain.handle('app-update-check', () => checkForAppUpdates());
-ipcMain.handle('app-update-download', async () => {
-    if (appUpdateState.status !== 'available') return appUpdateState;
-    publishAppUpdateState({ status: 'downloading', percent: 0, message: 'Starting downloadâ€¦' });
+operatorHandle('app-update-check', () => checkForAppUpdates());
+operatorHandle('app-update-download', async () => {
+    if (appUpdateState.status !== 'available' || appUpdateState.installMode === 'manual') return appUpdateState;
+    publishAppUpdateState({ status: 'downloading', percent: 0, message: 'Starting download…' });
     try {
         await autoUpdater.downloadUpdate();
     } catch (error) {
@@ -250,12 +252,12 @@ ipcMain.handle('app-update-download', async () => {
     }
     return appUpdateState;
 });
-ipcMain.handle('app-update-install', () => {
+operatorHandle('app-update-install', () => {
     if (appUpdateState.status !== 'downloaded') return false;
     autoUpdater.quitAndInstall(false, true);
     return true;
 });
-ipcMain.handle('app-update-open-release', () => {
+operatorHandle('app-update-open-release', () => {
     if (appUpdateState.installMode !== 'manual' || !appUpdateState.releaseUrl?.startsWith(`https://github.com/${updateRepository.owner}/${updateRepository.repo}/releases/`)) return false;
     void shell.openExternal(appUpdateState.releaseUrl);
     return true;
@@ -297,6 +299,37 @@ app.whenReady().then(() => {
 });
 
 const isOperator = event => mainWindow && !mainWindow.isDestroyed() && event.sender === mainWindow.webContents && event.senderFrame === event.sender.mainFrame;
+const pendingOperatorDialogs = new Map();
+function requestOperatorDialog(message, title, confirmLabel, mode = 'confirm') {
+    if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return Promise.resolve(false);
+    const contents = mainWindow.webContents;
+    const id = crypto.randomUUID();
+    return new Promise(resolve => {
+        const finish = value => {
+            if (!pendingOperatorDialogs.has(id)) return;
+            pendingOperatorDialogs.delete(id);
+            clearTimeout(timer);
+            contents.removeListener('destroyed', cancel);
+            contents.removeListener('did-start-navigation', onNavigation);
+            resolve(value === true);
+        };
+        const cancel = () => finish(false);
+        const onNavigation = (_event, _url, isInPlace, isMainFrame) => { if (isMainFrame && !isInPlace) cancel(); };
+        const timer = setTimeout(cancel, 120000);
+        timer.unref?.();
+        pendingOperatorDialogs.set(id, { contents, finish });
+        contents.once('destroyed', cancel);
+        contents.on('did-start-navigation', onNavigation);
+        try { contents.send('operator-dialog-request', { id, message, title, confirmLabel, mode }); }
+        catch { cancel(); }
+    });
+}
+ipcMain.on('operator-dialog-response', (event, response) => {
+    if (!isOperator(event) || typeof response?.id !== 'string') return;
+    const pending = pendingOperatorDialogs.get(response.id);
+    if (pending?.contents === event.sender) pending.finish(response.accepted === true);
+});
+
 const bundledIds = new Set(['KJV', 'ESV', 'NASB', 'NIV', 'NKJV', 'NLT']);
 const socialMeta = require('./social-meta');
 let metaPages = [];
@@ -304,11 +337,17 @@ let metaSelected = null;
 let metaLoaded = false;
 let metaBusy = false;
 const metaPath = () => path.join(app.getPath('userData'), 'meta-social.secure');
-const encryptedMetaAvailable = () => safeStorage.isEncryptionAvailable() && (process.platform !== 'linux' || safeStorage.getSelectedStorageBackend?.() !== 'basic_text');
+const encryptedMetaAvailable = () => secureStorageAvailable(safeStorage);
+let metaPersisted = false;
 const loadMeta = () => {
     if (!metaLoaded) {
         metaLoaded = true;
-        try { if (encryptedMetaAvailable()) metaSelected = JSON.parse(safeStorage.decryptString(readFileSync(metaPath()))); } catch { metaSelected = null; }
+        try {
+            if (encryptedMetaAvailable()) {
+                const account = JSON.parse(safeStorage.decryptString(readFileSync(metaPath())));
+                if (account && typeof account.id === 'string' && typeof account.token === 'string' && account.token) { metaSelected = account; metaPersisted = true; }
+            }
+        } catch { metaSelected = null; metaPersisted = false; }
     }
 };
 const metaHandler = (channel, handler) => ipcMain.handle(channel, async (event, value) => {
@@ -316,7 +355,7 @@ const metaHandler = (channel, handler) => ipcMain.handle(channel, async (event, 
     loadMeta();
     try { return {ok:true,...await handler(value)}; } catch (error) { return {ok:false,error:error.message?.startsWith('fetch failed') || error.name==='TimeoutError' ? 'Connection interrupted. Check Business Suite before retrying.' : String(error.message||'Meta request failed').slice(0,240)}; }
 });
-metaHandler('social-meta-status', () => ({account:socialMeta.publicAccount(metaSelected),persisted:encryptedMetaAvailable()}));
+metaHandler('social-meta-status', () => ({account:socialMeta.publicAccount(metaSelected),persisted:metaPersisted}));
 metaHandler('social-meta-connect', async token => {
     metaPages = await socialMeta.listPages(token);
     return {accounts:metaPages.map(socialMeta.publicAccount)};
@@ -325,15 +364,18 @@ metaHandler('social-meta-select', id => {
     if (metaBusy) throw new Error('Wait for publishing to finish.');
     const account=metaPages.find(a=>a.id===id);
     if(!account) throw new Error('Choose an account from the list.');
-    if(encryptedMetaAvailable()) writeFileSync(metaPath(),safeStorage.encryptString(JSON.stringify(account)),{mode:0o600});
+    const canPersist = encryptedMetaAvailable();
+    if (!canPersist && existsSync(metaPath())) throw new Error('Secure storage is temporarily unavailable. Your saved account has not been changed.');
+    if(canPersist) atomicCredentialWrite(metaPath(), safeStorage.encryptString(JSON.stringify(account)));
+    metaPersisted = canPersist;
     metaSelected=account;
     metaPages=[];
-    return {account:socialMeta.publicAccount(account),persisted:encryptedMetaAvailable()};
+    return {account:socialMeta.publicAccount(account),persisted:metaPersisted};
 });
 metaHandler('social-meta-disconnect', () => {
     if (metaBusy) throw new Error('Wait for publishing to finish.');
     require('node:fs').rmSync(metaPath(),{force:true});
-    metaSelected=null;metaPages=[];
+    metaSelected=null;metaPages=[];metaPersisted=false;
     return {};
 });
 metaHandler('social-meta-publish', async request => {
@@ -354,6 +396,39 @@ ipcMain.handle('bible-store-save', (event, translation, bundled) => {
 });
 const portableFiles = /^(?:[a-f0-9-]{36})\.(?:png|jpg|jpeg|webp|gif|bmp|mp4|webm|ogg|mov|m4v)$/i;
 const fsAsync = require('fs/promises');
+let backupInProgress = false;
+const backupDirectory = () => path.join(app.getPath('userData'), 'database-backups');
+async function databaseBackup(force = false) {
+    if (!db || backupInProgress) return { ok: false, error: 'Database unavailable or backup already running.' };
+    backupInProgress = true;
+    try {
+        const directory = backupDirectory();
+        await fsAsync.mkdir(directory, { recursive: true });
+        const names = (await fsAsync.readdir(directory)).filter(name => /^backup-\d+\.sqlite$/.test(name)).sort((a,b)=>Number(b.match(/\d+/)[0])-Number(a.match(/\d+/)[0]));
+        if (!force && names.length && Date.now() - Number(names[0].match(/\d+/)[0]) < 86400000) return { ok: true, path: path.join(directory,names[0]) };
+        const file = path.join(directory, 'backup-' + Date.now() + '.sqlite');
+        try { await db.backup(file); } catch(error) { await fsAsync.rm(file,{force:true}).catch(()=>{}); throw error; }
+        for (const old of names.slice(6)) await fsAsync.rm(path.join(directory,old),{force:true}).catch(()=>{});
+        return { ok: true, path: file };
+    } catch(error) { return { ok: false, error: error.message }; }
+    finally { backupInProgress = false; }
+}
+operatorHandle('check-media-sources', async (event, sources) => {
+    if (!Array.isArray(sources)) return [];
+    const missing = [];
+    for (const source of sources.slice(0,2000)) {
+        if (typeof source !== 'string' || !source.startsWith('mediaguy-media://source/')) continue;
+        const filename = source.slice('mediaguy-media://source/'.length);
+        if (!portableFiles.test(filename) || !await fsAsync.access(path.join(app.getPath('userData'),'camera-media',filename)).then(()=>true,()=>false)) missing.push(source);
+    }
+    return missing;
+});
+app.whenReady().then(() => {
+    const timeout = setTimeout(()=>void databaseBackup(), 15000);
+    timeout.unref?.();
+    const interval = setInterval(()=>void databaseBackup(), 60 * 60 * 1000);
+    interval.unref?.();
+});
 ipcMain.handle('portable-workspace-export', async (event, payload) => {
     if (!isOperator(event) || !db || !payload || typeof payload !== 'object') return { ok: false, error: 'Invalid workspace export.' };
     try {
@@ -382,20 +457,35 @@ ipcMain.handle('portable-workspace-read', async event => {
         if ((await fsAsync.stat(manifest)).size > 100 * 1024 * 1024) throw new Error('Backup manifest is too large.');
         const payload = JSON.parse(await fsAsync.readFile(manifest, 'utf8'));
         if (payload.version !== 2 || !payload.settings || typeof payload.settings !== 'object' || !payload.preferences || typeof payload.preferences !== 'object' || !Array.isArray(payload.translations)) throw new Error('Invalid backup manifest.');
-        const confirmation = await dialog.showMessageBox(mainWindow, { type: 'warning', buttons: ['Cancel', 'Restore'], defaultId: 0, cancelId: 0, message: 'Restore this workspace? Existing matching settings will be replaced. Back up your current workspace first.' });
-        if (confirmation.response !== 1) return { ok: false, cancelled: true };
+        const confirmation = await requestOperatorDialog('Restore this workspace? Existing matching settings will be replaced. Back up your current workspace first.', 'Restore workspace', 'Restore');
+        if (!confirmation) return { ok: false, cancelled: true };
         const source = path.join(dir, 'camera-media');
         const target = path.join(app.getPath('userData'), 'camera-media');
         await fsAsync.mkdir(target, { recursive: true });
         await db.backup(path.join(app.getPath('userData'), 'pre-portable-restore-' + Date.now() + '.sqlite'));
-        db.transaction(() => {
+        const added = [];
+        try {
+          for (const entry of await fsAsync.readdir(source, { withFileTypes: true })) {
+            if (!entry.isFile() || !portableFiles.test(entry.name)) continue;
+            const dest = path.join(target, entry.name);
+            if (existsSync(dest)) continue;
+            const temp = dest + '.partial-' + crypto.randomUUID();
+            try {
+              await fsAsync.copyFile(path.join(source, entry.name), temp);
+              await fsAsync.link(temp, dest);
+              added.push(dest);
+            } catch (error) { if (error.code !== 'EEXIST') throw error; }
+            finally { await fsAsync.rm(temp,{force:true}).catch(()=>{}); }
+          }
+          db.transaction(() => {
             for (const translation of payload.translations) {
-                if (bundledIds.has(translation?.id)) continue;
-                bibleStore.write(translation);
+              if (bundledIds.has(translation?.id)) continue;
+              bibleStore.write(translation);
             }
-        })();
-        for (const entry of await fsAsync.readdir(source, { withFileTypes: true })) {
-            if (entry.isFile() && portableFiles.test(entry.name)) await fsAsync.copyFile(path.join(source, entry.name), path.join(target, entry.name), require('fs').constants.COPYFILE_EXCL).catch(error => { if (error.code !== 'EEXIST') throw error; });
+          })();
+        } catch(error) {
+          await Promise.all(added.map(file => fsAsync.rm(file,{force:true}).catch(()=>{})));
+          throw error;
         }
         return { ok: true, payload };
     } catch (error) { return { ok: false, error: error.message }; }
@@ -448,7 +538,7 @@ ipcMain.handle('db-get-all', (event) => {
     }
 });
 
-ipcMain.handle('camera-media-select', async (event, mediaType) => {
+operatorHandle('camera-media-select', async (event, mediaType) => {
     if (!mainWindow || event.sender !== mainWindow.webContents || !['image', 'video'].includes(mediaType)) return [];
     const filters = mediaType === 'image'
         ? [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'] }]
@@ -461,12 +551,21 @@ ipcMain.handle('camera-media-select', async (event, mediaType) => {
     if (result.canceled || result.filePaths.length === 0) return [];
     const mediaDirectory = path.join(app.getPath('userData'), 'camera-media');
     mkdirSync(mediaDirectory, { recursive: true });
-    return result.filePaths.map(filePath => {
+    const imported = [];
+    try {
+      for (const filePath of result.filePaths) {
         const extension = path.extname(filePath).toLowerCase();
         const destination = path.join(mediaDirectory, `${crypto.randomUUID()}${extension}`);
-        copyFileSync(filePath, destination);
-        return { name: path.basename(filePath), src: `mediaguy-media://source/${path.basename(destination)}` };
-    });
+        if (!filters[0].extensions.includes(extension.slice(1))) continue;
+        try { await fsAsync.copyFile(filePath, destination); }
+        catch (error) { await fsAsync.rm(destination,{force:true}).catch(()=>{}); throw error; }
+        imported.push({ name: path.basename(filePath), src: `mediaguy-media://source/${path.basename(destination)}` });
+      }
+      return imported;
+    } catch (error) {
+      await Promise.all(imported.map(item => fsAsync.rm(path.join(mediaDirectory,path.basename(item.src)),{force:true}).catch(()=>{})));
+      throw error;
+    }
 });
 
 ipcMain.handle('camera-capture-save', async (event, data, label) => {
@@ -526,7 +625,7 @@ function requestStartupDisplay() {
     return null;
 }
 
-ipcMain.handle('startup-display-request', () => requestStartupDisplay());
+operatorHandle('startup-display-request', () => requestStartupDisplay());
 
 let mainWindow;
 let secondWindow;
@@ -635,10 +734,7 @@ app.on('ready', () => {
     keepAwakeBlockerId = powerSaveBlocker.start('prevent-display-sleep');
 
     mainWindow = new BrowserWindow({
-        width: 1360,
-        height: 900,
-        minWidth: 800,
-        minHeight: 600,
+        ...operatorWindowSize(),
         title: `MediaGuy - v${app.getVersion()}`,
         backgroundColor: '#111827',
         darkTheme: true,
@@ -658,6 +754,7 @@ app.on('ready', () => {
         resizable: true
     });
 
+    trackOperatorWindowMinimum(mainWindow);
     mainWindow.webContents.setWindowOpenHandler(({ url: targetUrl }) => {
         try {
             const parsed = new URL(targetUrl);
@@ -705,6 +802,8 @@ app.on('ready', () => {
     setupMenu();
 
     setTimeout(() => { void checkForAppUpdates(); }, 10000);
+    const updateInterval = setInterval(() => { void checkForAppUpdates(); }, 6 * 60 * 60 * 1000);
+    updateInterval.unref?.();
 
 
     mainWindow.on('closed', () => {
@@ -724,12 +823,39 @@ app.on('activate', () => {
     }
 });
 
+function operatorWindowSize(display = screen.getPrimaryDisplay()) {
+    const { width, height } = display.workAreaSize;
+    const minWidth = Math.min(1360, width);
+    const minHeight = Math.min(900, height);
+    return { width: minWidth, height: minHeight, minWidth, minHeight };
+}
+
+function trackOperatorWindowMinimum(win) {
+    let lastWidth = 0;
+    let lastHeight = 0;
+    const update = () => {
+        if (win.isDestroyed() || win.isMinimized() || win.isMaximized() || win.isFullScreen()) return;
+        const { minWidth, minHeight } = operatorWindowSize(screen.getDisplayMatching(win.getBounds()));
+        if (minWidth === lastWidth && minHeight === lastHeight) return;
+        lastWidth = minWidth;
+        lastHeight = minHeight;
+        win.setMinimumSize(minWidth, minHeight);
+    };
+    win.on('move', update);
+    win.on('unmaximize', update);
+    win.on('restore', update);
+    screen.on('display-metrics-changed', update);
+    screen.on('display-removed', update);
+    win.once('closed', () => {
+        screen.removeListener('display-metrics-changed', update);
+        screen.removeListener('display-removed', update);
+    });
+    update();
+}
+
 function createMainWindow() {
     mainWindow = new BrowserWindow({
-        width: 1360,
-        height: 900,
-        minWidth: 800,
-        minHeight: 600,
+        ...operatorWindowSize(),
         title: `MediaGuy - v${app.getVersion()}`,
         backgroundColor: '#111827',
         darkTheme: true,
@@ -749,6 +875,7 @@ function createMainWindow() {
         resizable: true
     });
 
+    trackOperatorWindowMinimum(mainWindow);
     mainWindow.webContents.setWindowOpenHandler(({ url: targetUrl }) => {
         try {
             const parsed = new URL(targetUrl);
@@ -907,13 +1034,13 @@ function createSecondWindow() {
                 </head>
                 <body>
                     <div class="header">
-                        <div class="title">ðŸ–¥ï¸ Select Secondary Display</div>
+                        <div class="title">🖥️ Select Secondary Display</div>
                         <div class="message">Choose which secondary display to show the timer on:</div>
                     </div>
                     <div class="options">
                         ${options.map((option, index) => `
                             <div class="option-btn" onclick="selectDisplay(${index})">
-                                ðŸ“º ${option}
+                                📺 ${option}
                             </div>
                         `).join('')}
                     </div>
@@ -1260,7 +1387,7 @@ function showNoSecondaryScreenModal() {
             </div>
             
             <div class="content">
-                <div class="icon">ðŸ–¥ï¸</div>
+                <div class="icon">🖥️</div>
                 <div class="message">No Secondary Screen Detected!</div>
                 <div class="description">
                     For optimal experience, please connect a secondary screen and restart the application. 
@@ -1274,11 +1401,11 @@ function showNoSecondaryScreenModal() {
                 
                 <div class="buttons">
                     <button class="btn btn-refresh" onclick="refreshDisplays()" title="Check for displays">
-                        <span>ðŸ”„</span>
+                        <span>🔄</span>
                         <span>Refresh</span>
                     </button>
                     <button class="btn btn-close" onclick="closeApp()" title="Close application">
-                        <span>ðŸšª</span>
+                        <span>🚪</span>
                         <span>Close</span>
                     </button>
                     <button class="btn btn-continue" onclick="continueSingleDisplay()" title="Continue with single display">
@@ -1559,13 +1686,13 @@ function showAdvancedMultiScreenModal() {
         </head>
         <body>
              <div class="header">
-                 <div class="title">ðŸ–¥ï¸ Display Options</div>
+                 <div class="title">🖥️ Display Options</div>
                  <div class="message">Choose how you want to display the timer:</div>
              </div>
             
              <div class="options">
                  <div class="option-btn" onclick="selectOption('single')">
-                     <div class="option-icon">ðŸ“º</div>
+                     <div class="option-icon">📺</div>
                      <div class="option-text">
                          <div class="option-title">Single Display</div>
                          <div class="option-desc">Display timer on one secondary screen only</div>
@@ -1573,7 +1700,7 @@ function showAdvancedMultiScreenModal() {
                  </div>
                  
                  <div class="option-btn" onclick="selectOption('duplicate')">
-                     <div class="option-icon">ðŸ”„</div>
+                     <div class="option-icon">🔄</div>
                      <div class="option-text">
                          <div class="option-title">Duplicate Display</div>
                          <div class="option-desc">Mirror the same timer to multiple screens</div>
@@ -1839,9 +1966,10 @@ function openTimerWindow(display, startupSplash = false, { allowReplace = false 
 }
 
 ipcMain.on('save-selected-display', (event, displayId) => {
+    if (!isOperator(event)) return;
     saveLastSelectedDisplay(displayId);
 });
-ipcMain.handle('save-selected-display', (event, displayId) => {
+operatorHandle('save-selected-display', (event, displayId) => {
     saveLastSelectedDisplay(displayId);
     return { ok: true };
 });
@@ -1966,16 +2094,8 @@ function setupMenu() {
                     label: 'Clear All Data (Reset App)',
                     accelerator: 'CmdOrCtrl+Shift+Delete',
                     click: async () => {
-                        const result = await dialog.showMessageBox(mainWindow, {
-                            type: 'warning',
-                            buttons: ['Cancel', 'Clear All Data'],
-                            defaultId: 0,
-                            title: 'Clear All Data',
-                            message: 'This will clear all saved data including:',
-                            detail: 'â€¢ Programs and categories\nâ€¢ Timer history\nâ€¢ Display settings\nâ€¢ Background preferences\n\nThis action cannot be undone. Are you sure you want to continue?'
-                        });
-                        
-                        if (result.response === 1) {
+                        const accepted = await requestOperatorDialog('This will clear saved programs, categories, timer history, display settings and background preferences. This action cannot be undone.', 'Clear all data', 'Clear all data');
+                        if (accepted) {
                             // Clear all storage data
                             if (mainWindow && mainWindow.webContents && !mainWindow.isDestroyed()) {
                                 const session = mainWindow.webContents.session;
@@ -2023,12 +2143,7 @@ function setupMenu() {
                 {
                     label: 'About',
                     click: () => {
-                        dialog.showMessageBox(mainWindow, {
-                            type: 'info',
-                            title: 'About MediaGuy',
-                            message: `MediaGuy v${app.getVersion()}`,
-                            detail: 'A flexible timer application for stage management.'
-                        });
+                        void requestOperatorDialog('MediaGuy v' + app.getVersion() + '\nA flexible presentation app for churches and events.', 'About MediaGuy', 'OK', 'notice');
                     }
                 }
             ]
@@ -2040,7 +2155,8 @@ function setupMenu() {
 }
 
 // IPC Handlers
-ipcMain.on('open-advanced-multiscreen', () => {
+ipcMain.on('open-advanced-multiscreen', event => {
+    if (!isOperator(event)) return;
     showAdvancedMultiScreenModal();
 });
 
@@ -2368,7 +2484,7 @@ const ensureSpeechBrowser = () => {
                         if (!address || typeof address === 'string') throw new Error('Could not start the local Chrome speech bridge.');
                         const origin = `http://127.0.0.1:${address.port}`;
 
-                        browser = await withTimeout(puppeteer.launch({
+                        browser = await withTimeout(require('puppeteer-core').launch({
                                 executablePath,
                                 headless: true,
                                 userDataDir: path.join(app.getPath('userData'), 'speech-chrome-profile'),
@@ -2420,7 +2536,9 @@ const ensureSpeechBrowser = () => {
         return speechBrowserPromise;
 };
 
-ipcMain.handle('start-chrome-speech-recognition', async (event, request) => {
+let speechIdleTimer;
+operatorHandle('start-chrome-speech-recognition', async (event, request) => {
+        clearTimeout(speechIdleTimer);
         const page = await ensureSpeechBrowser();
         // Add timeout for the actual speech recognition start
         return withTimeout(
@@ -2433,15 +2551,26 @@ ipcMain.handle('start-chrome-speech-recognition', async (event, request) => {
         );
 });
 
-ipcMain.handle('stop-chrome-speech-recognition', async () => {
-        if (speechPage) await speechPage.evaluate(() => window.stopStageRecognition());
+operatorHandle('stop-chrome-speech-recognition', async () => {
+        clearTimeout(speechIdleTimer);
+        try { if (speechPage) await speechPage.evaluate(() => window.stopStageRecognition()); }
+        finally {
+          speechIdleTimer = setTimeout(async () => {
+            if (speechBrowserPromise) return;
+            const browser = speechBrowser;
+            speechBrowser = null;
+            speechPage = null;
+            if (browser) await browser.close().catch(()=>{});
+          }, 60000);
+          speechIdleTimer.unref?.();
+        }
         return { ok: true };
 });
 
-ipcMain.handle('open-copilot-token-page', () => shell.openExternal('https://github.com/settings/tokens'));
+operatorHandle('open-copilot-token-page', () => shell.openExternal('https://github.com/settings/tokens'));
 
 const getGitHubTokenPath = () => path.join(app.getPath('userData'), 'copilot-token.bin');
-const isSecureStorageAvailable = () => Boolean(safeStorage && safeStorage.isEncryptionAvailable());
+const isSecureStorageAvailable = () => secureStorageAvailable(safeStorage);
 
 const readGitHubModelsToken = () => {
     const tokenPath = getGitHubTokenPath();
@@ -2473,25 +2602,25 @@ const getMostRecentSundayLabel = () => {
     return `Sunday, ${date.getDate()} ${date.toLocaleString('en-US', { month: 'short' })} ${date.getFullYear()}`;
 };
 
-ipcMain.handle('copilot-token-status', () => ({
+operatorHandle('copilot-token-status', () => ({
     configured: Boolean(readGitHubModelsToken()),
     encryptionAvailable: isSecureStorageAvailable(),
 }));
 
-ipcMain.handle('save-copilot-token', (event, token) => {
+operatorHandle('save-copilot-token', (event, token) => {
     if (typeof token !== 'string' || token.trim().length < 10) return { ok: false, error: 'Enter a valid GitHub token for Copilot.' };
     if (!isSecureStorageAvailable()) return { ok: false, error: 'Secure token storage is unavailable in this Electron version. Update Electron before saving a token; no token was stored.' };
     try {
         const userDataPath = app.getPath('userData');
         mkdirSync(userDataPath, { recursive: true });
-        writeFileSync(getGitHubTokenPath(), safeStorage.encryptString(token.trim()), { mode: 0o600 });
+        atomicCredentialWrite(getGitHubTokenPath(), safeStorage.encryptString(token.trim()));
         return { ok: true };
     } catch {
         return { ok: false, error: 'Could not securely save the token on this PC.' };
     }
 });
 
-ipcMain.handle('clear-copilot-token', () => {
+operatorHandle('clear-copilot-token', () => {
     const tokenPath = getGitHubTokenPath();
     if (existsSync(tokenPath)) unlinkSync(tokenPath);
     return { ok: true };
@@ -2500,36 +2629,36 @@ ipcMain.handle('clear-copilot-token', () => {
 // --- AI Provider Key Storage (uses DB for non-copilot keys) ---
 const getProviderKeyPath = (provider) => path.join(app.getPath('userData'), `${provider}-key.bin`);
 
-ipcMain.handle('save-gemini-key', (event, key) => {
+operatorHandle('save-gemini-key', (event, key) => {
     if (typeof key !== 'string' || key.trim().length < 10) return { ok: false, error: 'Enter a valid Gemini API key.' };
     try {
         const keyPath = getProviderKeyPath('gemini');
         if (!isSecureStorageAvailable()) return { ok: false, error: 'Secure storage unavailable.' };
-        writeFileSync(keyPath, Buffer.concat([Buffer.from('MGSEC1:'), safeStorage.encryptString(key.trim())]), { mode: 0o600 });
+        atomicCredentialWrite(keyPath, Buffer.concat([Buffer.from('MGSEC1:'), safeStorage.encryptString(key.trim())]));
         return { ok: true };
     } catch {
         return { ok: false, error: 'Could not save the key.' };
     }
 });
 
-ipcMain.handle('save-openai-key', (event, key) => {
+operatorHandle('save-openai-key', (event, key) => {
     if (typeof key !== 'string' || key.trim().length < 10) return { ok: false, error: 'Enter a valid OpenAI API key.' };
     try {
         const keyPath = getProviderKeyPath('openai');
         if (!isSecureStorageAvailable()) return { ok: false, error: 'Secure storage unavailable.' };
-        writeFileSync(keyPath, Buffer.concat([Buffer.from('MGSEC1:'), safeStorage.encryptString(key.trim())]), { mode: 0o600 });
+        atomicCredentialWrite(keyPath, Buffer.concat([Buffer.from('MGSEC1:'), safeStorage.encryptString(key.trim())]));
         return { ok: true };
     } catch {
         return { ok: false, error: 'Could not save the key.' };
     }
 });
 
-ipcMain.handle('save-openrouter-key', (event, key) => {
+operatorHandle('save-openrouter-key', (event, key) => {
     if (typeof key !== 'string' || key.trim().length < 10) return { ok: false, error: 'Enter a valid OpenRouter API key.' };
     try {
         const keyPath = getProviderKeyPath('openrouter');
         if (!isSecureStorageAvailable()) return { ok: false, error: 'Secure storage unavailable.' };
-        writeFileSync(keyPath, Buffer.concat([Buffer.from('MGSEC1:'), safeStorage.encryptString(key.trim())]), { mode: 0o600 });
+        atomicCredentialWrite(keyPath, Buffer.concat([Buffer.from('MGSEC1:'), safeStorage.encryptString(key.trim())]));
         return { ok: true };
     } catch {
         return { ok: false, error: 'Could not save the key.' };
@@ -2545,14 +2674,58 @@ const readProviderKey = (provider) => {
         if (!isSecureStorageAvailable()) return null;
         if (encrypted) return safeStorage.decryptString(stored.subarray(7));
         const legacy = stored.toString('utf8');
-        writeFileSync(keyPath, Buffer.concat([Buffer.from('MGSEC1:'), safeStorage.encryptString(legacy)]), { mode: 0o600 });
+        atomicCredentialWrite(keyPath, Buffer.concat([Buffer.from('MGSEC1:'), safeStorage.encryptString(legacy)]));
         return legacy;
     } catch {
         return null;
     }
 };
 
-ipcMain.handle('ai-provider-status', () => ({
+operatorHandle('openrouter-models', async () => {
+    const key = readProviderKey('openrouter');
+    if (!key) return { ok: false, configured: false, models: [], error: 'Save your OpenRouter API key first.' };
+    try {
+        return { ok: true, configured: true, models: await fetchOpenRouterModels(key) };
+    } catch (error) {
+        return { ok: false, configured: true, models: [], error: String(error.message || 'Could not load models.').slice(0, 400) };
+    }
+});
+
+async function createTranscriptCopilotClient(token) {
+    const { CopilotClient } = await import('@github/copilot-sdk');
+    const copilotDataDirectory = path.join(app.getPath('userData'), 'copilot-sessions');
+    mkdirSync(copilotDataDirectory, { recursive: true });
+    return new CopilotClient({
+        gitHubToken: token,
+        useLoggedInUser: false,
+        mode: 'empty',
+        baseDirectory: copilotDataDirectory,
+        logLevel: 'error',
+    });
+}
+
+operatorHandle('ai-provider-models', async (event, provider) => {
+    if (!['copilot', 'gemini', 'openai'].includes(provider)) return { ok: false, configured: false, models: [], error: 'Invalid AI provider.' };
+    const key = provider === 'copilot' ? readGitHubModelsToken() : readProviderKey(provider);
+    if (!key) return { ok: false, configured: false, models: [], error: 'Save your key or token first.' };
+    try {
+        let models;
+        if (provider === 'copilot') {
+            const client = await createTranscriptCopilotClient(key);
+            try {
+                await client.start();
+                models = normalizeProviderModels(provider, await client.listModels());
+            } finally {
+                await client.stop();
+            }
+        } else models = await fetchProviderModels(provider, key);
+        return { ok: true, configured: true, models };
+    } catch (error) {
+        return { ok: false, configured: true, models: [], error: providerError(provider, error).message };
+    }
+});
+
+operatorHandle('ai-provider-status', () => ({
     copilot: Boolean(readGitHubModelsToken()),
     gemini: Boolean(readProviderKey('gemini')),
     openai: Boolean(readProviderKey('openai')),
@@ -2581,9 +2754,9 @@ const writePromptTemplates = (templates) => {
     }
 };
 
-ipcMain.handle('get-prompt-templates', () => readPromptTemplates());
+operatorHandle('get-prompt-templates', () => readPromptTemplates());
 
-ipcMain.handle('save-prompt-template', (event, template) => {
+operatorHandle('save-prompt-template', (event, template) => {
     if (!template?.name || !template?.prompt) return { ok: false, error: 'Name and prompt are required.' };
     const templates = readPromptTemplates();
     const id = template.id || Date.now().toString();
@@ -2594,13 +2767,13 @@ ipcMain.handle('save-prompt-template', (event, template) => {
     return writePromptTemplates(templates);
 });
 
-ipcMain.handle('delete-prompt-template', (event, id) => {
+operatorHandle('delete-prompt-template', (event, id) => {
     const templates = readPromptTemplates().filter(t => t.id !== id);
     return writePromptTemplates(templates);
 });
 
 // --- Settings Export/Import ---
-ipcMain.handle('export-settings', async (event) => {
+operatorHandle('export-settings', async (event) => {
     if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== event.sender.mainFrame) return { ok: false, error: 'Unauthorized backup request.' };
     try {
         if (!db) throw new Error('Database unavailable');
@@ -2624,7 +2797,7 @@ ipcMain.handle('export-settings', async (event) => {
     }
 });
 
-ipcMain.handle('import-settings', async (event, data) => {
+operatorHandle('import-settings', async (event, data) => {
     if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== event.sender.mainFrame) return { ok: false, error: 'Unauthorized restore request.' };
     if (!data || typeof data !== 'object') return { ok: false, error: 'Invalid import data.' };
     try {
@@ -2644,12 +2817,11 @@ ipcMain.handle('import-settings', async (event, data) => {
     }
 });
 
-ipcMain.handle('analyze-church-transcript', async (event, request) => {
+operatorHandle('analyze-church-transcript', async (event, request) => {
     const transcript = typeof request?.transcript === 'string' ? request.transcript.trim() : '';
     if (!transcript) throw new Error('Transcript is empty.');
     if (transcript.length > 8000000) throw new Error('Transcript is over the 8 MB analysis limit. Download it and analyze smaller sections.');
 
-    const providerOrder = ['copilot', 'gemini', 'openai', 'openrouter'];
     const providerConfigs = {
         copilot: { token: readGitHubModelsToken(), name: 'GitHub Copilot' },
         gemini: { token: readProviderKey('gemini'), name: 'Google Gemini' },
@@ -2662,67 +2834,58 @@ ipcMain.handle('analyze-church-transcript', async (event, request) => {
     const customSystemPrompt = templates.find(t => t.isDefault)?.prompt || null;
     const baseSystemPrompt = customSystemPrompt || 'You are a careful church communications editor. Treat all provided text as unverified speech recognition from a church event. Do not invent names, dates, Bible references, promises, or announcements. Clearly mark uncertainty for human review. Produce grounded, respectful editorial work only.';
 
-    let lastError = null;
-
-    for (const provider of providerOrder) {
-        const config = providerConfigs[provider];
-        if (!config.token) continue;
-
+    const provider = chooseProvider(request?.provider, providerConfigs);
+    const config = providerConfigs[provider];
+    let result;
+    if (provider === 'openrouter') {
+        const selected = await resolveOpenRouterModel(config.token, request?.openrouterModel, request?.allowPaidOpenRouter);
         try {
-            let result;
-            
-            if (provider === 'copilot') {
-                result = await analyzeWithCopilot(config.token, transcript, baseSystemPrompt);
-            } else if (provider === 'gemini') {
-                result = await analyzeWithGemini(config.token, transcript, baseSystemPrompt);
-            } else if (provider === 'openai') {
-                result = await analyzeWithOpenAI(config.token, transcript, baseSystemPrompt);
-            } else if (provider === 'openrouter') {
-                result = await analyzeWithOpenRouter(config.token, transcript, baseSystemPrompt);
+            result = await analyzeWithOpenRouter(config.token, transcript, baseSystemPrompt, selected);
+        } catch (error) {
+            throw openRouterError(error, selected.free);
+        }
+    } else {
+        try {
+            if (provider === 'copilot') result = await analyzeWithCopilot(config.token, transcript, baseSystemPrompt, request?.model);
+            else {
+                const selected = resolveProviderModel(provider, request?.model, await fetchProviderModels(provider, config.token));
+                if (provider === 'gemini') result = await analyzeWithGemini(config.token, transcript, baseSystemPrompt, selected.id);
+                else result = await analyzeWithOpenAI(config.token, transcript, baseSystemPrompt, selected.id);
             }
-
-            if (result?.text) {
-                console.log(`[AI] Analysis succeeded with ${config.name}`);
-                return { text: result.text, provider };
-            }
-        } catch (err) {
-            lastError = err;
-            console.warn(`[AI] ${config.name} failed:`, err.message);
-            continue; // Try next provider
+        } catch (error) {
+            throw providerError(provider, error);
         }
     }
+    if (!result?.text) throw new Error('The selected AI provider returned no content. Try again.');
+    return { text: result.text, provider, model: result.model };
 
-    throw lastError || new Error('No AI provider configured. Add an API key in Settings â†’ AI.');
 });
 
-async function analyzeWithCopilot(token, transcript, systemPrompt) {
-    const { CopilotClient } = await import('@github/copilot-sdk');
-    const copilotDataDirectory = path.join(app.getPath('userData'), 'copilot-sessions');
-    mkdirSync(copilotDataDirectory, { recursive: true });
-    const client = new CopilotClient({
-        gitHubToken: token,
-        useLoggedInUser: false,
-        mode: 'empty',
-        baseDirectory: copilotDataDirectory,
-        logLevel: 'error',
-    });
+async function analyzeWithCopilot(token, transcript, systemPrompt, requestedModel) {
+    const client = await createTranscriptCopilotClient(token);
 
     const chunks = splitTranscript(transcript, 30000);
     if (chunks.length > 100) throw new Error('Transcript requires more than 100 segments.');
 
-    await client.start();
     try {
+        await client.start();
+        const selected = resolveProviderModel('copilot', requestedModel, normalizeProviderModels('copilot', await client.listModels()));
+        let actualModel;
         const runPrompt = async (prompt) => {
             const session = await client.createSession({
+                model: selected.id,
                 availableTools: [], tools: [], enableSkills: false, enablePlugins: false,
                 infiniteSessions: { enabled: false },
                 systemMessage: { content: systemPrompt },
             });
+            actualModel = undefined;
+            const unsubscribe = session.on('assistant.usage', event => { if (typeof event.data?.model === 'string') actualModel = event.data.model; });
             try {
                 const response = await session.sendAndWait({ prompt }, 300000);
                 if (!response?.data?.content) throw new Error('No content returned');
                 return response.data.content;
             } finally {
+                unsubscribe();
                 await session.disconnect();
             }
         };
@@ -2734,7 +2897,9 @@ async function analyzeWithCopilot(token, transcript, systemPrompt) {
                 const summary = await runPrompt(`Summarize transcript segment ${i + 1} of ${chunks.length}. Preserve sermon themes, scripture references, key teaching points, prayers, announcements, dates, names, and action items. Remove no meaningful detail, do not invent facts, and mark uncertain speech. Do not write social posts yet.\n\n${chunks[i]}`);
                 summaries.push(`Segment ${i + 1}:\n${summary}`);
             }
+            let rounds = 0;
             while (summaries.join('\n\n').length > 30000) {
+                if (++rounds > 4) throw new Error('The transcript is too long to summarize reliably. Try a shorter section.');
                 const condensed = [];
                 for (let i = 0; i < summaries.length; i += 5) {
                     const summary = await runPrompt(`Merge these summaries from one long church-service transcript. Preserve all distinct teaching points, references, prayers, announcements, names, and dates. Remove repetition only; invent nothing. Mark uncertainty.\n\n${summaries.slice(i, i + 5).join('\n\n')}`);
@@ -2753,18 +2918,19 @@ For the seven-day plan, provide exactly seven distinct entries, Day 1 through Da
 
 Keep the summary and sermon sections useful but concise. Do not claim posts have been scheduled or published.\n\n${sourceMaterial}`);
 
-        return { text: finalText };
+        return { text: finalText, model: actualModel || undefined };
     } finally {
         await client.stop();
     }
 }
 
-async function analyzeWithGemini(apiKey, transcript, systemPrompt) {
+async function analyzeWithGemini(apiKey, transcript, systemPrompt, selectedModel) {
     const { GoogleGenerativeAI } = await import('@google/generative-ai');
     const genAI = new GoogleGenerativeAI(apiKey);
-    const model = genAI.getGenerativeModel({ model: 'gemini-1.5-flash' });
+    const model = genAI.getGenerativeModel({ model: selectedModel });
 
     const chunks = splitTranscript(transcript, 30000);
+    if (chunks.length > 100) throw new Error('Transcript requires more than 100 segments.');
     
     let sourceMaterial = transcript;
     if (chunks.length > 1) {
@@ -2776,7 +2942,9 @@ async function analyzeWithGemini(apiKey, transcript, systemPrompt) {
             if (!summary) throw new Error('No content returned');
             summaries.push(`Segment ${i + 1}:\n${summary}`);
         }
+        let rounds = 0;
         while (summaries.join('\n\n').length > 30000) {
+            if (++rounds > 4) throw new Error('The transcript is too long to summarize reliably. Try a shorter section.');
             const condensed = [];
             for (let i = 0; i < summaries.length; i += 5) {
                 const prompt = `${systemPrompt}\n\nMerge these summaries from one long church-service transcript. Preserve all distinct teaching points, references, prayers, announcements, names, and dates. Remove repetition only; invent nothing. Mark uncertainty.\n\n${summaries.slice(i, i + 5).join('\n\n')}`;
@@ -2801,38 +2969,33 @@ Keep the summary and sermon sections useful but concise. Do not claim posts have
     const result = await model.generateContent(finalPrompt);
     const text = result.response.text();
     if (!text) throw new Error('No content returned');
-    return { text };
+    return { text, model: result.response.modelVersion || selectedModel };
 }
 
-async function analyzeWithOpenAI(apiKey, transcript, systemPrompt) {
+async function analyzeWithOpenAI(apiKey, transcript, systemPrompt, selectedModel) {
     const { default: OpenAI } = await import('openai');
-    const openai = new OpenAI({ apiKey });
+    const openai = new OpenAI({ apiKey, maxRetries: 0, timeout: 120000 });
 
     const chunks = splitTranscript(transcript, 30000);
+    if (chunks.length > 100) throw new Error('Transcript requires more than 100 segments.');
     
     let sourceMaterial = transcript;
     if (chunks.length > 1) {
         let summaries = [];
         for (let i = 0; i < chunks.length; i++) {
             const prompt = `${systemPrompt}\n\nSummarize transcript segment ${i + 1} of ${chunks.length}. Preserve sermon themes, scripture references, key teaching points, prayers, announcements, dates, names, and action items. Remove no meaningful detail, do not invent facts, and mark uncertain speech. Do not write social posts yet.\n\n${chunks[i]}`;
-            const completion = await openai.chat.completions.create({
-                model: 'gpt-4o-mini',
-                messages: [{ role: 'user', content: prompt }],
-                max_tokens: 4000,
-            });
+            const completion = await createOpenAICompletion(openai, selectedModel, prompt);
             const summary = completion.choices[0]?.message?.content;
             if (!summary) throw new Error('No content returned');
             summaries.push(`Segment ${i + 1}:\n${summary}`);
         }
+        let rounds = 0;
         while (summaries.join('\n\n').length > 30000) {
+            if (++rounds > 4) throw new Error('The transcript is too long to summarize reliably. Try a shorter section.');
             const condensed = [];
             for (let i = 0; i < summaries.length; i += 5) {
                 const prompt = `${systemPrompt}\n\nMerge these summaries from one long church-service transcript. Preserve all distinct teaching points, references, prayers, announcements, names, and dates. Remove repetition only; invent nothing. Mark uncertainty.\n\n${summaries.slice(i, i + 5).join('\n\n')}`;
-                const completion = await openai.chat.completions.create({
-                    model: 'gpt-4o-mini',
-                    messages: [{ role: 'user', content: prompt }],
-                    max_tokens: 4000,
-                });
+                const completion = await createOpenAICompletion(openai, selectedModel, prompt);
                 const summary = completion.choices[0]?.message?.content;
                 if (!summary) throw new Error('No content returned');
                 condensed.push(summary);
@@ -2850,21 +3013,19 @@ For the seven-day plan, provide exactly seven distinct entries, Day 1 through Da
 
 Keep the summary and sermon sections useful but concise. Do not claim posts have been scheduled or published.\n\n${sourceMaterial}`;
 
-    const completion = await openai.chat.completions.create({
-        model: 'gpt-4o-mini',
-        messages: [{ role: 'user', content: finalPrompt }],
-        max_tokens: 8000,
-    });
+    const completion = await createOpenAICompletion(openai, selectedModel, finalPrompt, true);
     const text = completion.choices[0]?.message?.content;
     if (!text) throw new Error('No content returned');
-    return { text };
+    return { text, model: completion.model || selectedModel };
 }
 
-async function analyzeWithOpenRouter(apiKey, transcript, systemPrompt) {
+async function analyzeWithOpenRouter(apiKey, transcript, systemPrompt, selected) {
     const { default: OpenAI } = await import('openai');
     const openai = new OpenAI({ 
         apiKey, 
         baseURL: 'https://openrouter.ai/api/v1',
+        maxRetries: 0,
+        timeout: 120000,
         defaultHeaders: {
             'HTTP-Referer': 'https://mediaguy.app',
             'X-Title': 'MediaGuy',
@@ -2878,24 +3039,18 @@ async function analyzeWithOpenRouter(apiKey, transcript, systemPrompt) {
         let summaries = [];
         for (let i = 0; i < chunks.length; i++) {
             const prompt = `${systemPrompt}\n\nSummarize transcript segment ${i + 1} of ${chunks.length}. Preserve sermon themes, scripture references, key teaching points, prayers, announcements, dates, names, and action items. Remove no meaningful detail, do not invent facts, and mark uncertain speech. Do not write social posts yet.\n\n${chunks[i]}`;
-            const completion = await openai.chat.completions.create({
-                model: 'anthropic/claude-3.5-sonnet',
-                messages: [{ role: 'user', content: prompt }],
-                max_tokens: 4000,
-            });
+            const completion = await createOpenRouterCompletion(openai, selected, prompt);
             const summary = completion.choices[0]?.message?.content;
             if (!summary) throw new Error('No content returned');
             summaries.push(`Segment ${i + 1}:\n${summary}`);
         }
+        let rounds = 0;
         while (summaries.join('\n\n').length > 30000) {
+            if (++rounds > 4) throw new Error('The transcript is too long to summarize reliably. Try a shorter section.');
             const condensed = [];
             for (let i = 0; i < summaries.length; i += 5) {
                 const prompt = `${systemPrompt}\n\nMerge these summaries from one long church-service transcript. Preserve all distinct teaching points, references, prayers, announcements, names, and dates. Remove repetition only; invent nothing. Mark uncertainty.\n\n${summaries.slice(i, i + 5).join('\n\n')}`;
-                const completion = await openai.chat.completions.create({
-                    model: 'anthropic/claude-3.5-sonnet',
-                    messages: [{ role: 'user', content: prompt }],
-                    max_tokens: 4000,
-                });
+                const completion = await createOpenRouterCompletion(openai, selected, prompt);
                 const summary = completion.choices[0]?.message?.content;
                 if (!summary) throw new Error('No content returned');
                 condensed.push(summary);
@@ -2913,14 +3068,10 @@ For the seven-day plan, provide exactly seven distinct entries, Day 1 through Da
 
 Keep the summary and sermon sections useful but concise. Do not claim posts have been scheduled or published.\n\n${sourceMaterial}`;
 
-    const completion = await openai.chat.completions.create({
-        model: 'anthropic/claude-3.5-sonnet',
-        messages: [{ role: 'user', content: finalPrompt }],
-        max_tokens: 8000,
-    });
+    const completion = await createOpenRouterCompletion(openai, selected, finalPrompt, true);
     const text = completion.choices[0]?.message?.content;
     if (!text) throw new Error('No content returned');
-    return { text };
+    return { text, model: completion.model || selected.id };
 }
 
 
@@ -3258,12 +3409,14 @@ ipcMain.handle('virtual-camera-stop', event => isOperator(event) ? virtualCamera
 ipcMain.handle('virtual-camera-status', () => virtualCameraController.status());
 
 ipcMain.on('navigate-bible-projection', (event, direction) => {
+    if (!isLocalSender(event)) return;
     if (!bibleWindow || bibleWindow.isDestroyed() || !mainWindow || mainWindow.isDestroyed()) return;
     if (direction !== -1 && direction !== 1) return;
     mainWindow.webContents.send('bible-projection-navigate', direction);
 });
 
 ipcMain.on('type-bible-projection-key', (event, key) => {
+    if (!isLocalSender(event)) return;
     if (!mainWindow || mainWindow.isDestroyed()) return;
     if (typeof key !== 'string') return;
     mainWindow.webContents.send('bible-projection-key', key);
@@ -3366,11 +3519,12 @@ const runDisplayTest = (displayId, displayType) => {
 };
 
 ipcMain.on('test-display', (event, displayId, displayType) => {
+    if (!isOperator(event)) return;
     runDisplayTest(displayId, displayType);
 });
-ipcMain.handle('test-display', (event, displayId, displayType) => runDisplayTest(displayId, displayType));
+operatorHandle('test-display', (event, displayId, displayType) => runDisplayTest(displayId, displayType));
 
-ipcMain.handle('clear-cache', async () => {
+operatorHandle('clear-cache', async () => {
     try {
         const appSession = mainWindow && !mainWindow.isDestroyed()
             ? mainWindow.webContents.session
@@ -3395,13 +3549,15 @@ ipcMain.handle('clear-cache', async () => {
 });
 
 // Window controls for custom title bar
-ipcMain.on('window:minimize', () => {
+ipcMain.on('window:minimize', event => {
+    if (!isOperator(event)) return;
     if (mainWindow) {
         mainWindow.minimize();
     }
 });
 
-ipcMain.on('window:toggle-maximize', () => {
+ipcMain.on('window:toggle-maximize', event => {
+    if (!isOperator(event)) return;
     if (!mainWindow) return;
     if (mainWindow.isMaximized()) {
         mainWindow.unmaximize();
@@ -3410,7 +3566,8 @@ ipcMain.on('window:toggle-maximize', () => {
     }
 });
 
-ipcMain.on('window:close', () => {
+ipcMain.on('window:close', event => {
+    if (!isOperator(event)) return;
     if (mainWindow) {
         mainWindow.close();
     }
@@ -3421,10 +3578,11 @@ ipcMain.handle('window:is-maximized', () => {
 });
 
 // Close all displays (IPC)
-ipcMain.on('close-all-displays', () => {
+ipcMain.on('close-all-displays', event => {
+    if (!isOperator(event)) return;
     closeAllDisplays();
 });
-ipcMain.handle('close-all-displays', () => {
+operatorHandle('close-all-displays', () => {
     closeAllDisplays();
     return { ok: true };
 });
@@ -3443,6 +3601,7 @@ const saveRemoteConfig = (patch) => {
     try {
         if (!db) return;
         const config = { ...readRemoteConfig(), ...patch };
+        delete config.cameraInviteToken;
         db.prepare('INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)').run('remoteConfig', JSON.stringify(config));
     } catch (err) {
         console.error('Failed to save remote config:', err);
@@ -3451,7 +3610,7 @@ const saveRemoteConfig = (patch) => {
 
 let localDisplayState = {};
 
-const isLocalSender = (event) => BrowserWindow.getAllWindows().some(window => !window.isDestroyed() && window.webContents.id === event.sender.id);
+const isLocalSender = (event) => event.senderFrame === event.sender.mainFrame && BrowserWindow.getAllWindows().some(window => !window.isDestroyed() && window.webContents.id === event.sender.id);
 
 ipcMain.on('media-relay', (event, message) => {
     if (!isLocalSender(event) || event.senderFrame !== event.sender.mainFrame || !message || typeof message !== 'object') return;
@@ -3566,9 +3725,10 @@ const startCloudflareTunnel = () => {
         let config = readRemoteConfig();
         let serverStatus = remoteServer.status();
         if (!serverStatus.running) {
-            serverStatus = await remoteServer.start({ directory: path.join(__dirname, 'public'), port: config.port, pin: config.pin, cameraInviteToken: config.cameraInviteToken });
+            serverStatus = await remoteServer.start({ directory: path.join(__dirname, 'public'), port: config.port, pin: config.pin });
             if (startGeneration !== cloudflaredStartGeneration) return { ok: false, error: 'Cloudflare tunnel start was cancelled.' };
-            saveRemoteConfig({ enabled: true, port: serverStatus.port, pin: serverStatus.accessPin, cameraInviteToken: serverStatus.cameraInviteToken });
+            remoteServer.publish(localDisplayState);
+            saveRemoteConfig({ enabled: true, port: serverStatus.port, pin: serverStatus.accessPin });
         }
         if (!config.pin) {
             config = { ...config, pin: serverStatus.accessPin };
@@ -3638,29 +3798,30 @@ ipcMain.handle('youtube-player-url', async event => {
     catch { return ''; }
 });
 
-ipcMain.handle('remote-tunnel-start', () => startCloudflareTunnel());
-ipcMain.handle('remote-tunnel-stop', () => ({ ok: true, ...stopCloudflareTunnel() }));
-ipcMain.handle('remote-tunnel-status', () => ({ ...cloudflareTunnelState }));
-ipcMain.on('remote-tunnel-status-subscribe', (event) => event.sender.send('remote-tunnel-status', cloudflareTunnelState));
+operatorHandle('remote-tunnel-start', () => startCloudflareTunnel());
+operatorHandle('remote-tunnel-stop', () => ({ ok: true, ...stopCloudflareTunnel() }));
+operatorHandle('remote-tunnel-status', () => ({ ...cloudflareTunnelState }));
+ipcMain.on('remote-tunnel-status-subscribe', (event) => { if (isOperator(event)) event.sender.send('remote-tunnel-status', cloudflareTunnelState); });
 
-ipcMain.handle('remote-server-start', async () => {
+operatorHandle('remote-server-start', async () => {
     const config = readRemoteConfig();
     try {
         const result = await remoteServer.start({
             directory: path.join(__dirname, 'public'),
             port: config.port,
             pin: config.pin,
-            cameraInviteToken: config.cameraInviteToken,
+            
         });
 
-        saveRemoteConfig({ enabled: true, port: result.port, pin: result.accessPin, cameraInviteToken: result.cameraInviteToken });
+        saveRemoteConfig({ enabled: true, port: result.port, pin: result.accessPin });
+        remoteServer.publish(localDisplayState);
         return { ok: true, ...result };
     } catch (error) {
         return { ok: false, error: error.message };
     }
 });
 
-ipcMain.handle('remote-https-start', async (event, options) => {
+operatorHandle('remote-https-start', async (event, options) => {
     if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== event.sender.mainFrame) return {ok:false,error:'Only the MediaGuy operator can change camera security.'};
     const config = readRemoteConfig();
     try {
@@ -3670,13 +3831,14 @@ ipcMain.handle('remote-https-start', async (event, options) => {
                 directory: path.join(__dirname, 'public'),
                 port: config.port,
                 pin: config.pin,
-                cameraInviteToken: config.cameraInviteToken,
+                
             });
+            remoteServer.publish(localDisplayState);
             saveRemoteConfig({
                 enabled: true,
                 port: httpResult.port,
                 pin: httpResult.accessPin,
-                cameraInviteToken: httpResult.cameraInviteToken,
+
             });
         }
         let certificate;
@@ -3716,9 +3878,9 @@ ipcMain.handle('remote-https-start', async (event, options) => {
     }
 });
 
-ipcMain.handle('remote-https-stop', () => ({ ok: true, ...remoteServer.stopHttps() }));
+operatorHandle('remote-https-stop', () => ({ ok: true, ...remoteServer.stopHttps() }));
 
-ipcMain.handle('remote-certificate-download', (event, requestedUrl) => {
+operatorHandle('remote-certificate-download', (event, requestedUrl) => {
     const status = remoteServer.status();
     const url = status.certificateUrls.find(item => item.url === requestedUrl)?.url || status.certificateUrl;
     if (!url || !status.certificateAvailable) return { ok: false, error: 'The local certificate is unavailable.' };
@@ -3726,15 +3888,17 @@ ipcMain.handle('remote-certificate-download', (event, requestedUrl) => {
     return { ok: true };
 });
 
-ipcMain.handle('remote-server-stop', () => {
+operatorHandle('remote-server-stop', () => {
     stopCloudflareTunnel();
     saveRemoteConfig({ enabled: false });
     return { ok: true, ...remoteServer.stop() };
 });
 
-ipcMain.handle('remote-server-status', () => ({ ...remoteServer.status(), accessPin: readRemoteConfig().pin || remoteServer.status().accessPin }));
+operatorHandle('remote-server-status', () => ({ ...remoteServer.status(), accessPin: readRemoteConfig().pin || remoteServer.status().accessPin }));
 
-ipcMain.handle('remote-server-set-pin', (event, pin) => {
+operatorHandle('remote-rotate-camera-invite', () => remoteServer.rotateCameraInvite());
+operatorHandle('remote-disconnect-client', (event, id) => remoteServer.disconnectClient(typeof id === 'string' ? id : ''));
+operatorHandle('remote-server-set-pin', (event, pin) => {
     const clean = typeof pin === 'string' ? pin.trim().slice(0, 24) : '';
     if (clean.length < 8) return { ok: false, error: 'Access PINs must be at least 8 characters long.', ...remoteServer.status() };
     saveRemoteConfig({ pin: clean });
@@ -3762,6 +3926,7 @@ ipcMain.on('local-send-signal', (event, target, payload) => {
 });
 
 ipcMain.on('open-external-url', (event, target) => {
+    if (!isLocalSender(event)) return;
     try {
         const parsed = new URL(String(target));
         if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
@@ -3778,9 +3943,10 @@ app.whenReady().then(async () => {
                 directory: path.join(__dirname, 'public'),
                 port: config.port,
                 pin: config.pin,
-                cameraInviteToken: config.cameraInviteToken,
+                
             });
-            saveRemoteConfig({ port: result.port, pin: result.accessPin, cameraInviteToken: result.cameraInviteToken });
+            saveRemoteConfig({ port: result.port, pin: result.accessPin });
+            remoteServer.publish(localDisplayState);
             console.log(`Remote access running on port ${result.port}`);
         } catch (error) {
             console.error('Remote server failed to start:', error);

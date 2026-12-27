@@ -207,15 +207,15 @@ function BibleContent({ suppressLaunchSplash = false, embedded = false, onThemeO
   const effectiveSettings = { ...settings, ...(data?.themeOverride || {}) };
   return (
     <div className="fixed inset-0 overflow-hidden z-10">
-      {!embedded && !showLaunchSplash && !activeScheduledVideo && <LiveProgramBackground settings={effectiveSettings} connection={remote} />}
-      {!embedded && <LiveCaptionOverlay caption={remote.state.caption} />}
+      {!embedded && (!showLaunchSplash && !activeScheduledVideo) && <LiveProgramBackground settings={effectiveSettings} connection={remote} />}
+      <div className="absolute inset-0">{!embedded && <LiveCaptionOverlay caption={remote.state.caption} />}
       {!embedded && !showLaunchSplash && <NewsTickerOverlay ticker={remote.state.newsTicker} captionActive={remote.state.caption?.enabled}/>}
       {activeScheduledVideo?.mode === 'background' && <><ScheduledVideoPlayer schedule={activeScheduledVideo} className="z-0" onFinish={() => finishScheduledVideo(activeScheduledVideo.id)} /><RemoteCameraVideo conn={remote} enabled programVisible={false} className="absolute inset-0 z-10 h-full w-full" /></>}
       {data && <><ProjectionSurface live hideBackground settings={effectiveSettings} verses={data.verses} songText={data.songText} songStyle={data.songStyle} referenceOnly={data.referenceOnly} translationName={data.translationName} className="h-full w-full z-10" />
       {data.description && <div className="absolute left-0 right-0 top-[5%] z-10 text-center text-[3cqh] font-semibold" style={{ color: effectiveSettings.textColor }}>{data.description}</div>}</>}
       {activeScheduledVideo?.mode === 'takeover' && <ScheduledVideoPlayer schedule={activeScheduledVideo} className="z-20" onFinish={() => finishScheduledVideo(activeScheduledVideo.id)} />}
       {!embedded && <BrandingOverlay />}
-      {showLaunchSplash && <DisplayLaunchSplash />}
+      {showLaunchSplash && <DisplayLaunchSplash />}</div>
     </div>
   );
 }

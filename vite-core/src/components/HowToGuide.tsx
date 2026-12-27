@@ -65,7 +65,7 @@ const guideSections: GuideSection[] = [
       {
         title: 'Find the main areas',
         summary: 'The top navigation switches between the workspaces.',
-        steps: ['Timer manages the service clock and programme order.', 'Bible/Songs browses scripture and edits songs. Auto Detect opens from its top bar without leaving the workspace.', 'Display & Background assigns output screens, sets shared projection styles, and manages live background sources. Use the ? button for help with the current screen.', 'Drag a tab to reorder the navigation; the order is remembered.'],
+        steps: ['Timer manages the service clock and programme order.', 'Bible/Songs browses scripture and edits songs. Auto Detect opens from its top bar without leaving the workspace.', 'Display & Background assigns output screens, sets shared projection styles, and manages live background sources. Use the ? button for help with the current screen.', 'Bible/Songs opens first by default. Drag a tab to reorder the navigation; the order is remembered. Drag the MediaGuy logo/name or empty title-bar space to move the app.'],
       },
     ],
   },
@@ -121,18 +121,18 @@ const guideSections: GuideSection[] = [
       {
         title: 'Edit, find, and keep the transcript',
         summary: 'The transcript stays editable and is saved on this device until you clear it.',
-        steps: ['Click in the transcript to correct or add text; edits are saved automatically.', 'Search transcript finds each matching phrase. Use the arrows or Enter / Shift+Enter to move between matches.', 'Use the labeled Copy and Download buttons to keep a copy. Clear transcript removes the saved text, speaker segments, search state, detected reference, and pending Scripture cue; it does not close Auto Detect.', 'Auto Detect scans live, typed, and pasted text. While it is live, use the Auto Project button beside Auto Detect history. It is off by default; when on, it sends a detected reference to the display after two seconds without changing your current workspace. While a Bible verse is live, say “next verse,” “previous verse,” “next chapter,” or “previous chapter” to navigate; commands are recognized from new speech, not transcript edits. Song and practice previews are not voice-controlled.', 'Click Cancel on a Scripture cue to stop it. Jump to Bible opens the Bible workspace and sends the reference immediately when Auto Project is on. With Auto Project off, the prompt keeps its normal ten-second timeout and will not project unless you click Jump to Bible.'],
+        steps: ['Click in the transcript to correct or add text; edits are saved automatically.', 'Search transcript finds each matching phrase. Use the arrows or Enter / Shift+Enter to move between matches.', 'Use the labeled Copy and Download buttons to keep a copy. Clear beside Start/Stop removes the saved text, speaker segments, search state, detected reference, pending Scripture cue and current social draft after confirmation; it does not close Auto Detect.', 'Auto Detect scans live, typed, and pasted text. While it is live, use the Auto Project button beside Auto Detect history. It is off by default; when on, it sends a detected reference to the display after two seconds without changing your current workspace. While a Bible verse is live, say “next verse,” “previous verse,” “next chapter,” or “previous chapter” to navigate; commands are recognized from new speech, not transcript edits. Song and practice previews are not voice-controlled.', 'Click Cancel on a Scripture cue to stop it. Jump to Bible opens the Bible workspace and sends the reference immediately when Auto Project is on. With Auto Project off, the prompt keeps its normal ten-second timeout and will not project unless you click Jump to Bible.'],
       },
       {
         title: 'Archive, captions and timestamps',
         summary: 'Keep an editable record of the service and optionally show the speech on the audience screen.',
-        steps: ['In Transcript, use Timestamps to show or hide recognition segment times.','Open Transcript archive, enter a service name, then Archive current. Use Restore when the microphone is stopped, or Delete to remove an old archive.','Export VTT downloads timed caption cues. Recognition completion times are approximate, so review the file before using it as video subtitles.','Enable Show live captions on output when you want the audience to see speech text. Turn it off to remove the caption layer.'],
+        steps: ['In Transcript, use Timestamps to show or hide recognition segment times.','Open Library → Archives, enter a service name, then Archive current. Use Restore when the microphone is stopped, or Delete to remove an old archive. Use Library → Notes to save and export sermon notes.','Library → Export subtitles downloads timed caption cues in VTT format. Recognition completion times are approximate, so review the file before using it as video subtitles.','Enable Live captions beside the Transcript and Social studio tabs when you want the audience to see speech text. Turn it off to remove the caption layer.'],
         note: 'Archiving and downloading are separate from the current transcript. Export important records before clearing them.',
       },
       {
         title: 'Create a social plan',
         summary: 'AI analysis is optional and only runs when requested.',
-        steps: ['Select AI settings in the Auto Detect panel and choose GitHub Copilot, Google Gemini, OpenAI, or OpenRouter.', 'For Copilot, sign in to GitHub and create a token with Copilot access. For Gemini, create an API key in Google AI Studio. OpenAI and OpenRouter require keys from their provider websites.', 'Enter the token or key in Settings and save it. Use the ? help button if you need to return to this guide.', 'Select Generate weekly plan to open Social studio. Review and edit the result, then create graphics and schedule them. See Social Studio for the full workflow. Nothing is published automatically; AI is not needed for Bible detection.'],
+        steps: ['Open Social studio in the Auto Detect panel and select AI settings and choose GitHub Copilot, Google Gemini, OpenAI, or OpenRouter.', 'For Copilot, sign in to GitHub and create a token with Copilot access. For Gemini, create an API key in Google AI Studio. OpenAI and OpenRouter require keys from their provider websites.', 'Save your token or key in Settings to load the live model list. Search or refresh models and select one for Gemini, OpenAI or Copilot. For OpenRouter, leave AutoFree selected or choose an available manual model. Paid OpenRouter models require confirmation. Other providers use your account plan and billing.', 'Select Generate weekly plan in Social studio. Review and edit the result, then create graphics and schedule them. See Social Studio for the full workflow. Nothing is published automatically; AI is not needed for Bible detection.'],
         note: 'Transcript text is sent to the selected AI provider only after you request analysis.',
       },
     ],
@@ -226,6 +226,20 @@ const guideSections: GuideSection[] = [
     ],
   },
   {
+    id:'studio',
+    title:'Production studio & service plans',
+    shortTitle:'Production studio',
+    icon:<Monitor size={17}/>,
+    screenshot:'./guide/timer-dashboard.png',
+    screenshotAlt:'MediaGuy timer workspace',
+    topics:[
+      {title:'Save and recall scenes',summary:'Reuse your current presentation setup without creating another video stream.',steps:['Open Display & Background and take the desired source and PiP layout live.','Open Scenes, give it a name and choose Save current.','Select Take live beside a saved scene. Reconnect any cameras or re-add missing media first.','Set PiP size in Preview, then take PiP live. Use no more than four PiP inputs on slower PCs.'],note:'Scenes save the current shared text settings, source, PiP, ticker and timer visibility. They do not record video or change audio.'},
+      {title:'Service plans and cue reports',summary:'Save reusable orders of service for different events.',steps:['Open Rundown. Add programme, Bible, song and scene cues with optional planned minutes.','Arrange cues, name the plan and Save plan. Load a saved service before the event.','Take cues live or select Next cue. Start a new service log before the event, then Export report afterwards.'],note:'Actual durations are estimated from the time between successful cues.'},
+      {title:'Library and system health',summary:'Find frequently used resources and keep a backup.',steps:['Use Favorites in Bible and Songs, and the media search, filters and star buttons in Display & Background. Check files identifies missing local media.','Open Auto Detect → Library → Notes to save sermon points and export them. Search saved transcripts in the archive.','Use the portable workspace backup for media files and settings. Automatic database backups are retained.','Keep the standard 1080p profile or select Auto, which chooses 480p or 720p based on processor core count.']},
+      {title:'Manage remote devices',summary:'Find devices connected to MediaGuy and renew invitations.',steps:['Open Remote access in the top bar. Check Connected devices. Disconnect a device to end its current session.','Renew camera invitation to invalidate old camera links. Existing connected cameras stay active. Scan the new link for new connections.'],note:'Camera links are refreshed when the server restarts and expire after 12 hours. Change the remote PIN or renew the invitation to prevent reconnecting with old credentials.'}
+    ]
+  },
+  {
     id: 'remote',
     title: 'Phone remote & displays',
     shortTitle: 'Remote & displays',
@@ -290,7 +304,7 @@ export function HowToGuide({
   variant = 'modal',
   initialSection = 'start',
   updateStatus = { status: 'unsupported', message: 'Update checks are available in installed builds.' },
-  appVersion = '2.0.2',
+  appVersion = '1.0.4',
   onCheckForUpdates,
   onDownloadUpdate,
   onInstallUpdate,

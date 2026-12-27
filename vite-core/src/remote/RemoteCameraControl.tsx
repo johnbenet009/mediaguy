@@ -316,6 +316,14 @@ export default function RemoteCameraControl() {
 		setStream(null);
 	};
 
+    useEffect(()=>{
+      if(!conn.auth.disconnectedByOperator&&!conn.auth.invalidCamera)return;
+      streamRef.current?.getTracks().forEach(track=>track.stop());
+      streamRef.current=null;
+      setStream(null);
+      void voiceContext.current?.close().catch(()=>undefined);voiceContext.current=null;
+    },[conn.auth.disconnectedByOperator,conn.auth.invalidCamera]);
+
 	return (
 		<PinGate conn={conn}>
 			<div className="min-h-dvh bg-slate-950 text-white">

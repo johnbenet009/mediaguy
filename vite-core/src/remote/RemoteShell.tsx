@@ -18,6 +18,7 @@ export function PinGate({ conn, children }: { conn: RemoteConnection; children: 
 		return () => clearInterval(timer);
 	}, [retryUntil]);
 	const retrySeconds = Math.max(0, Math.ceil((retryUntil - clock) / 1000));
+    if(conn.auth.invalidCamera||conn.auth.disconnectedByOperator)return <div className="grid min-h-screen place-items-center bg-slate-950 p-5 text-white"><section className="w-full max-w-sm space-y-4 rounded-xl border border-slate-700 bg-slate-900 p-6 text-center"><h1 className="text-xl font-bold">{conn.auth.invalidCamera?'Camera link expired':'Disconnected by MediaGuy'}</h1><p className="text-sm text-slate-300">{conn.auth.invalidCamera?'Ask the operator for a new camera QR code or invitation link.':'The operator has ended this connection. Ask before connecting again.'}</p>{!conn.auth.invalidCamera&&<button className="rounded bg-cyan-800 px-4 py-3 font-semibold" onClick={()=>window.location.reload()}>Reconnect</button>}</section></div>;
 	if (!conn.auth.required || conn.auth.ok) return <>{children}</>;
 	return (
 		<div className="min-h-screen bg-slate-950 flex items-center justify-center p-6">

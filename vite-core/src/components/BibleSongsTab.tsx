@@ -1,3 +1,5 @@
+import { confirmAction, notifyAction } from './actionDialog';
+import { readList, saveList } from './workspaceLists';
 import { TimerVisibilityButtons } from './TimerVisibilityButtons';
 import { escapeSongHtml, sanitizeSongHtml } from './songHtml';
 import React, { useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
@@ -322,6 +324,10 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
 }) => {
   const [innerTab, setInnerTab] = useState<'bible' | 'songs'>('bible');
   const [mobileBiblePane, setMobileBiblePane] = useState<BibleMobilePane>('books');
+  const [bibleFavorites,setBibleFavorites]=useState(()=>readList<BibleReference>('mediaguy.bibleFavorites'));
+  const [favoritesOnly,setFavoritesOnly]=useState(false);
+  const [songFavorites,setSongFavorites]=useState(()=>readList<string>('mediaguy.songFavorites'));
+  const [favoriteSongsOnly,setFavoriteSongsOnly]=useState(false);
   const [bibleTool, setBibleTool] = useState<BibleTool>('browse');
   const [displayNoticeDismissed, setDisplayNoticeDismissed] = useState(() => sessionStorage.getItem('bibleDisplayNoticeDismissed') === 'true');
   const [showInternetInfo, setShowInternetInfo] = useState(false);
@@ -836,6 +842,13 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
     return `${first.book_name} ${first.chapter}${range}`;
   };
 
+  const toggleBibleFavorite=(verses:Verse[])=>{
+    if(!verses.length)return;
+    const label=referenceLabel(verses);
+    const next=bibleFavorites.some(item=>item.label===label)?bibleFavorites.filter(item=>item.label!==label):[{id:crypto.randomUUID(),label,verses,addedAt:Date.now()},...bibleFavorites].slice(0,150);
+    try{saveList('mediaguy.bibleFavorites',next);setBibleFavorites(next);}catch{void notifyAction('Could not save favorite. Storage may be full.');}
+  };
+  const toggleSongFavorite=(id:string)=>{try{const next=songFavorites.includes(id)?songFavorites.filter(item=>item!==id):[...songFavorites,id];saveList('mediaguy.songFavorites',next);setSongFavorites(next);}catch{void notifyAction('Could not save favorite.');}};
   const rememberPresentation = (verses: Verse[]) => {
     if (verses.length === 0) return;
     const entry: BibleReference = { id: `${Date.now()}-${verses[0].book}-${verses[0].chapter}-${verses[0].verse}`, label: referenceLabel(verses), verses, addedAt: Date.now() };
@@ -1262,7 +1275,7 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
   };
 
   const filteredBooks = books.filter(b => b.name.toLowerCase().includes(bookFilter.toLowerCase()));
-  const filteredSongs = useMemo(() => searchSongs(savedSongs, songSearch), [savedSongs, songSearch]);
+  const filteredSongs = useMemo(() => searchSongs(savedSongs, songSearch).filter(item=>!favoriteSongsOnly||songFavorites.includes(item.song.id)), [savedSongs, songSearch,favoriteSongsOnly,songFavorites]);
 
   const saveSong = () => {
     const title = songTitle.trim();
@@ -1302,9 +1315,18 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
     if(!saved) return Boolean(songTitle.trim()||songSlides.some(slide=>songHtmlToText(slide.html).trim()));
     return saved.title !== songTitle.trim() || JSON.stringify(savedSongSlides(saved)) !== JSON.stringify(songSlides) || JSON.stringify(songTextTheme(saved.themeOverride)) !== JSON.stringify(songThemeOverride);
   };
-  const confirmSongChange = () => !hasUnsavedSong() || window.confirm('You have unsaved lyrics or slide edits. Discard these changes?');
-  const startNewSong = (force = false) => {
-    if (!force && !confirmSongChange()) return;
+  const songConfirmation = useRef<Promise<boolean> | null>(null);
+  const confirmSongChange = async () => {
+    if (!hasUnsavedSong()) return true;
+    if (!songConfirmation.current) {
+      const pending = confirmAction('You have unsaved lyrics or slide edits. Discard these changes?', { title: 'Unsaved song', confirmLabel: 'Discard changes' });
+      songConfirmation.current = pending;
+      void pending.finally(() => { if (songConfirmation.current === pending) songConfirmation.current = null; });
+    }
+    return songConfirmation.current;
+  };
+  const startNewSong = async (force = false) => {
+    if (!force && !(await confirmSongChange())) return;
     setSelectedSongId(null);
     setSongTitle('');
     setSongSourceUrl('');
@@ -1317,9 +1339,9 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
     setSongSaveMessage('');
   };
 
-  const openSong = (song: SavedSong) => {
+  const openSong = async (song: SavedSong) => {
     if (song.id===selectedSongId) return true;
-    if(!confirmSongChange()) return false;
+    if(!(await confirmSongChange())) return false;
     setSelectedSongId(song.id);
     setSongTitle(song.title);
     setSongSourceUrl(song.sourceUrl || '');
@@ -1333,12 +1355,12 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
     return true;
   };
 
-  const presentSavedSongFromFirstSlide = (song: SavedSong) => {
+  const presentSavedSongFromFirstSlide = async (song: SavedSong) => {
     const slides = savedSongSlides(song);
     const firstSlideIndex = slides.findIndex(slide => songHtmlToText(slide.html).trim());
     const title = song.title.trim();
     if (song.id===selectedSongId) {const first=songSlides.findIndex(slide=>songHtmlToText(slide.html).trim());if(first>=0)presentSongSlide(first);return;}
-    if(!openSong(song)) return;
+    if(!(await openSong(song))) return;
     if (!title) {
       setSongSaveMessage('Add a title before presenting this song.');
       return;
@@ -1356,8 +1378,8 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
     setLiveSong({ title, slide: firstSlideIndex, songId: song.id, isEnd: false });
   };
 
-  const deleteSong = (song: SavedSong) => {
-    if (!window.confirm(`Delete "${song.title}" from the song library?`)) return;
+  const deleteSong = async (song: SavedSong) => {
+    if (!await confirmAction(`Delete "${song.title}" from the song library?`)) return;
     setSavedSongs(previous => previous.filter(item => item.id !== song.id));
     if (selectedSongId === song.id) startNewSong(true);
     setSongSaveMessage(`Deleted "${song.title}".`);
@@ -1484,7 +1506,7 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
     setSongSaveMessage('');
   };
 
-  const modifySlide = (action: 'up'|'down'|'duplicate'|'remove') => {
+  const modifySlide = async (action: 'up'|'down'|'duplicate'|'remove') => {
     if (isProjecting && liveSong?.songId===selectedSongId && liveSong?.title===songTitle) return;
     const next = [...songSlides];
     const index = Math.max(0,Math.min(activeSlide,next.length-1));
@@ -1492,11 +1514,11 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
     if(action==='up' && index>0){[next[index-1],next[index]]=[next[index],next[index-1]];selected=index-1;}
     if(action==='down'&&index<next.length-1){[next[index+1],next[index]]=[next[index],next[index+1]];selected=index+1;}
     if(action==='duplicate'){next.splice(index+1,0,{...next[index]});selected=index+1;}
-    if(action==='remove'){if(!window.confirm('Remove the selected slide?'))return;next.splice(index,1);selected=Math.max(0,Math.min(index,next.length-1));}
+    if(action==='remove'){if(!await confirmAction('Remove the selected slide?'))return;next.splice(index,1);selected=Math.max(0,Math.min(index,next.length-1));}
     setSongSlides(next.length?next:[{...DEFAULT_SONG_SLIDE}]);setActiveSlide(selected);setPreviewedSongSlideIndex(null);setEditorSyncKey(key=>key+1);setSongSaveMessage('');
   };
   const loadOnlineHymn = async (resource: OnlineResource) => {
-    if (!confirmSongChange()) return;
+    if (!(await confirmSongChange())) return;
     setOnlineResourceLoadingPath(resource.path);
     setOnlineResourcesError('');
     try {
@@ -1816,10 +1838,11 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
               ['search', Search, 'Search'],
               ['history', History, `History${bibleHistory.length ? ` · ${bibleHistory.length}` : ''}`],
             ] as const).map(([tool, Icon, label]) => (
-              <button key={tool} type="button" onClick={() => setBibleTool(tool)} aria-pressed={bibleTool === tool} className={`inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded px-2.5 text-xs font-bold transition-colors ${bibleTool === tool ? 'bg-gray-700 text-white' : 'text-gray-400 hover:bg-gray-800 hover:text-white'}`}>
+              <button key={tool} type="button" onClick={() => {setFavoritesOnly(false);setBibleTool(tool);}} aria-pressed={bibleTool === tool} className={`inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded px-2.5 text-xs font-bold transition-colors ${bibleTool === tool ? 'bg-gray-700 text-white' : 'text-gray-400 hover:bg-gray-800 hover:text-white'}`}>
                 <Icon size={14} /> {label}
               </button>
             ))}
+            <button className="rounded px-2 py-2 text-xs font-semibold text-amber-300 hover:bg-slate-800" disabled={!currentSelectedVerses.length} onClick={()=>toggleBibleFavorite(currentSelectedVerses)}>☆ Save passage</button><button className="rounded px-2 py-2 text-xs font-semibold text-amber-300 hover:bg-slate-800" onClick={()=>{setFavoritesOnly(true);setBibleTool('history');}}>Favorites ({bibleFavorites.length})</button>
             <span className="ml-auto hidden items-center gap-1 whitespace-nowrap px-2 text-[10px] text-gray-500 xl:inline-flex"><Keyboard size={12} /> Type to jump</span>
             <select aria-label="Bible version" value={selectedBibleTranslationId} onChange={event => selectBibleTranslation(event.target.value)} className="ml-auto h-8 max-w-40 shrink-0 rounded border border-gray-700 bg-gray-950 px-2 text-[10px] font-bold text-gray-200">
               {availableBibleTranslations.map(translation => <option key={translation.id} value={translation.id}>{translation.name}</option>)}
@@ -1899,21 +1922,21 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
           ) : bibleTool === 'history' ? (
             <section className="min-h-0 flex-1 overflow-y-auto p-3" aria-label="Bible presentation history">
               <div className="mb-2 flex items-center justify-between gap-3">
-                <h2 className="text-sm font-bold text-white">Presented this session</h2>
-                {bibleHistory.length > 0 && <button type="button" onClick={() => setBibleHistory([])} className="rounded px-2 py-1 text-xs font-semibold text-gray-400 hover:bg-gray-800">Clear all</button>}
+                <h2 className="text-sm font-bold text-white">{favoritesOnly?"Saved passages":"Presented this session"}</h2>
+                {!favoritesOnly&&bibleHistory.length > 0 && <button type="button" onClick={() => setBibleHistory([])} className="rounded px-2 py-1 text-xs font-semibold text-gray-400 hover:bg-gray-800">Clear all</button>}
               </div>
               <div className="space-y-1.5">
-                {bibleHistory.map(reference => (
+                {(favoritesOnly?bibleFavorites:bibleHistory).map(reference => (
                   <div key={reference.id} className="flex items-center gap-2 rounded-lg border border-gray-700 bg-gray-800/60 p-2">
                     <button type="button" onClick={() => navigateToVerses(reference.verses)} onDoubleClick={() => { navigateToVerses(reference.verses); presentVerses(reference.verses); }} className="min-h-11 min-w-0 flex-1 px-2 text-left">
                       <span className="block text-sm font-bold text-white">{reference.label}</span>
                       <span className="mt-0.5 block truncate text-xs text-gray-400">{reference.verses.map(verse => verse.text).join(' ')}</span>
                     </button>
-                    <button type="button" onClick={() => presentVerses(reference.verses)} title={`Show ${reference.label}`} aria-label={`Show ${reference.label}`} className="rounded-lg bg-green-700 p-2.5 text-white hover:bg-green-600"><Play size={15} /></button>
+                    <button className="rounded p-2 text-amber-300" onClick={()=>toggleBibleFavorite(reference.verses)} aria-label="Toggle favorite">{bibleFavorites.some(item=>item.label===reference.label)?"★":"☆"}</button><button type="button" onClick={() => presentVerses(reference.verses)} title={`Show ${reference.label}`} aria-label={`Show ${reference.label}`} className="rounded-lg bg-green-700 p-2.5 text-white hover:bg-green-600"><Play size={15} /></button>
                   </div>
                 ))}
               </div>
-              {bibleHistory.length === 0 && <p className="rounded-lg border border-dashed border-gray-700 px-4 py-8 text-center text-sm text-gray-500">Presented Bible passages will appear here for this session.</p>}
+              {(favoritesOnly?bibleFavorites:bibleHistory).length === 0 && <p className="rounded-lg border border-dashed border-gray-700 px-4 py-8 text-center text-sm text-gray-500">{favoritesOnly?"No saved passages yet.":"Presented Bible passages will appear here for this session."}</p>}
             </section>
           ) : (
           <>
@@ -2130,6 +2153,7 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
                 <input type="search" value={songSearch} onChange={event => setSongSearch(event.target.value)} placeholder="Search titles and lyrics" aria-label="Search songs" className="h-9 w-full rounded border border-gray-700 bg-gray-950 pl-8 pr-8 text-xs text-white outline-none focus:border-cyan-500" />
                 {songSearch && <button type="button" onClick={() => setSongSearch('')} aria-label="Clear song search" title="Clear search" className="absolute right-1 top-1 grid h-7 w-7 place-items-center rounded text-gray-400 hover:bg-gray-800 hover:text-white"><X size={14} /></button>}
               </div>
+              <label className="mb-2 flex gap-2 text-xs text-amber-300"><input type="checkbox" checked={favoriteSongsOnly} onChange={e=>setFavoriteSongsOnly(e.target.checked)}/> Favorites only</label>
               <div className="flex min-h-0 gap-1 overflow-x-auto lg:flex-1 lg:flex-col lg:overflow-x-hidden lg:overflow-y-auto">
                 {filteredSongs.map(({ song, matchField, highlight, excerpt }) => {
                   const slideCount = song.lyrics.split(/\n\s*\n/).map(slide => slide.trim()).filter(Boolean).length;
@@ -2139,7 +2163,7 @@ export const BibleSongsTab: React.FC<BibleSongsTabProps> = ({
                         <span className="block truncate text-xs font-semibold text-gray-100">{highlightSongText(song.title, matchField === 'title' ? highlight : '')}</span>
                         <span className="mt-1 block text-[9px] font-semibold uppercase tracking-wide text-cyan-500">{matchField === 'title' ? 'Title match' : matchField === 'both' ? 'Title + lyrics' : matchField === 'lyrics' ? 'Lyrics match' : `${slideCount} slides`}</span>
                         <span className="mt-0.5 block text-[10px] leading-relaxed text-gray-400">{highlightSongText(excerpt || 'No lyrics', matchField === 'lyrics' || matchField === 'both' ? highlight : '')}</span>
-                      </button>
+                      </button><button className="shrink-0 px-2 text-amber-300" aria-label="Toggle song favorite" onClick={()=>toggleSongFavorite(song.id)}>{songFavorites.includes(song.id)?"★":"☆"}</button>
                     </div>
                   );
                 })}

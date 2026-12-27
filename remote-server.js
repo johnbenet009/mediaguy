@@ -42,6 +42,10 @@ let onCommand = () => {};
 let onClientsChanged = () => {};
 let onSignal = () => {};
 let cameraInviteToken = '';
+let cameraInviteExpires = 0;
+const INVITE_LIFETIME = 12 * 60 * 60 * 1000;
+const rotateCameraInvite = () => { cameraInviteToken = crypto.randomBytes(24).toString('base64url'); cameraInviteExpires = Date.now() + INVITE_LIFETIME; return status(); };
+const disconnectClient = id => { const client = findClient(id); if (client?.authed) { client.authed = false; client.close(4004, "Disconnected by operator"); } return status(); };
 let cameraCaDer = null;
 let trustedHostname = '';
 let certificateDetails = null;
@@ -267,10 +271,15 @@ const configureWebSocketServer = (socketServer) => {
             onClientsChanged(authenticatedClients());
         }
         client.on('message', (raw) => {
+            if(raw.length>512*1024)return;
             let message;
             try { message = JSON.parse(raw.toString()); } catch { return; }
+            if (!message || typeof message !== 'object' || Array.isArray(message) || typeof message.type !== 'string') return;
+            const now = Date.now();
+            if (!client.messageWindow || now - client.messageWindow.start >= 1000) client.messageWindow = { start: now, count: 0 };
+            if (++client.messageWindow.count > 160) return;
             if (message.type === 'hello') {
-                client.cameraOnly = Boolean(cameraInviteToken && message.cameraToken === cameraInviteToken);
+                client.cameraOnly = Boolean(cameraInviteToken && Date.now() < cameraInviteExpires && message.cameraToken === cameraInviteToken);
                 const requestedCamera = message.role === 'camera' || (typeof message.cameraToken === 'string' && message.cameraToken.length > 0);
                 if (requestedCamera && !client.cameraOnly) {
                     client.authed = false;
@@ -299,10 +308,15 @@ const configureWebSocketServer = (socketServer) => {
                 onClientsChanged(authenticatedClients());
                 return;
             }
-            if (message.type === 'command' && client.authed && !client.cameraOnly && message.command && typeof message.command.action === 'string') {
-                onCommand(message.command);
+            if (message.type === 'command' && client.authed && !client.cameraOnly && message.command && typeof message.command === 'object' && !Array.isArray(message.command) && typeof message.command.action === 'string' && message.command.action.length <= 80 && raw.length <= 256 * 1024) {
+                const command=message.command;
+                const allowed={timer:['start','startDuration','pause','resume','stop','clearScreen','restart','attention','addMinutes','addSeconds','nextProgram','startProgram','autoStart','autoStop','setCooldown','alert','clock','extraStart','extraStop'],bible:['select','show','hide'],songs:['list','save','delete','project','hide'],transcribe:['start','stop','clear','set']};
+                if(!Object.hasOwn(allowed,command.scope)||!allowed[command.scope].includes(command.action))return;
+                if (['addMinutes','addSeconds','setCooldown'].includes(command.action) && (!Number.isFinite(Number(command.value)) || Math.abs(Number(command.value))>3600)) return;
+                if (command.action==='alert' && typeof command.message==='string' && command.message.length>500) return;
+                onCommand(command);
             }
-            if (message.type === 'signal' && client.authed && typeof message.to === 'string' && message.payload && typeof message.payload === 'object') {
+            if (message.type === 'signal' && client.authed && typeof message.to === 'string' && message.payload && typeof message.payload === 'object' && !Array.isArray(message.payload) && typeof message.payload.type === 'string' && message.to.length <= 128 && raw.length <= 512 * 1024) {
                 if (message.payload.type === 'audio-frame') {
                     const data=message.payload.data;
                     if (!client.cameraOnly || message.to!=='host' || !client.voiceRequested || !client.cameraAllowedPeers.has('host') || typeof data!=='string' || data.length!==2136 || !/^[A-Za-z0-9+/]+={2}$/.test(data) || Buffer.from(data,'base64').length!==1600) return;
@@ -360,6 +374,7 @@ const start = async ({ directory, port = 9174, pin = '', cameraInviteToken: save
     cameraInviteToken = typeof savedCameraInviteToken === 'string' && /^[A-Za-z0-9_-]{32,}$/.test(savedCameraInviteToken)
         ? savedCameraInviteToken
         : crypto.randomBytes(24).toString('base64url');
+    cameraInviteExpires = Date.now() + INVITE_LIFETIME;
     failedPinAttempts.clear();
     server = http.createServer(handleRequest);
     try {
@@ -371,7 +386,7 @@ const start = async ({ directory, port = 9174, pin = '', cameraInviteToken: save
         throw error;
     }
 
-    wss = new WebSocketServer({ server, path: '/ws', maxPayload: 16 * 1024 * 1024 });
+    wss = new WebSocketServer({ server, path: '/ws', maxPayload: 512 * 1024 });
     configureWebSocketServer(wss);
 
     startHeartbeat();
@@ -397,7 +412,7 @@ const startHttps = async ({ directory, port = 9175, key, cert, caCertDer, hostna
         trustedHostname = ''; cameraCaDer = null; certificateDetails = null;
         throw error;
     }
-    httpsWss = new WebSocketServer({ server: httpsServer, path: '/ws', maxPayload: 16 * 1024 * 1024 });
+    httpsWss = new WebSocketServer({ server: httpsServer, path: '/ws', maxPayload: 512 * 1024 });
     configureWebSocketServer(httpsWss);
     startHeartbeat();
     return status();
@@ -441,6 +456,7 @@ const stop = () => {
     cameraCaDer = null;
     trustedHostname = ''; certificateDetails = null;
     cameraInviteToken = '';
+    cameraInviteExpires = 0;
     failedPinAttempts.clear();
     snapshot = {};
     pendingPatch = {};
@@ -470,6 +486,7 @@ const setPin = (pin) => {
 };
 
 const status = () => {
+    if (server && Date.now() >= cameraInviteExpires) return rotateCameraInvite();
     const certificateUrls = activePort ? getLanUrls(activePort).map(item => ({
         ...item,
         url: `${item.url}/camera-ca.cer`,
@@ -485,6 +502,8 @@ const status = () => {
         authenticatedClients: authenticatedClients(),
         hasPin: Boolean(accessPin),
         cameraInviteToken,
+        cameraInviteExpires,
+        devices: webSocketServers().flatMap(ws => [...ws.clients].filter(client => client.authed).map(client => ({ id: client.clientId, role: client.cameraOnly ? "camera" : "remote" }))),
         httpsRunning: Boolean(httpsServer),
         httpsPort: activeHttpsPort,
         httpsUrls: activeHttpsPort ? getLanUrls(activeHttpsPort, 'https') : [],
@@ -505,6 +524,8 @@ module.exports = {
     publish,
     sendSignal,
     setPin,
+    rotateCameraInvite,
+    disconnectClient,
     setHandlers: (handlers) => {
         if (handlers.onCommand) onCommand = handlers.onCommand;
         if (handlers.onClientsChanged) onClientsChanged = handlers.onClientsChanged;

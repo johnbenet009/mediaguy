@@ -2,6 +2,8 @@
 
 interface Window {
 	electronAPI?: {
+        onOperatorDialog?: (callback: (request: {id:string;message:string;title:string;confirmLabel:string;mode:'confirm'|'notice'}) => void) => () => void;
+        respondOperatorDialog?: (id:string, accepted:boolean) => void;
 		clearCache?: () => Promise<{ success: boolean; error?: string }>;
 		getAppVersion?: () => Promise<string>;
 		getAppUpdateStatus?: () => Promise<AppUpdateStatus>;
@@ -54,10 +56,12 @@ interface Window {
 		getCopilotTokenStatus?: () => Promise<{ configured: boolean; encryptionAvailable: boolean }>;
 		saveCopilotToken?: (token: string) => Promise<{ ok: boolean; error?: string }>;
 		clearCopilotToken?: () => Promise<{ ok: boolean }>;
-		analyzeChurchTranscript?: (request: { transcript: string }) => Promise<{ text: string; provider?: string }>;
+		analyzeChurchTranscript?: (request: { transcript: string; provider?: string; model?: string; openrouterModel?: string; allowPaidOpenRouter?: boolean }) => Promise<{ text: string; provider?: string; model?: string }>;
 		saveGeminiKey?: (key: string) => Promise<{ ok: boolean; error?: string }>;
 		saveOpenAIKey?: (key: string) => Promise<{ ok: boolean; error?: string }>;
 		saveOpenRouterKey?: (key: string) => Promise<{ ok: boolean; error?: string }>;
+        getAiProviderModels?: (provider: "copilot" | "gemini" | "openai") => Promise<{ ok: boolean; configured: boolean; models: Array<{ id: string; name: string }>; error?: string }>;
+        getOpenRouterModels?: () => Promise<{ ok: boolean; configured: boolean; models: Array<{ id:string; name:string; free:boolean; contextLength:number }>; error?:string }>;
 		getAiProviderStatus?: () => Promise<{ copilot: boolean; gemini: boolean; openai: boolean; openrouter: boolean; encryptionAvailable: boolean }>;
 		savePromptTemplate?: (template: { id?: string; name: string; prompt: string; isDefault?: boolean }) => Promise<{ ok: boolean; error?: string }>;
 		getPromptTemplates?: () => Promise<Array<{ id: string; name: string; prompt: string; isDefault?: boolean }>>;
@@ -80,6 +84,9 @@ interface Window {
 		dbGetAll?: () => Promise<Record<string, unknown>>;
 		saveCameraCapture?: (data:string,label:string)=>Promise<{id:string;name:string;src:string;createdAt:number}>;
 		selectCameraMedia?: (mediaType: 'image' | 'video') => Promise<Array<{ name: string; src: string }>>;
+		checkMediaSources?: (sources:string[]) => Promise<string[]>;
+		remoteRotateCameraInvite?: () => Promise<RemoteServerStatus>;
+		remoteDisconnectClient?: (id:string) => Promise<RemoteServerStatus>;
 		remoteStart?: () => Promise<RemoteServerStatus & { ok: boolean; error?: string }>;
 		getYouTubePlayerUrl?: () => Promise<string>;
 		remoteHttpsStart?: (options?: {trusted?: boolean; hostname?: string; importFiles?: boolean}) => Promise<RemoteServerStatus & { ok: boolean; error?: string }>;
@@ -142,6 +149,8 @@ interface RemoteServerStatus {
 	pinEnabled: boolean;
 	accessPin?: string;
 	cameraInviteToken?: string;
+	cameraInviteExpires?: number;
+	devices?: {id:string;role:"camera"|"remote"}[];
 	httpsRunning?: boolean;
 	httpsPort?: number | null;
 	httpsUrls?: Array<{ interface: string; address: string; url: string }>;

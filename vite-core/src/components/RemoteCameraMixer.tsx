@@ -1,3 +1,7 @@
+import { confirmAction } from './actionDialog';
+import { readList, saveList, sceneKey } from './workspaceLists';
+import { loadProjectionSettings, saveProjectionSettings, type ProjectionSettings } from './projectionSettings';
+import { setTimerOverlay } from './timerOverlay';
 import { YouTubePipPlayer } from './YouTubePipPlayer';
 import { selectPipCue, updatePipCue } from './pipYouTubePlayback.js';
 import { createYouTubeCue, matchesYouTubeCue, cueTime, type YouTubeCue, type YouTubeStatus, type YouTubeControl } from './youtubePlayback.js';
@@ -29,6 +33,7 @@ type MediaItem = { name: string; src: string; streamMode?: 'auto' | 'video' | 'm
 type MediaSource = { id: string; type: 'image' | 'video' | 'network'; name: string; items: MediaItem[]; activeIndex: number; fit: 'cover' | 'contain' | 'fill' | 'boxed'; loopMode: 'none' | 'one' | 'all'; muted: boolean; volume: number };
 type PipSource = { id: string; transformKey?: string; sourceType: 'remote' | 'device' | 'color' | 'image' | 'video'; cameraId?: string; deviceId?: string; mediaId?: string; color?: string; x: number; y: number; width: number; height: number };
 type CameraTransform = { rotation: 0 | 90 | 180 | 270; flipX: boolean; flipY: boolean };
+type SavedScene = {id:string;name:string;sourceType:'remote'|'device'|'color'|'image'|'video'|'network';sourceKey:string;color:string;transition:string;pip:PipSource[];transforms:Record<string,CameraTransform>;style:ProjectionSettings;timer:'auto'|'hidden'|'shown';ticker:NewsTicker|null;brandingEnabled:boolean};
 type PipTemplate = 'single' | 'duo' | 'trio' | 'quad' | 'free';
 const TRANSITIONS = ['cut', 'fade', 'dissolve', 'wipe-left', 'wipe-right', 'wipe-up', 'wipe-down', 'slide-left', 'slide-right', 'zoom-in', 'zoom-out', 'flip'] as const;
 const REMOTE_CAMERA_OFFLINE_MS = 15000;
@@ -44,6 +49,7 @@ type TunnelStatus = { running: boolean; url: string; error: string; accessPin: s
 
 export function RemoteCameraMixer({
   active,
+  hasAudience,
   onOpenDisplaySettings,
   onUnreadChange,
   scheduledVideoTargetLabel,
@@ -52,6 +58,7 @@ export function RemoteCameraMixer({
   onStopScheduledVideo,
 }: {
   active: boolean;
+  hasAudience: boolean;
   onOpenDisplaySettings: () => void;
   onUnreadChange?: (count: number) => void;
   scheduledVideoTargetLabel: string;
@@ -60,6 +67,15 @@ export function RemoteCameraMixer({
   onStopScheduledVideo: (playbackId: string) => void | Promise<void>;
 }) {
   const [profile, setProfile] = usePerformanceProfile();
+  const [sceneOpen,setSceneOpen]=useState(false);
+  const [scenes,setScenes]=useState(()=>readList<SavedScene>(sceneKey));
+  const [sceneName,setSceneName]=useState('');
+  const [sceneStatus,setSceneStatus]=useState('');
+  const [mediaSearch,setMediaSearch]=useState('');
+  const [mediaFilter,setMediaFilter]=useState('all');
+  const [favorites,setFavorites]=useState(()=>readList<string>('mediaguy.mediaFavorites'));
+  const [importing,setImporting]=useState(false);
+  const [missingMedia,setMissingMedia]=useState<string[]>([]);
   const [captures,setCaptures]=useState<CapturedImage[]>(()=>{try{const value=JSON.parse(localStorage.getItem('mediaguy.captures')||'[]');return Array.isArray(value)?value.filter(item=>item&&typeof item.src==='string'&&typeof item.id==='string'):[];}catch{return [];}});
   const [captureStatus,setCaptureStatus]=useState('');
   const [captureBusy,setCaptureBusy]=useState(false);
@@ -288,14 +304,14 @@ export function RemoteCameraMixer({
     const normalizedOrder = [...sourceOrder.filter(key => availableKeys.includes(key)), ...availableKeys.filter(key => !sourceOrder.includes(key))];
     const cameraLabels = { ...savedLabelsRef.current, ...Object.fromEntries(cameras.map(camera => [camera.cameraKey, camera.label])) };
     savedLabelsRef.current = cameraLabels;
-    const mixer = { cameras, cameraLabels, programId, programRevision, youtubePlayback:programSourceType==='video'&&youtubePlayback?.sourceId===programMediaId?youtubePlayback:null, pipYoutubePlayback:Object.fromEntries(Object.entries(pipYoutubePlayback).filter(([id])=>pipSources.some(pip=>pip.id===id))), programSourceType, programMediaId, mediaSources, sourceOrder: normalizedOrder, localDeviceId: localProgramDeviceId, solidColor, programSolidColor, cameraTransforms, cameraDigitalZoom, transition: profile === 'lite' ? 'cut' : liveTransition, liveTransition, previewTransition: transition, pipSources, programCameraKey, previewCameraKey, tilePreviewKeys: [...tilePreviewKeys], hiddenTilePreviewKeys: [...hiddenTilePreviewKeys], hiddenDeviceIds: [...hiddenDeviceIds], audioMuted };
+    const mixer = { cameras, cameraLabels, programId, programRevision, youtubePlayback:programSourceType==='video'&&youtubePlayback?.sourceId===programMediaId?youtubePlayback:null, pipYoutubePlayback:Object.fromEntries(Object.entries(pipYoutubePlayback).filter(([id])=>pipSources.some(pip=>pip.id===id))), programSourceType, programMediaId, mediaSources, sourceOrder: normalizedOrder, localDeviceId: localProgramDeviceId, solidColor, programSolidColor, cameraTransforms, cameraDigitalZoom, transition: PERFORMANCE_PROFILES[profile].transition === 'cut' ? 'cut' : liveTransition, liveTransition, previewTransition: transition, pipSources, programCameraKey, previewCameraKey, tilePreviewKeys: [...tilePreviewKeys], hiddenTilePreviewKeys: [...hiddenTilePreviewKeys], hiddenDeviceIds: [...hiddenDeviceIds], audioMuted };
     window.electronAPI?.remotePublish?.({ cameraMixer: mixer });
     window.dispatchEvent(new CustomEvent('camera-mixer-change', { detail: mixer }));
-    localStorage.setItem('remoteCameraMixer', JSON.stringify(mixer));
+    try{localStorage.setItem('remoteCameraMixer', JSON.stringify(mixer));}catch{setCaptureStatus('Mixer settings could not be saved: storage is full.');}
   }, [cameras, deviceCameras, mediaSources, sourceOrder, programId, programRevision, youtubePlayback, pipYoutubePlayback, programSourceType, programMediaId, localProgramDeviceId, solidColor, programSolidColor, cameraTransforms, cameraDigitalZoom, transition, liveTransition, pipSources, programCameraKey, previewCameraKey, tilePreviewKeys, hiddenTilePreviewKeys, hiddenDeviceIds, audioMuted, profile]);
 
   useEffect(() => {
-    if (!programCameraStream || !programCameraStreamId) return;
+    if (!programCameraStream || !programCameraStreamId || (!hasAudience&&!virtualCameraRunning)) return;
     const video = document.createElement('video');
     const canvas = document.createElement('canvas');
     const context = canvas.getContext('2d');
@@ -314,13 +330,13 @@ export function RemoteCameraMixer({
       lastSnapshot=Date.now();
       try {
         context.drawImage(video, 0, 0, canvas.width, canvas.height);
-        const frames = { ...cameraFramesRef.current, [frameKey]: canvas.toDataURL('image/jpeg', profile==='lite'?0.78:0.88) };
+        const frames = { ...cameraFramesRef.current, [frameKey]: canvas.toDataURL('image/jpeg', PERFORMANCE_PROFILES[profile].transition==='cut'?0.78:0.88) };
         window.electronAPI?.remotePublish?.({ cameraFrames: frames });
       } catch (error) {
         console.error('Could not relay a Program camera frame:', error);
       }
     };
-    const interval = window.setInterval(publishFrame, profile==='lite'?500:250);
+    const interval = window.setInterval(publishFrame, PERFORMANCE_PROFILES[profile].transition==='cut'?500:250);
     return () => {
       window.clearInterval(interval);
       video.pause();
@@ -329,7 +345,7 @@ export function RemoteCameraMixer({
       delete frames[frameKey];
       window.electronAPI?.remotePublish?.({ cameraFrames: frames });
     };
-  }, [programCameraStream, programCameraStreamId,profile]);
+  }, [programCameraStream, programCameraStreamId,profile,hasAudience,virtualCameraRunning]);
 
   useEffect(() => {
     if (programSourceType !== 'remote' || (programId && cameras.some(camera => camera.id === programId))) return;
@@ -928,15 +944,20 @@ export function RemoteCameraMixer({
     }catch(error){setCaptureStatus(error instanceof Error?error.message:'Unable to capture this camera.');}
     finally{if(temp){temp.pause();temp.srcObject=null;}setCaptureBusy(false);}
   };
-  const removeCapture=(image:CapturedImage)=>{if(window.confirm('Remove this picture from Captured? Saved announcements using it will keep working.'))setCaptures(previous=>previous.filter(item=>item.id!==image.id));};
+  const removeCapture=async(image:CapturedImage)=>{if(await confirmAction('Remove this picture from Captured? Saved announcements using it will keep working.'))setCaptures(previous=>previous.filter(item=>item.id!==image.id));};
 
   const addMediaSource = async (type: 'image' | 'video') => {
+    if(importing)return;
+    setImporting(true);
+    try {
     const selected = await window.electronAPI?.selectCameraMedia?.(type);
     if (!selected?.length) return;
     const sources: MediaSource[] = type === 'image'
       ? selected.map(item => ({ id: globalThis.crypto.randomUUID(), type, name: item.name, items: [item], activeIndex: 0, fit: 'cover', loopMode: 'none', muted: true, volume: 1 }))
       : [{ id: globalThis.crypto.randomUUID(), type, name: selected.length > 1 ? `Video playlist (${selected.length})` : selected[0].name, items: selected, activeIndex: 0, fit: 'cover', loopMode: 'all', muted: true, volume: 1 }];
     setMediaSources(previous => [...previous, ...sources]);
+    setCaptureStatus("Media imported.");
+    } catch(error) {setCaptureStatus(error instanceof Error?error.message:"Media import failed.");} finally {setImporting(false);}
   };
 
   const addYouTubeSource = () => {
@@ -1056,6 +1077,7 @@ export function RemoteCameraMixer({
 
   const addPipSource = (source: Omit<PipSource, 'x' | 'y' | 'width' | 'height'>) => {
     const existing = pipDraft.find(item => item.id === source.id);
+    if (!existing && pipDraft.length >= 4) {setCaptureStatus('Use up to four PiP inputs for stable performance.');return;}
     if (!existing && pipTemplate !== 'free' && pipDraft.length >= PIP_LAYOUTS[pipTemplate].length) return;
     setPipDraft(previous => {
       const existing = previous.findIndex(item => item.id === source.id);
@@ -1105,6 +1127,51 @@ export function RemoteCameraMixer({
     setPipSources(pipDraft.map(source => ({ ...source })));
   };
 
+  const saveScene = () => {
+    const name=sceneName.trim();if(!name)return;
+    try {
+      const branding=JSON.parse(localStorage.getItem('mediaguy.branding.v1')||'{}');
+      const timer=localStorage.getItem('mediaguy.timerOverlay');
+      const item:SavedScene={id:crypto.randomUUID(),name:name.slice(0,80),sourceType:programSourceType,sourceKey:programSourceType==='device'?(localProgramDeviceId||''):programSourceType==='remote'?programCameraKey:programMediaId||'',color:programSolidColor,transition:liveTransition,pip:pipSources.map(p=>({...p,transformKey:p.sourceType==='remote'?cameras.find(c=>c.id===p.cameraId)?.cameraKey:p.transformKey})),transforms:cameraTransforms,style:loadProjectionSettings(),timer:timer==='hidden'||timer==='shown'?timer:'auto',ticker:liveTicker,brandingEnabled:branding.enabled!==false};
+      const next=[item,...scenes].slice(0,50);saveList(sceneKey,next);setScenes(next);setSceneName('');setSceneStatus('Current program saved as a scene.');
+    } catch {setSceneStatus('Scene could not be saved. Storage may be full.');}
+  };
+  const recallScene=(id:string)=>{
+    const scene=scenes.find(item=>item.id===id);if(!scene)throw new Error('Scene no longer exists.');
+    const camera=cameras.find(c=>c.cameraKey===scene.sourceKey);
+    const device=deviceCameras.find(c=>c.deviceId===scene.sourceKey);
+    const media=mediaSources.find(m=>m.id===scene.sourceKey);
+    if(scene.sourceType==='remote'&&!camera||scene.sourceType==='device'&&!device||['video','image','network'].includes(scene.sourceType)&&!media)throw new Error('Scene source is unavailable. Reconnect or re-add it first.');
+    const nextPip=scene.pip.map(p=>{
+      if(p.sourceType==='remote'){const connected=cameras.find(c=>c.cameraKey===p.transformKey);if(!connected)throw new Error('A scene phone camera is offline.');return {...p,id:connected.id,cameraId:connected.id};}
+      if(p.sourceType==='device'&&!deviceCameras.some(c=>c.deviceId===p.deviceId))throw new Error('A scene USB camera is unavailable.');
+      if(p.mediaId&&!mediaSources.some(m=>m.id===p.mediaId))throw new Error('A scene PiP media input is missing.');
+      return {...p};
+    });
+    if(scene.sourceType==='color'){chooseSolidColor(true);setSolidColor(scene.color);setProgramSolidColor(scene.color);}
+    else if(scene.sourceType==='remote'&&camera)chooseProgram(camera);
+    else if(scene.sourceType==='device'&&device)chooseDeviceProgram(device);
+    else if(media)chooseMediaProgram(media);
+    setTransition(scene.transition);setLiveTransition(scene.transition);setCameraTransforms(scene.transforms);
+    setPipDraft(nextPip);setPipSources(nextPip);
+    const youtube:Record<string,YouTubeCue>={};
+    for(const p of nextPip){
+      if(p.sourceType==='remote'){const c=cameras.find(c=>c.id===p.cameraId);if(c)connectCamera(c,'preview');}
+      if(p.deviceId)void acquireDeviceCamera(p.deviceId);
+      const source=mediaSources.find(item=>item.id===p.mediaId),url=source?.items[source.activeIndex]?.src;
+      if(source&&url&&parseYouTubeSource(url))youtube[p.id]=createYouTubeCue(source.id,url,null);
+    }
+    setPipYoutubePlayback(youtube);saveProjectionSettings(scene.style);setTimerOverlay(scene.timer);setLiveTicker(scene.ticker);
+    try {const raw=localStorage.getItem('mediaguy.branding.v1');if(raw){const branding=JSON.parse(raw);localStorage.setItem('mediaguy.branding.v1',JSON.stringify({...branding,enabled:scene.brandingEnabled}));window.dispatchEvent(new StorageEvent('storage',{key:'mediaguy.branding.v1'}));}}catch(error){setSceneStatus('Scene recalled, but branding could not be restored: '+String(error));return;}
+    setSceneStatus('Scene taken live: '+scene.name);
+  };
+  useEffect(()=>{
+    const handler=(event:Event)=>{const {id,complete}=(event as CustomEvent<{id:string;complete:(error?:string)=>void}>).detail;try{recallScene(id);complete();}catch(error){complete(error instanceof Error?error.message:'Could not recall scene.');}};
+    window.addEventListener('mediaguy:apply-scene',handler);
+    return ()=>window.removeEventListener('mediaguy:apply-scene',handler);
+  });
+  const toggleFavorite=(id:string)=>{try{const next=favorites.includes(id)?favorites.filter(item=>item!==id):[...favorites,id];saveList('mediaguy.mediaFavorites',next);setFavorites(next);}catch{setCaptureStatus('Could not save favorite.');}};
+  const checkMedia=async()=>{try{const list=await window.electronAPI?.checkMediaSources?.(mediaSources.flatMap(source=>source.items.map(item=>item.src)));setMissingMedia(list||[]);setCaptureStatus(list?.length?list.length+' missing file(s). Re-add the missing media.':'All local media files found.');}catch{setCaptureStatus('Media check failed.');}};
   const clearLivePip = () => {
     setPipDraft([]);
     setPipSources([]);
@@ -1530,21 +1597,23 @@ export function RemoteCameraMixer({
               <div className="mt-1.5 flex flex-wrap items-center gap-2">
                 <p className="min-w-0 flex-1 truncate text-xs font-semibold text-slate-300">{previewLabel || 'No preview source selected'}</p>
                 <label className="flex items-center gap-1 text-[10px] text-slate-400">Transition<select value={transition} onChange={event => setTransition(event.target.value)} className="h-7 border border-slate-700 bg-slate-950 px-1 text-[10px] text-white">{TRANSITIONS.map(item => <option key={item} value={item}>{item.replace('-', ' ')}</option>)}</select></label>
-                <label className="flex items-center gap-1 text-[10px] text-slate-400">PiP layout<select value={pipTemplate} onChange={event => updatePipTemplate(event.target.value as PipTemplate)} className="h-7 border border-slate-700 bg-slate-950 px-1 text-[10px] text-white"><option value="single">Single</option><option value="duo">Duo</option><option value="trio">Trio</option><option value="quad">Quad</option><option value="free">Free (unlimited)</option></select></label>
+                <label className="flex items-center gap-1 text-[10px] text-slate-400">PiP layout<select value={pipTemplate} onChange={event => updatePipTemplate(event.target.value as PipTemplate)} className="h-7 border border-slate-700 bg-slate-950 px-1 text-[10px] text-white"><option value="single">Single</option><option value="duo">Duo</option><option value="trio">Trio</option><option value="quad">Quad</option><option value="free">Free (up to 4)</option></select></label>
                 <button type="button" disabled={pipDraft.length === 0} onClick={takePipLive} className="h-7 border border-cyan-700 bg-cyan-900/60 px-2 text-[10px] font-bold text-cyan-100 disabled:opacity-40">Take PiP live</button>
+                {pipDraft.length>0&&<label className="flex items-center gap-1 text-xs">PiP size<select className="rounded bg-slate-900 border border-slate-700 text-white" defaultValue="" onChange={e=>{const size=Number(e.target.value);if(size)setPipDraft(prev=>prev.map(p=>({...p,width:size,height:size,x:Math.min(p.x,100-size),y:Math.min(p.y,100-size)})));e.target.value='';}}><option value="">Resize all</option><option value="20">Small</option><option value="30">Medium</option><option value="45">Large</option></select></label>}
                 {(pipSources.length > 0 || pipDraft.length > 0) && <button type="button" onClick={clearLivePip} className="h-7 border border-red-800 bg-red-950/60 px-2 text-[10px] font-bold text-red-200">Clear PiP</button>}
               </div>
             </section>
             <div className="flex flex-wrap items-center justify-center gap-2 md:w-40 md:flex-col md:items-stretch md:justify-center">
               <button type="button" disabled={!readyToTake} onClick={takePreviewLive} title="Send the current Preview to Program" className="inline-flex min-h-12 items-center justify-center gap-2 rounded-md border border-emerald-400 bg-emerald-700 px-4 text-sm font-bold text-white shadow-lg hover:bg-emerald-600 disabled:cursor-not-allowed disabled:border-slate-700 disabled:bg-slate-800 disabled:text-slate-500"><Radio size={17}/>Take live</button>
+              <button type="button" onClick={()=>setSceneOpen(true)} className="min-h-9 rounded border border-slate-600 bg-slate-900 px-3 text-xs font-bold text-white">Scenes ({scenes.length})</button>
               <button type="button" onClick={onOpenDisplaySettings} aria-label="Open display settings" className="inline-flex min-h-9 items-center justify-center gap-2 border border-cyan-700 bg-cyan-950/60 px-3 text-xs font-semibold text-cyan-100 transition hover:bg-cyan-900"><Settings2 size={15} />Display settings</button>
               <button type="button" onClick={()=>document.getElementById('captured-library')?.scrollIntoView({behavior:'smooth',block:'start'})} className="min-h-9 rounded border border-slate-600 bg-slate-900 px-3 text-xs font-bold">Captured ({captures.length})</button><button type="button" onClick={()=>setTickerOpen(true)} className={'inline-flex min-h-9 items-center justify-center rounded border px-3 text-xs font-bold '+(liveTicker?'border-emerald-400 bg-emerald-950 text-emerald-200':'border-slate-600 bg-slate-900 text-white')}>{liveTicker?'News ticker · ON AIR':'News ticker'}</button><button type="button" onClick={() => { setCopyStatus(''); setInviteOpen(true); }} className="inline-flex min-h-9 items-center gap-2 rounded border border-cyan-500 bg-cyan-800 px-3 text-xs font-bold text-white hover:bg-cyan-700"><QrCode size={15}/>Connect phone</button>
-              <button type="button" onClick={() => setSettingsOpen(true)} className="inline-flex min-h-9 items-center justify-center gap-2 border border-slate-700 bg-slate-900 px-3 text-xs font-semibold text-slate-200 transition hover:border-cyan-700 hover:bg-slate-800"><Settings2 size={15} />Connection settings</button><label className="flex flex-col gap-1 rounded border border-slate-700 bg-slate-900 p-2 text-[10px] font-semibold text-slate-300">Camera quality<select aria-label="Camera quality" value={profile} onChange={event=>setProfile(event.target.value as PerformanceProfile)} className="min-w-0 rounded bg-slate-950 p-1 text-xs text-white">{Object.entries(PERFORMANCE_LABELS).map(([id,label])=><option key={id} value={id}>{label}</option>)}</select><span className="text-slate-400">{profile==='ultra'?'Requires a 4K camera and fast PC':profile==='lite'?'Best for slower computers':'Uses supported camera resolution'}</span></label>{Object.values(unreadCameraMessages).some(Boolean) && <div role="status" className="rounded border border-amber-400 bg-amber-950 p-2 text-center text-xs font-bold text-amber-200 animate-pulse">New camera message</div>}
+              <button type="button" onClick={() => setSettingsOpen(true)} className="inline-flex min-h-9 items-center justify-center gap-2 border border-slate-700 bg-slate-900 px-3 text-xs font-semibold text-slate-200 transition hover:border-cyan-700 hover:bg-slate-800"><Settings2 size={15} />Connection settings</button><label className="flex flex-col gap-1 rounded border border-slate-700 bg-slate-900 p-2 text-[10px] font-semibold text-slate-300">Camera quality<select aria-label="Camera quality" value={profile} onChange={event=>setProfile(event.target.value as PerformanceProfile)} className="min-w-0 rounded bg-slate-950 p-1 text-xs text-white">{Object.entries(PERFORMANCE_LABELS).map(([id,label])=><option key={id} value={id}>{label}</option>)}</select><span className="text-slate-400">{profile==='ultra'?'Requires a 4K camera and fast PC':profile==='auto'?'Chooses 480p or 720p based on CPU cores':profile==='lite'?'Best for slower computers':'Uses supported camera resolution'}</span></label>{Object.values(unreadCameraMessages).some(Boolean) && <div role="status" className="rounded border border-amber-400 bg-amber-950 p-2 text-center text-xs font-bold text-amber-200 animate-pulse">New camera message</div>}
               <div className="flex justify-center"><HelpShortcut section="cameras" label="Display and background help" /></div>
             </div>
             <section className="min-w-0 border border-emerald-800/70 bg-emerald-950/20 p-1.5">
               <div className="relative aspect-video overflow-hidden bg-black">
-                {programYoutube && programMedia && programMediaItem ? <MediaSourceVideo key={programRevision+':'+programMediaItem.src} source={programMedia} youtubeControl={programYouTubeControl} youtubeCue={matchesYouTubeCue(youtubePlayback,programMedia.id,programMediaItem.src)?youtubePlayback:null} onYouTubeStatus={recordProgramYouTube} className="absolute inset-0 h-full w-full"/> : <ReadyTransition sourceKey={`${programSourceType}:${programRevision}:${programMediaItem?.src || ''}:${programSourceType === 'color' ? programSolidColor : ''}`} animationName={profile === 'lite' ? undefined : previewTransitionNames[liveTransition]} pendingLabel="Waiting for input…" available={programSourceType === 'color' || Boolean(programMediaItem || programStream || programFrame)}>
+                {programYoutube && programMedia && programMediaItem ? <MediaSourceVideo key={programRevision+':'+programMediaItem.src} source={programMedia} youtubeControl={programYouTubeControl} youtubeCue={matchesYouTubeCue(youtubePlayback,programMedia.id,programMediaItem.src)?youtubePlayback:null} onYouTubeStatus={recordProgramYouTube} className="absolute inset-0 h-full w-full"/> : <ReadyTransition sourceKey={`${programSourceType}:${programRevision}:${programMediaItem?.src || ''}:${programSourceType === 'color' ? programSolidColor : ''}`} animationName={PERFORMANCE_PROFILES[profile].transition === 'cut' ? undefined : previewTransitionNames[liveTransition]} pendingLabel="Waiting for input…" available={programSourceType === 'color' || Boolean(programMediaItem || programStream || programFrame)}>
                 {programSourceType === 'color' && <div className="h-full w-full" style={{ backgroundColor: programSolidColor }} />}
                 {programSourceType === 'image' && programMediaItem && <img src={programMediaItem.src} alt={programMedia?.name || 'Program image'} className={`absolute inset-0 h-full w-full ${programMedia?.fit === 'boxed' ? 'p-[8%]' : ''}`} style={{ objectFit: programMedia?.fit === 'boxed' ? 'contain' : programMedia?.fit, backgroundColor: programMedia?.fit === 'boxed' ? '#000' : undefined, ...(programMedia ? transformStyle(programMedia.id) : {}) }} />}
                 {(programSourceType === 'video' || programSourceType === 'network') && programMedia && <MediaSourceVideo source={programMedia} mutedOverride className="absolute inset-0 h-full w-full" style={transformStyle(programMedia.id)} onAdvance={activeIndex => updateMediaSource(programMedia.id, { activeIndex })} />}
@@ -1567,8 +1636,8 @@ export function RemoteCameraMixer({
             <div className="flex items-center gap-2">
               {captureStatus&&<span role="status" className="max-w-64 truncate text-xs text-cyan-200" title={captureStatus}>{captureStatus}</span>}{deviceCameraError && <span role="alert" className="max-w-64 truncate text-[10px] text-amber-300" title={deviceCameraError}>{deviceCameraError}</span>}
               {deviceRefreshFeedback && <span role="status" className="text-[10px] text-emerald-300">{deviceRefreshFeedback}</span>}
-              <button type="button" onClick={() => void addMediaSource('image')} className="inline-flex h-7 items-center gap-1 border border-slate-700 bg-slate-900 px-2 text-[10px] text-slate-300 hover:border-cyan-700 hover:text-white"><Palette size={12} />Add image</button>
-              <button type="button" onClick={() => void addMediaSource('video')} className="inline-flex h-7 items-center gap-1 border border-slate-700 bg-slate-900 px-2 text-[10px] text-slate-300 hover:border-cyan-700 hover:text-white"><Camera size={12} />Add video</button>
+              <button type="button" disabled={importing} onClick={() => void addMediaSource('image')} className="inline-flex h-7 items-center gap-1 border border-slate-700 bg-slate-900 px-2 text-[10px] text-slate-300 hover:border-cyan-700 hover:text-white"><Palette size={12} />Add image</button>
+              <button type="button" disabled={importing} onClick={() => void addMediaSource('video')} className="inline-flex h-7 items-center gap-1 border border-slate-700 bg-slate-900 px-2 text-[10px] text-slate-300 hover:border-cyan-700 hover:text-white"><Camera size={12} />Add video</button>
               <button type="button" onClick={() => { setNetworkCameraError(''); setNetworkCameraModalOpen(true); }} className="inline-flex h-7 items-center gap-1 border border-cyan-700 bg-cyan-950/60 px-2 text-[10px] text-cyan-100 hover:bg-cyan-900"><Camera size={12} />Add network camera</button>
               <button type="button" onClick={() => { setYoutubeUrlError(''); setYoutubeModalOpen(true); }} className="inline-flex h-7 items-center gap-1 border border-cyan-700 bg-cyan-950/60 px-2 text-[10px] text-cyan-100 hover:bg-cyan-900"><ExternalLink size={12} />Add YouTube</button>
               <button type="button" onClick={() => void toggleVirtualCamera()} disabled={virtualCameraBusy || !window.electronAPI?.virtualCameraStart} className={`inline-flex h-7 items-center gap-1 border px-2 text-[10px] transition disabled:opacity-40 ${virtualCameraRunning ? 'border-emerald-500 bg-emerald-900/50 text-emerald-100' : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-cyan-700 hover:text-white'}`}><MonitorUp size={12} />{virtualCameraBusy ? 'Changing…' : virtualCameraRunning ? 'Virtual camera on' : 'Virtual camera off'}</button>
@@ -1577,6 +1646,7 @@ export function RemoteCameraMixer({
             </div>
             {virtualCameraError && <p role="alert" className="mt-2 text-[10px] text-amber-300">{virtualCameraError}</p>}
           </div>
+          <div className="flex flex-wrap gap-2 items-center"><input aria-label="Search media" placeholder="Search media files" value={mediaSearch} onChange={e=>setMediaSearch(e.target.value)} className="rounded border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"/><select aria-label="Filter media" value={mediaFilter} onChange={e=>setMediaFilter(e.target.value)} className="rounded border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"><option value="all">All media</option><option value="favorite">Favorites</option><option value="image">Images</option><option value="video">Videos</option><option value="network">Network feeds</option></select><button className="rounded border border-slate-700 px-3 py-2 text-xs" onClick={()=>void checkMedia()}>Check files</button>{importing&&<span className="text-xs text-cyan-200">Importing media…</span>}</div>
           <section>
             <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,280px),1fr))] items-start gap-2">
               <article {...sourceCardProps('solid-color', () => chooseSolidColor(false), () => chooseSolidColor(true))} className={`min-w-0 cursor-pointer border p-1 transition-colors ${programSourceType === 'color' ? 'border-rose-400/70 bg-rose-500/10' : previewIsSolidColor ? 'border-amber-300/70 bg-amber-400/10' : 'border-slate-800 bg-slate-900'}`}>
@@ -1661,14 +1731,14 @@ export function RemoteCameraMixer({
                   </article>
                 );
               })}
-              {mediaSources.map(source => {
+              {mediaSources.filter(source=>(!mediaSearch||[source.name,...source.items.map(i=>i.name)].join(" ").toLowerCase().includes(mediaSearch.toLowerCase()))&&(mediaFilter==="all"||mediaFilter==="favorite"&&favorites.includes(source.id)||mediaFilter===source.type)).map(source => {
                 const sourceKey = `media:${source.id}`;
                 const isPreview = previewCameraId === sourceKey;
                 const isProgram = programMediaId === source.id;
                 const isPipLive=pipSources.some(pip=>pip.mediaId===source.id);
                 const currentItem = source.items[source.activeIndex];
                 return <article key={source.id} data-capture-source={sourceKey} {...sourceCardProps(sourceKey, () => previewMediaSource(source), () => chooseMediaProgram(source))} className={`min-w-0 cursor-pointer border p-1 transition-colors ${isProgram || isPipLive ? 'border-rose-400/70 bg-rose-500/10' : isPreview ? 'border-amber-300/70 bg-amber-400/10' : 'border-slate-800 bg-slate-900'}`}>
-                  <header className="flex min-w-0 items-center gap-1.5"><span className="grid h-7 w-7 shrink-0 place-items-center bg-slate-800 text-[11px] font-bold text-white">{orderedSourceKeys.indexOf(sourceKey) + 1}</span><span className="min-w-0 flex-1 truncate text-sm" title={source.name}>{source.name}</span>{isProgram && <span className="bg-rose-800/80 px-2 py-1 text-[10px] font-bold uppercase text-rose-100">Live</span>}{isPipLive&&!isProgram&&<span className="shrink-0 bg-rose-800/80 px-2 py-1 text-[10px] font-bold uppercase text-rose-100">PiP live</span>}{isPreview && <span className="bg-amber-700/80 px-2 py-1 text-[10px] font-bold uppercase text-amber-100">Preview</span>}<button type="button" title={`Remove ${source.name}`} aria-label={`Remove ${source.name}`} onClick={() => removeMediaSource(source.id)} className="grid h-7 w-7 place-items-center text-slate-400 hover:bg-red-950 hover:text-white"><X size={14} /></button></header>
+                  <header className="flex min-w-0 items-center gap-1.5"><span className="grid h-7 w-7 shrink-0 place-items-center bg-slate-800 text-[11px] font-bold text-white">{orderedSourceKeys.indexOf(sourceKey) + 1}</span><span className="min-w-0 flex-1 truncate text-sm" title={source.name}>{source.name}</span>{source.items.some(item=>missingMedia.includes(item.src))&&<span title="Missing file" className="text-amber-300 text-xs">!</span>}<button aria-label={favorites.includes(source.id)?"Remove favorite":"Favorite media"} className="px-1 text-amber-300" onClick={event=>{event.stopPropagation();toggleFavorite(source.id);}}>{favorites.includes(source.id)?"★":"☆"}</button>{isProgram && <span className="bg-rose-800/80 px-2 py-1 text-[10px] font-bold uppercase text-rose-100">Live</span>}{isPipLive&&!isProgram&&<span className="shrink-0 bg-rose-800/80 px-2 py-1 text-[10px] font-bold uppercase text-rose-100">PiP live</span>}{isPreview && <span className="bg-amber-700/80 px-2 py-1 text-[10px] font-bold uppercase text-amber-100">Preview</span>}<button type="button" title={`Remove ${source.name}`} aria-label={`Remove ${source.name}`} onClick={() => removeMediaSource(source.id)} className="grid h-7 w-7 place-items-center text-slate-400 hover:bg-red-950 hover:text-white"><X size={14} /></button></header>
                   <div className="relative mt-1.5 aspect-[16/9] overflow-hidden border border-slate-800 bg-black" title="Click to preview; double-click to take live">
                     {source.type === 'image' && currentItem && <img src={currentItem.src} alt={source.name} className={`h-full w-full ${source.fit === 'boxed' ? 'p-[8%]' : ''}`} style={{ objectFit: source.fit === 'boxed' ? 'contain' : source.fit, backgroundColor: source.fit === 'boxed' ? '#000' : undefined }} />}
                     {(source.type === 'video' || source.type === 'network') && <MediaSourceVideo source={source} youtubeMode="thumbnail" mutedOverride className="h-full w-full" onAdvance={activeIndex => updateMediaSource(source.id, { activeIndex })} />}
@@ -1751,6 +1821,7 @@ export function RemoteCameraMixer({
           </form>
         </section>
       </div>}
+      {sceneOpen&&<div className="fixed inset-0 z-[130] grid place-items-center bg-black/75 p-4"><section role="dialog" aria-label="Scene studio" className="max-h-[85vh] w-full max-w-xl overflow-y-auto rounded-xl border border-slate-700 bg-slate-950 p-5 text-white"><header className="flex justify-between items-center"><h2 className="text-lg font-bold">Scene studio</h2><button onClick={()=>setSceneOpen(false)} aria-label="Close scenes"><X size={20}/></button></header><p className="my-3 text-sm text-slate-400">Save the current Program input, layout, text style, ticker and timer visibility for quick recall. Audio is not changed.</p><div className="flex gap-2"><input className="min-w-0 flex-1 rounded border border-slate-600 bg-slate-900 p-2" placeholder="Scene name" value={sceneName} onChange={e=>setSceneName(e.target.value)}/><button disabled={!sceneName.trim()} className="rounded bg-blue-700 px-3 text-sm font-semibold disabled:opacity-40" onClick={saveScene}>Save current</button></div><div className="my-4 space-y-2">{scenes.map(scene=><div key={scene.id} className="flex gap-2 items-center rounded border border-slate-700 p-3"><div className="flex-1 min-w-0"><p className="truncate font-semibold">{scene.name}</p><p className="text-xs text-slate-400">{scene.sourceType} · {scene.pip.length} PiP</p></div><button className="rounded bg-emerald-700 px-3 py-2 text-xs font-bold" onClick={()=>{try{recallScene(scene.id);}catch(error){setSceneStatus(String(error));}}}>Take live</button><button className="rounded border border-slate-600 px-3 py-2 text-xs" onClick={()=>{try{const next=scenes.filter(item=>item.id!==scene.id);saveList(sceneKey,next);setScenes(next);}catch{setSceneStatus('Could not remove scene.');}}}>Delete</button></div>)}</div><p role="status" className="text-sm text-cyan-200">{sceneStatus}</p></section></div>}
       <CaptureTickerStudio captures={captures} onDelete={removeCapture} onUse={()=>setTickerOpen(true)} status={captureStatus} open={tickerOpen} onClose={()=>setTickerOpen(false)} onLiveChange={setLiveTicker}/>
     </main>
     {inviteOpen && (

@@ -82,6 +82,8 @@ interface AuthInfo {
 	ok: boolean;
 	role?: 'camera' | 'remote';
 	pinRejected?: boolean;
+    invalidCamera?: boolean;
+    disconnectedByOperator?: boolean;
 	retryAfterMs?: number;
 }
 
@@ -156,6 +158,7 @@ export function useRemoteState() {
 							ok: !!message.ok,
 							role: message.role === 'camera' ? 'camera' : 'remote',
 							pinRejected: !!message.pinRejected,
+                                invalidCamera: message.reason === 'invalid-camera-token',
 							retryAfterMs: typeof message.retryAfterMs === 'number' ? message.retryAfterMs : undefined,
 						});
 						if (typeof message.clientId === 'string') setClientId(message.clientId);
@@ -167,9 +170,10 @@ export function useRemoteState() {
 					}
 				} catch { /* ignore malformed frames */ }
 			};
-			ws.onclose = () => {
+			ws.onclose = event => {
 				if (wsRef.current !== ws) return;
 				setConnected(false);
+                if(event.code===4004){setAuth({required:true,ok:false,disconnectedByOperator:true});return;}
 				if (!aliveRef.current) return;
 				const delay = Math.min(8000, 500 * Math.pow(2, retryRef.current));
 				retryRef.current += 1;
@@ -194,7 +198,7 @@ export function useRemoteState() {
 			setClientId('local-display');
 			let receivedState = false;
 			void window.electronAPI?.getLocalDisplayState?.().then(snapshot => {
-				if (aliveRef.current && !receivedState && snapshot && typeof snapshot === 'object') setState(snapshot as RemoteState);
+				if (aliveRef.current && snapshot && typeof snapshot === 'object') setState(previous => receivedState ? {...snapshot,...previous} as RemoteState : snapshot as RemoteState);
 			}).catch(() => undefined);
 			const unsubscribeState = window.electronAPI?.onLocalDisplayState?.(snapshot => {
 				receivedState = true;

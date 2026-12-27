@@ -1,6 +1,12 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('electronAPI', {
+    onOperatorDialog: callback => {
+        const listener = (_event, request) => callback(request);
+        ipcRenderer.on('operator-dialog-request', listener);
+        return () => ipcRenderer.removeListener('operator-dialog-request', listener);
+    },
+    respondOperatorDialog: (id, accepted) => ipcRenderer.send('operator-dialog-response', { id, accepted }),
     clearCache: () => ipcRenderer.invoke('clear-cache'),
     getYouTubePlayerUrl: () => ipcRenderer.invoke('youtube-player-url'),
     getAppVersion: () => ipcRenderer.invoke('app-version'),
@@ -106,6 +112,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     saveGeminiKey: (key) => ipcRenderer.invoke('save-gemini-key', key),
     saveOpenAIKey: (key) => ipcRenderer.invoke('save-openai-key', key),
     saveOpenRouterKey: (key) => ipcRenderer.invoke('save-openrouter-key', key),
+    getAiProviderModels: (provider) => ipcRenderer.invoke('ai-provider-models', provider),
+    getOpenRouterModels: () => ipcRenderer.invoke('openrouter-models'),
     getAiProviderStatus: () => ipcRenderer.invoke('ai-provider-status'),
     savePromptTemplate: (template) => ipcRenderer.invoke('save-prompt-template', template),
     getPromptTemplates: () => ipcRenderer.invoke('get-prompt-templates'),
@@ -128,6 +136,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     dbGetAll: () => ipcRenderer.invoke('db-get-all'),
     saveCameraCapture: (data,label) => ipcRenderer.invoke('camera-capture-save',data,label),
     selectCameraMedia: (mediaType) => ipcRenderer.invoke('camera-media-select', mediaType),
+    checkMediaSources: sources => ipcRenderer.invoke('check-media-sources',sources),
+    remoteRotateCameraInvite: () => ipcRenderer.invoke('remote-rotate-camera-invite'),
+    remoteDisconnectClient: id => ipcRenderer.invoke('remote-disconnect-client', id),
     remoteStart: () => ipcRenderer.invoke('remote-server-start'),
     remoteHttpsStart: (options) => ipcRenderer.invoke('remote-https-start', options),
     remoteHttpsStop: () => ipcRenderer.invoke('remote-https-stop'),
