@@ -1,0 +1,53 @@
+.sermon-layer{position:absolute;inset:0;container-type:inline-size;pointer-events:none;display:flex;flex-direction:column;justify-content:flex-end;z-index:30;padding:3% 4%}
+.sermon-layer[data-align=center]{align-items:center}
+.sermon-layer[data-align=right]{align-items:flex-end}
+.sermon-layer[data-align=left]{align-items:flex-start}
+.sermon-card{display:flex;align-items:center;gap:.95em;max-width:92%;padding:.78em 1.15em;line-height:1.14;color:white;font-family:"Segoe UI",sans-serif;box-shadow:0 .34em 1.35em #0005;text-align:left;isolation:isolate}
+.sermon-card img{height:4.45em;width:4.45em;object-fit:cover;flex-shrink:0}
+.sermon-lines{min-width:0;overflow-wrap:anywhere;display:grid;gap:.21em;max-width:32em}
+.sermon-lines strong{font-weight:730;letter-spacing:-.02em;font-size:1.12em}
+.sermon-lines div{font-weight:500;font-size:.95em}
+.sermon-lines span{font-size:.7em;font-weight:650;letter-spacing:.055em}
+.sermon-heritage{background:linear-gradient(116deg,#101e38 30%,#243856f7);border-left:.17em solid #ecc985;border-radius:0 .35em .35em 0}
+.sermon-heritage img{border-radius:50%;outline:.07em solid #ecc985;outline-offset:.09em}
+.sermon-heritage strong{font-family:Georgia,serif;font-weight:500;font-size:1.24em}
+.sermon-heritage span{color:#f5ce87;display:flex;align-items:center;gap:.7em}
+.sermon-heritage span:before{content:"";width:2em;height:.07em;background:currentColor}
+.sermon-studio{padding:0;gap:0;background:#061827}
+.sermon-studio img{align-self:stretch;height:auto;min-height:4.6em;width:4.6em;aspect-ratio:1}
+.sermon-studio .sermon-lines{gap:0;border-left:.22em solid #39e1c6}
+.sermon-studio strong{padding:.3em .74em;background:#23d6bc;color:#032226;font-weight:850}
+.sermon-studio .sermon-lines div{padding:.35em .9em;font-weight:600}
+.sermon-studio span{padding:.15em 1.2em .6em;color:#8ef8e6}
+.sermon-paper{background:#fffaf1;color:#372332;border-radius:.18em;border-bottom:.19em solid #923b53}
+.sermon-paper img{border-radius:2em 2em .18em .18em;height:4.75em;width:3.65em}
+.sermon-paper strong{font-size:.78em;color:#923b53;text-transform:uppercase;letter-spacing:.085em}
+.sermon-paper .sermon-lines div{font:italic 1.25em/1.1 Georgia,serif}
+.sermon-paper span{color:#814153}
+.sermon-cinema{background:linear-gradient(90deg,transparent,#080712ed 17%,#080712ed 83%,transparent);text-align:center;padding:.7em 4em;box-shadow:none;justify-content:center;text-shadow:0 .06em .15em #000}
+.sermon-cinema img{border-radius:50%;border:.08em solid white;width:3.65em;height:3.65em}
+.sermon-cinema strong{letter-spacing:.16em;text-transform:uppercase;font-size:.7em;color:#eee3ff}
+.sermon-cinema .sermon-lines div{font:1.27em/1.1 Georgia,serif}
+.sermon-cinema span{color:#e1c6ff}
+.sermon-cinema span:before,.sermon-cinema span:after{content:"";display:inline-block;width:2em;border-top:.07em solid;margin:0 .7em .25em}
+.mg-studio input:not([type=range]):not([type=color]):not([type=checkbox]),.mg-studio textarea,.mg-studio select{display:block;width:100%;margin-top:5px;border:1px solid #354256;background:#121e30;border-radius:7px;color:#f1f5f9;padding:9px 11px;font-size:14px;font-weight:400}
+.mg-studio label{display:block;font-size:12px;font-weight:600;color:#c5d2e1}
+.mg-studio input:focus,.mg-studio textarea:focus,.mg-studio select:focus,.mg-studio button:focus-visible{outline:2px solid #22d3ee;outline-offset:1px}
+.mg-studio button:disabled{opacity:.42}
+.mg-studio input[type=range]{width:100%;accent-color:#22d3ee}
+.mg-studio .mg-preview{background:radial-gradient(ellipse at 65% 20%,#846c61,transparent 48%),linear-gradient(155deg,#172236,#36475a 58%,#131e30)}
+.mg-studio .mg-choice{background:#121d30;border:1px solid #334155;border-radius:8px;padding:6px;font-size:12px;color:#cbd5e1}
+.mg-studio .mg-choice[aria-pressed=true]{border-color:#22d3ee;background:#103041;color:#a5f3fc}
+.mg-studio .mg-choice:hover{border-color:#94a3b8}
+
+
+@media(min-width:768px) and (max-height:790px){.mg-studio .mg-preview{max-width: min(100%,74vh);margin-inline:auto}.mg-studio .mg-choice>div{max-height:56px}}
+
+.sermon-card{min-width:0}
+.sermon-card img{max-width:32%;min-width:0;max-height:14cqw}
+.sermon-card .sermon-lines{flex:1 1 auto}
+.mg-studio input[type=color]{cursor:pointer;width:40px;min-width:36px;height:30px;vertical-align:middle;border:1px solid #475569;border-radius:5px;background:#0f172a}
+.mg-studio fieldset{min-width:0}
+
+.mg-studio input[type=checkbox]{accent-color:#22d3ee;vertical-align:middle;margin-right:4px}
+@media(min-width:768px) and (max-height:680px){.mg-studio .mg-preview{max-width:58vh}.mg-studio .mg-choice>div{max-height:40px}}

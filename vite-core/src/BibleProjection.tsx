@@ -1,6 +1,6 @@
 import { NewsTickerOverlay } from './components/NewsTickerOverlay';
 import { BrandingOverlay } from './components/BrandingOverlay';
-import { LiveProgramBackground } from './components/LiveProgramBackground';
+import { isTransparentProgram, LiveProgramBackground } from './components/LiveProgramBackground';
 import { LiveCaptionOverlay } from './components/LiveCaptionOverlay';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { SongSlide, Verse } from './components/BibleSongsTab';
@@ -84,7 +84,7 @@ const loadSavedSongThemeOverride = (title: string): Partial<ProjectionSettings> 
   }
 };
 
-type BibleProps = { suppressLaunchSplash?: boolean; embedded?: boolean; onThemeOverride?: (value: Partial<ProjectionSettings> | null) => void; onScheduledChange?: (value: boolean) => void; connection?: ReturnType<typeof useRemoteState> };
+type BibleProps = { suppressLaunchSplash?: boolean; embedded?: boolean; onThemeOverride?: (value: Partial<ProjectionSettings> | null) => void; onTextVisible?: (visible:boolean)=>void; onScheduledChange?: (value: boolean) => void; connection?: ReturnType<typeof useRemoteState> };
 export default function BibleProjection(props: BibleProps) {
   return props.connection ? <BibleContent {...props} remote={props.connection} /> : <StandaloneBible {...props} />;
 }
@@ -92,11 +92,11 @@ function StandaloneBible(props: BibleProps) {
   const remote = useRemoteState();
   return <BibleContent {...props} remote={remote} />;
 }
-function BibleContent({ suppressLaunchSplash = false, embedded = false, onThemeOverride, onScheduledChange, remote }: BibleProps & {remote: ReturnType<typeof useRemoteState>}) {
+function BibleContent({ suppressLaunchSplash = false, embedded = false, onThemeOverride, onScheduledChange, onTextVisible, remote }: BibleProps & {remote: ReturnType<typeof useRemoteState>}) {
   const [data, setData] = useState<ProjectionData | null>(null);
   const dataRef = useRef(data);
   dataRef.current = data;
-  const showLaunchSplash = useDisplayLaunchSplash(suppressLaunchSplash);
+  const showLaunchSplash = useDisplayLaunchSplash(suppressLaunchSplash || isTransparentProgram(remote));
   const settings = useOutputProjectionSettings('bible');
   const [scheduledVideo, setScheduledVideo] = useState(() => readScheduledVideo(localStorage.getItem('scheduledVideoPlayback')));
   const [finishedScheduleId, setFinishedScheduleId] = useState('');
@@ -202,14 +202,19 @@ function BibleContent({ suppressLaunchSplash = false, embedded = false, onThemeO
   }, [data?.themeOverride, onThemeOverride]);
 
   const activeScheduledVideo = scheduledVideo?.id === finishedScheduleId ? null : scheduledVideo;
+  const textVisible = Boolean(hasProjectionContent(data));
+  useLayoutEffect(() => {
+    onTextVisible?.(textVisible);
+    return () => onTextVisible?.(false);
+  }, [textVisible, onTextVisible]);
   useLayoutEffect(() => { onScheduledChange?.(Boolean(activeScheduledVideo)); return () => onScheduledChange?.(false); }, [activeScheduledVideo, onScheduledChange]);
   const finishScheduledVideo = (id: string) => setFinishedScheduleId(id);
   const effectiveSettings = { ...settings, ...(data?.themeOverride || {}) };
   return (
-    <div className="fixed inset-0 overflow-hidden z-10">
-      {!embedded && (!showLaunchSplash && !activeScheduledVideo) && <LiveProgramBackground settings={effectiveSettings} connection={remote} />}
-      <div className="absolute inset-0">{!embedded && <LiveCaptionOverlay caption={remote.state.caption} />}
-      {!embedded && !showLaunchSplash && <NewsTickerOverlay ticker={remote.state.newsTicker} captionActive={remote.state.caption?.enabled}/>}
+    <div className="fixed inset-0 overflow-hidden z-10" data-projection-alpha={isTransparentProgram(remote)} style={{backgroundColor:embedded||isTransparentProgram(remote)?"transparent":"black"}}>
+      {!embedded && (!showLaunchSplash && !activeScheduledVideo) && <LiveProgramBackground textVisible={textVisible} settings={effectiveSettings} connection={remote} />}
+      <div className="absolute inset-0">{!embedded && <LiveCaptionOverlay caption={textVisible ? undefined : remote.state.caption} />}
+      {!embedded && !showLaunchSplash && <NewsTickerOverlay ticker={remote.state.newsTicker} captionActive={!(textVisible) && remote.state.caption?.enabled}/>}
       {activeScheduledVideo?.mode === 'background' && <><ScheduledVideoPlayer schedule={activeScheduledVideo} className="z-0" onFinish={() => finishScheduledVideo(activeScheduledVideo.id)} /><RemoteCameraVideo conn={remote} enabled programVisible={false} className="absolute inset-0 z-10 h-full w-full" /></>}
       {data && <><ProjectionSurface live hideBackground settings={effectiveSettings} verses={data.verses} songText={data.songText} songStyle={data.songStyle} referenceOnly={data.referenceOnly} translationName={data.translationName} className="h-full w-full z-10" />
       {data.description && <div className="absolute left-0 right-0 top-[5%] z-10 text-center text-[3cqh] font-semibold" style={{ color: effectiveSettings.textColor }}>{data.description}</div>}</>}

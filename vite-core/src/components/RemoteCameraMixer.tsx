@@ -1,4 +1,6 @@
-import { confirmAction } from './actionDialog';
+import {TakeFader,useManualFade,type MixerDeck} from './TakeFader';
+import { ColorPreview, InputTint, opacityOf, rgbOf, withOpacity } from './mixerColor';
+import './mixer.css';
 import { readList, saveList, sceneKey } from './workspaceLists';
 import { loadProjectionSettings, saveProjectionSettings, type ProjectionSettings } from './projectionSettings';
 import { setTimerOverlay } from './timerOverlay';
@@ -6,13 +8,13 @@ import { YouTubePipPlayer } from './YouTubePipPlayer';
 import { selectPipCue, updatePipCue } from './pipYouTubePlayback.js';
 import { createYouTubeCue, matchesYouTubeCue, cueTime, type YouTubeCue, type YouTubeStatus, type YouTubeControl } from './youtubePlayback.js';
 import { YouTubeTransport } from './YouTubeTransport';
-import { normalizePhoneControl, cropForZoom, type PhoneControl } from '../remote/phoneCameraControls.js';
+import { normalizePhoneControl, type PhoneControl } from '../remote/phoneCameraControls.js';
 import { PhoneLensControls } from './PhoneLensControls';
 import { VoicePlayback } from '../remote/voicePlayback';
-import { CaptureTickerStudio, type CapturedImage } from './CaptureTickerStudio';
-import { NewsTickerOverlay } from './NewsTickerOverlay';
+import { OverlayEditor } from './OverlayEditor';
+import { MixerSpeechControls, MixerCaptions } from './liveSpeech';
 import type { NewsTicker } from './newsTickerState.js';
-import { ReadyTransition } from './ReadyTransition';
+import { ReadyTransition, transitionNames } from './ReadyTransition';
 import { currentPerformanceProfile, PERFORMANCE_PROFILES, PERFORMANCE_LABELS, usePerformanceProfile, type PerformanceProfile } from './performanceSettings';
 import { fitCameraFrame } from './cameraQuality.js';
 import { useLocalMediaHost } from './localMediaRelay';
@@ -29,11 +31,20 @@ import { parseNetworkCameraUrl } from './networkCameraSource.js';
 
 type RemoteCamera = { id: string; label: string; cameraKey: string; control?: PhoneControl | null };
 type DeviceCamera = { deviceId: string; label: string };
+function cameraProblem(error:unknown) {
+  if(error instanceof Error){
+    if(error.name==='NotAllowedError')return 'Camera access blocked. Allow the camera prompt and check Windows Settings > Privacy & security > Camera > Let desktop apps access your camera.';
+    if(error.name==='NotReadableError')return 'Camera busy or unavailable. Close other camera apps, reconnect the device and retry.';
+    if(error.name==='NotFoundError'||error.name==='OverconstrainedError')return 'Camera unavailable. Reconnect it and refresh the list.';
+    return error.message;
+  }
+  return 'Could not open the camera.';
+}
 type MediaItem = { name: string; src: string; streamMode?: 'auto' | 'video' | 'mjpeg' | 'iframe' };
 type MediaSource = { id: string; type: 'image' | 'video' | 'network'; name: string; items: MediaItem[]; activeIndex: number; fit: 'cover' | 'contain' | 'fill' | 'boxed'; loopMode: 'none' | 'one' | 'all'; muted: boolean; volume: number };
 type PipSource = { id: string; transformKey?: string; sourceType: 'remote' | 'device' | 'color' | 'image' | 'video'; cameraId?: string; deviceId?: string; mediaId?: string; color?: string; x: number; y: number; width: number; height: number };
 type CameraTransform = { rotation: 0 | 90 | 180 | 270; flipX: boolean; flipY: boolean };
-type SavedScene = {id:string;name:string;sourceType:'remote'|'device'|'color'|'image'|'video'|'network';sourceKey:string;color:string;transition:string;pip:PipSource[];transforms:Record<string,CameraTransform>;style:ProjectionSettings;timer:'auto'|'hidden'|'shown';ticker:NewsTicker|null;brandingEnabled:boolean};
+type SavedScene = {id:string;name:string;sourceType:'remote'|'device'|'color'|'image'|'video'|'network';sourceKey:string;color:string;textOnly?:boolean;tint?:string;transition:string;pip:PipSource[];transforms:Record<string,CameraTransform>;style:ProjectionSettings;timer:'auto'|'hidden'|'shown';ticker:NewsTicker|null;brandingEnabled:boolean};
 type PipTemplate = 'single' | 'duo' | 'trio' | 'quad' | 'free';
 const TRANSITIONS = ['cut', 'fade', 'dissolve', 'wipe-left', 'wipe-right', 'wipe-up', 'wipe-down', 'slide-left', 'slide-right', 'zoom-in', 'zoom-out', 'flip'] as const;
 const REMOTE_CAMERA_OFFLINE_MS = 15000;
@@ -49,7 +60,7 @@ type TunnelStatus = { running: boolean; url: string; error: string; accessPin: s
 
 export function RemoteCameraMixer({
   active,
-  hasAudience,
+  projecting, hasAudience,
   remoteAudienceCount,
   onOpenDisplaySettings,
   onUnreadChange,
@@ -59,6 +70,7 @@ export function RemoteCameraMixer({
   onStopScheduledVideo,
 }: {
   active: boolean;
+  projecting: boolean;
   hasAudience: boolean;
   remoteAudienceCount: number;
   onOpenDisplaySettings: () => void;
@@ -78,13 +90,13 @@ export function RemoteCameraMixer({
   const [favorites,setFavorites]=useState(()=>readList<string>('mediaguy.mediaFavorites'));
   const [importing,setImporting]=useState(false);
   const [missingMedia,setMissingMedia]=useState<string[]>([]);
-  const [captures,setCaptures]=useState<CapturedImage[]>(()=>{try{const value=JSON.parse(localStorage.getItem('mediaguy.captures')||'[]');return Array.isArray(value)?value.filter(item=>item&&typeof item.src==='string'&&typeof item.id==='string'):[];}catch{return [];}});
-  const [captureStatus,setCaptureStatus]=useState('');
-  const [captureBusy,setCaptureBusy]=useState(false);
+
+  const [mixerNotice,setMixerNotice]=useState('');
+
   const [tickerOpen,setTickerOpen]=useState(false);
   const [liveTicker,setLiveTicker]=useState<NewsTicker|null>(null);
-  useEffect(()=>{try{localStorage.setItem('mediaguy.captures',JSON.stringify(captures));}catch{setCaptureStatus('Could not save captured-image library.');}},[captures]);
-  useEffect(()=>{if(!captureStatus)return;const timer=window.setTimeout(()=>setCaptureStatus(''),8000);return()=>window.clearTimeout(timer);},[captureStatus]);
+
+  useEffect(()=>{if(!mixerNotice)return;const timer=window.setTimeout(()=>setMixerNotice(''),8000);return()=>window.clearTimeout(timer);},[mixerNotice]);
   const [savedMixer] = useState(() => {
     try {
       const saved = JSON.parse(localStorage.getItem('remoteCameraMixer') || '{}');
@@ -108,6 +120,7 @@ export function RemoteCameraMixer({
   const [virtualCameraError, setVirtualCameraError] = useState('');
   const [sourceOrder, setSourceOrder] = useState<string[]>(() => Array.isArray(savedMixer.sourceOrder) ? savedMixer.sourceOrder : []);
   const draggingSourceKeyRef = useRef<string | null>(null);
+  const [needsCameraAccess,setNeedsCameraAccess]=useState(true);
   const [deviceCameras, setDeviceCameras] = useState<DeviceCamera[]>([]);
   const [hiddenDeviceIds, setHiddenDeviceIds] = useState<Set<string>>(() => new Set(Array.isArray(savedMixer.hiddenDeviceIds) ? savedMixer.hiddenDeviceIds.filter((id: unknown): id is string => typeof id === 'string') : []));
   const hiddenDeviceIdsRef = useRef(hiddenDeviceIds);
@@ -137,8 +150,18 @@ export function RemoteCameraMixer({
   const [localProgramDeviceId, setLocalProgramDeviceId] = useState<string | null>(() => savedMixer.programSourceType === 'device' && typeof savedMixer.localDeviceId === 'string' ? savedMixer.localDeviceId : null);
   const [solidColor, setSolidColor] = useState<string>(() => typeof savedMixer.solidColor === 'string' && savedMixer.solidColor.toUpperCase() !== '#102A43' ? savedMixer.solidColor : DEFAULT_DISPLAY_BACKGROUND_COLOR);
   const [programSolidColor, setProgramSolidColor] = useState<string>(() => typeof savedMixer.programSolidColor === 'string' ? savedMixer.programSolidColor : typeof savedMixer.solidColor === 'string' && savedMixer.solidColor.toUpperCase() !== '#102A43' ? savedMixer.solidColor : DEFAULT_DISPLAY_BACKGROUND_COLOR);
+  const [programTint,setProgramTint]=useState<string>(()=>savedMixer.programTint||'transparent');
+  const [programTextOnly,setProgramTextOnly]=useState(savedMixer.programTextOnly===true);
+  const [textOnly,setTextOnly]=useState(programTextOnly);
+  const suppressTint=programTextOnly && !projecting;
+  const [overlayMode,setOverlayMode]=useState(programTint!=='transparent');
+  const [overlayColor,setOverlayColor]=useState(rgbOf(programTint));
+  const [overlayOpacity,setOverlayOpacity]=useState(programTint==='transparent'?25:opacityOf(programTint));
+  const [backgroundRgb,setBackgroundRgb]=useState(rgbOf(solidColor));
+  const lastInput=useRef('');
+  const draftTint=overlayMode?withOpacity(overlayColor,overlayOpacity):'transparent';
   const [cameraTransforms, setCameraTransforms] = useState<Record<string, CameraTransform>>(() => savedMixer.cameraTransforms || {});
-  const [transition, setTransition] = useState<string>(() => typeof savedMixer.transition === 'string' ? savedMixer.transition : 'fade');
+  const [transition, setTransition] = useState<string>(() => typeof savedMixer.previewTransition === 'string' ? savedMixer.previewTransition : typeof savedMixer.transition === 'string' ? savedMixer.transition : PERFORMANCE_PROFILES[profile].transition);
   const [liveTransition, setLiveTransition] = useState<string>(() => typeof savedMixer.liveTransition === 'string' ? savedMixer.liveTransition : typeof savedMixer.transition === 'string' ? savedMixer.transition : 'fade');
   const [pipTemplate, setPipTemplate] = useState<PipTemplate>('single');
   const [pipDraft, setPipDraft] = useState<PipSource[]>(() => Array.isArray(savedMixer.pipSources) ? savedMixer.pipSources : []);
@@ -203,7 +226,8 @@ export function RemoteCameraMixer({
   const cameraDigitalZoom = useMemo(() => Object.fromEntries(cameras.map(camera => [camera.cameraKey, camera.control?.digitalZoom || 1])), [cameras]);
   const [cameraMessages, setCameraMessages] = useState<Record<string, { id: string; text: string; status: string; reply?: string }>>({});
   const messageCameraIdRef = useRef('');
-  messageCameraIdRef.current = messageCameraId;
+  messageCameraIdRef.current = active ? messageCameraId : '';
+  useEffect(()=>{if(!active)setMessageCameraId('')},[active]);
   const [unreadCameraMessages, setUnreadCameraMessages] = useState<Record<string, boolean>>({});
   useEffect(()=>{onUnreadChange?.(Object.values(unreadCameraMessages).filter(Boolean).length);},[unreadCameraMessages,onUnreadChange]);
   const [audioMuted, setAudioMuted] = useState<boolean>(true);
@@ -306,15 +330,19 @@ export function RemoteCameraMixer({
     const normalizedOrder = [...sourceOrder.filter(key => availableKeys.includes(key)), ...availableKeys.filter(key => !sourceOrder.includes(key))];
     const cameraLabels = { ...savedLabelsRef.current, ...Object.fromEntries(cameras.map(camera => [camera.cameraKey, camera.label])) };
     savedLabelsRef.current = cameraLabels;
-    const mixer = { cameras, cameraLabels, programId, programRevision, youtubePlayback:programSourceType==='video'&&youtubePlayback?.sourceId===programMediaId?youtubePlayback:null, pipYoutubePlayback:Object.fromEntries(Object.entries(pipYoutubePlayback).filter(([id])=>pipSources.some(pip=>pip.id===id))), programSourceType, programMediaId, mediaSources, sourceOrder: normalizedOrder, localDeviceId: localProgramDeviceId, solidColor, programSolidColor, cameraTransforms, cameraDigitalZoom, transition: PERFORMANCE_PROFILES[profile].transition === 'cut' ? 'cut' : liveTransition, liveTransition, previewTransition: transition, pipSources, programCameraKey, previewCameraKey, tilePreviewKeys: [...tilePreviewKeys], hiddenTilePreviewKeys: [...hiddenTilePreviewKeys], hiddenDeviceIds: [...hiddenDeviceIds], audioMuted };
+    const mixer = { cameras, cameraLabels, programId, programRevision, youtubePlayback:programSourceType==='video'&&youtubePlayback?.sourceId===programMediaId?youtubePlayback:null, pipYoutubePlayback:Object.fromEntries(Object.entries(pipYoutubePlayback).filter(([id])=>pipSources.some(pip=>pip.id===id))), programSourceType, programMediaId, mediaSources, sourceOrder: normalizedOrder, localDeviceId: localProgramDeviceId, solidColor:programSolidColor, programSolidColor, programTint, programTextOnly, cameraTransforms, cameraDigitalZoom, transition: liveTransition, liveTransition, previewTransition: transition, pipSources, programCameraKey, previewCameraKey, tilePreviewKeys: [...tilePreviewKeys], hiddenTilePreviewKeys: [...hiddenTilePreviewKeys], hiddenDeviceIds: [...hiddenDeviceIds], audioMuted };
     window.electronAPI?.remotePublish?.({ cameraMixer: mixer });
     window.dispatchEvent(new CustomEvent('camera-mixer-change', { detail: mixer }));
-    try{localStorage.setItem('remoteCameraMixer', JSON.stringify(mixer));}catch{setCaptureStatus('Mixer settings could not be saved: storage is full.');}
-  }, [cameras, deviceCameras, mediaSources, sourceOrder, programId, programRevision, youtubePlayback, pipYoutubePlayback, programSourceType, programMediaId, localProgramDeviceId, solidColor, programSolidColor, cameraTransforms, cameraDigitalZoom, transition, liveTransition, pipSources, programCameraKey, previewCameraKey, tilePreviewKeys, hiddenTilePreviewKeys, hiddenDeviceIds, audioMuted, profile]);
+    try{localStorage.setItem('remoteCameraMixer', JSON.stringify(mixer));}catch{setMixerNotice('Mixer settings could not be saved: storage is full.');}
+  }, [cameras, deviceCameras, mediaSources, sourceOrder, programId, programRevision, youtubePlayback, pipYoutubePlayback, programSourceType, programMediaId, localProgramDeviceId, programSolidColor, programTint, programTextOnly, cameraTransforms, cameraDigitalZoom, transition, liveTransition, pipSources, programCameraKey, previewCameraKey, tilePreviewKeys, hiddenTilePreviewKeys, hiddenDeviceIds, audioMuted, profile]);
 
   const localFrameDemand = useRef(new Map<string, number>());
   useEffect(() => window.electronAPI?.onLocalCameraFrameDemand?.(sourceId => {
-    localFrameDemand.current.set(sourceId, Date.now());
+    const now = Date.now();
+    for (const [key,time] of localFrameDemand.current) {
+      if (now-time >= 1300) localFrameDemand.current.delete(key);
+    }
+    localFrameDemand.current.set(sourceId, now);
   }), []);
   const hasRemoteViewer = remoteAudienceCount > cameras.length;
   useEffect(() => {
@@ -412,7 +440,10 @@ export function RemoteCameraMixer({
       try {
         const devices = await navigator.mediaDevices?.enumerateDevices();
         if (!active || !devices) return;
-        setDeviceCameras(devices.filter(device => device.kind === 'videoinput').map((device, index) => ({
+        const inputs=devices.filter(device=>device.kind==='videoinput');
+        setNeedsCameraAccess(!inputs.length||inputs.some(device=>!device.deviceId||!device.label));
+        if(!inputs.length||inputs.every(device=>!device.deviceId)){setDeviceCameras([]);return;}
+        setDeviceCameras(devices.filter(device => device.kind === 'videoinput' && device.deviceId).map((device, index) => ({
           deviceId: device.deviceId,
           label: device.label || `Device camera ${index + 1}`,
         })));
@@ -422,9 +453,11 @@ export function RemoteCameraMixer({
       }
     };
     void refreshDeviceCameras();
+    window.addEventListener('focus',refreshDeviceCameras);
     navigator.mediaDevices?.addEventListener?.('devicechange', refreshDeviceCameras);
     return () => {
       active = false;
+      window.removeEventListener('focus',refreshDeviceCameras);
       navigator.mediaDevices?.removeEventListener?.('devicechange', refreshDeviceCameras);
     };
   }, []);
@@ -667,7 +700,7 @@ export function RemoteCameraMixer({
       }
       if (payload.type === 'video-frame' && typeof payload.frame === 'string') {
         if (peersRef.current.get(from)?.connectionState === 'connected') return;
-        const isPipSource = pipSourcesRef.current.some(source => source.sourceType === 'remote' && source.cameraId === from);
+        const isPipSource = [...pipSourcesRef.current, ...pipDraftRef.current].some(source => source.sourceType === 'remote' && source.cameraId === from);
         if (from !== previewCameraIdRef.current && from !== programIdRef.current && !tilePreviewIdsRef.current.has(from) && !isPipSource) return;
         const src = `data:image/jpeg;base64,${payload.frame}`;
         const next = {...cameraFramesRef.current,[from]:src};
@@ -750,16 +783,31 @@ export function RemoteCameraMixer({
     }
     for (const camera of camerasRef.current) window.electronAPI?.remoteSendSignal?.(camera.id,{type:'camera-quality',width:quality.width,height:quality.height,fps:quality.fps});
   },[profile]);
-  const acquireDeviceCamera = useCallback(async (deviceId: string) => {
+  const acquireDeviceCamera = useCallback(async (deviceId: string, provided?:MediaStream) => {
     const sourceId = `device:${deviceId}`;
-    if (hiddenDeviceIdsRef.current.has(deviceId) || cameraStreamsRef.current[sourceId] || deviceRequestsRef.current.has(deviceId)) return;
+    if (!deviceId || hiddenDeviceIdsRef.current.has(deviceId) || cameraStreamsRef.current[sourceId]?.getVideoTracks().some(t=>t.readyState==='live') || deviceRequestsRef.current.has(deviceId)) {
+      provided?.getTracks().forEach(t=>t.stop());
+      return;
+    }
     deviceRequestsRef.current.add(deviceId);
     try {
       const quality = PERFORMANCE_PROFILES[currentPerformanceProfile()];
-      const stream = await navigator.mediaDevices.getUserMedia({
+      const stream = provided ?? await navigator.mediaDevices.getUserMedia({
         video: { deviceId: { exact: deviceId }, width: { ideal: quality.width }, height: { ideal: quality.height }, frameRate: { ideal: quality.fps, max: quality.fps } },
         audio: false,
+      }).catch(error=>{
+        if(error.name!=='OverconstrainedError')throw error;
+        return navigator.mediaDevices.getUserMedia({video:{deviceId:{exact:deviceId}},audio:false});
       });
+      stream.getVideoTracks()[0].onended=()=>{
+        if(cameraStreamsRef.current[sourceId]!==stream)return;
+        const next={...cameraStreamsRef.current};
+        delete next[sourceId];
+        cameraStreamsRef.current=next;
+        setCameraStreams(previous=>{const copy={...previous};delete copy[sourceId];return copy;});
+        setDeviceCameraError('Camera disconnected. Reconnect it and select Start webcam or the camera tile.');
+        if(previewCameraIdRef.current===sourceId)setPreviewStatus('failed');
+      };
       const activeElsewhere = previewCameraIdRef.current === sourceId ||
         programCameraKeyRef.current === sourceId ||
         pipSourcesRef.current.some(source => source.id === sourceId) ||
@@ -774,7 +822,7 @@ export function RemoteCameraMixer({
       if (previewCameraIdRef.current === sourceId) setPreviewStatus('connected');
       setDeviceCameraError('');
     } catch (error) {
-      setDeviceCameraError(error instanceof Error ? error.message : 'Could not open this device camera. Check camera permission.');
+      setDeviceCameraError(cameraProblem(error));
       if (previewCameraIdRef.current === sourceId) setPreviewStatus('failed');
     } finally {
       deviceRequestsRef.current.delete(deviceId);
@@ -782,6 +830,7 @@ export function RemoteCameraMixer({
   }, []);
 
   const releaseCamera = (cameraId: string) => {
+    if ([...pipSourcesRef.current, ...pipDraftRef.current].some(p => p.id === cameraId) && !hiddenDeviceIdsRef.current.has(cameraId.slice(7))) return;
     if (cameraId.startsWith('device:')) {
       cameraStreamsRef.current[cameraId]?.getTracks().forEach(track => track.stop());
       deviceRequestsRef.current.delete(cameraId.slice('device:'.length));
@@ -835,10 +884,11 @@ export function RemoteCameraMixer({
     previewCameraKeyRef.current = sourceId;
     previewCameraIdRef.current = sourceId;
     setPreviewStatus(cameraStreams[sourceId] ? 'connected' : 'connecting');
-    if (!isCurrentProgram) void acquireDeviceCamera(camera.deviceId);
+    if (!isCurrentProgram || !cameraStreams[sourceId]) void acquireDeviceCamera(camera.deviceId);
   };
 
   const chooseProgram = (camera: RemoteCamera) => {
+    setProgramTint(draftTint); setProgramTextOnly(textOnly);
     const previousProgramId = programIdRef.current;
     setProgramId(camera.id);
     setProgramRevision(value => value + 1);
@@ -860,6 +910,7 @@ export function RemoteCameraMixer({
   };
 
   const chooseDeviceProgram = (camera: DeviceCamera) => {
+    setProgramTint(draftTint); setProgramTextOnly(textOnly);
     const previousProgramId = programIdRef.current;
     const previousLocalDeviceId = localProgramDeviceId;
     setProgramId(null);
@@ -880,8 +931,12 @@ export function RemoteCameraMixer({
   };
 
   const chooseSolidColor = (asProgram: boolean) => {
+    setOverlayMode(false);
     const sourceId = 'solid-color';
+    const previous=previewCameraIdRef.current;
+    if(previous && previous!==sourceId)lastInput.current=previous.startsWith('device:') || previous.startsWith('media:') ? previous : 'remote:'+previous;
     if (asProgram) {
+      setProgramTint('transparent'); setProgramTextOnly(textOnly && opacityOf(solidColor)<100);
       setProgramSolidColor(solidColor);
       setProgramId(null);
       setProgramRevision(value => value + 1);
@@ -918,6 +973,7 @@ export function RemoteCameraMixer({
   };
 
   const chooseMediaProgram = (source: MediaSource) => {
+    setProgramTint(draftTint); setProgramTextOnly(textOnly);
     const url=source.items[source.activeIndex]?.src || '';
     if(parseYouTubeSource(url)){
       const selected=previewYouTubeStatusRef.current;
@@ -948,43 +1004,6 @@ export function RemoteCameraMixer({
     setLiveTransition(transition);
   };
 
-  const captureCamera = async (sourceId:string,label:string,transformKey:string,network=false) => {
-    if(captureBusy)return;
-    setCaptureBusy(true);setCaptureStatus('');
-    let temp:HTMLVideoElement|null=null;
-    try {
-      let frame:HTMLVideoElement|HTMLImageElement|null=null;
-      const stream=cameraStreamsRef.current[sourceId];
-      if(stream?.getVideoTracks().some(track=>track.readyState==='live')){
-        temp=document.createElement('video');temp.muted=true;temp.playsInline=true;temp.srcObject=stream;
-        await Promise.race([temp.play(),new Promise((_,reject)=>window.setTimeout(()=>reject(new Error('Camera is not ready. Turn on its preview first.')),2500))]);
-        if(temp.readyState<2||!temp.videoWidth)await new Promise<void>((resolve,reject)=>{const timeout=window.setTimeout(()=>reject(new Error('Camera has not provided a frame yet.')),2500);temp?.addEventListener('loadeddata',()=>{window.clearTimeout(timeout);resolve();},{once:true});});
-        frame=temp;
-      } else if(cameraFramesRef.current[sourceId]){
-        const image=new Image();image.src=cameraFramesRef.current[sourceId];await image.decode();frame=image;
-      } else if(network){
-        const card=[...document.querySelectorAll<HTMLElement>('[data-capture-source]')].find(element=>element.dataset.captureSource===sourceId);
-        frame=card?.querySelector('video,img')||null;
-      }
-      if(!frame)throw new Error('Turn on the camera preview before capturing.');
-      const width=frame instanceof HTMLVideoElement?frame.videoWidth:frame.naturalWidth;
-      const height=frame instanceof HTMLVideoElement?frame.videoHeight:frame.naturalHeight;
-      if(!width||!height)throw new Error('Camera picture is not ready.');
-      const dimensions=fitCameraFrame(width,height,3840), transform=cameraTransforms[transformKey]||{rotation:0,flipX:false,flipY:false};
-      const sideways=transform.rotation===90||transform.rotation===270;
-      const canvas=document.createElement('canvas');canvas.width=sideways?dimensions.height:dimensions.width;canvas.height=sideways?dimensions.width:dimensions.height;
-      const context=canvas.getContext('2d');if(!context)throw new Error('Could not create camera picture.');
-      context.translate(canvas.width/2,canvas.height/2);context.scale(transform.flipX?-1:1,transform.flipY?-1:1);context.rotate(transform.rotation*Math.PI/180);
-      const crop=cropForZoom(width,height,cameraDigitalZoom[transformKey]||1);
-      context.drawImage(frame,crop.x,crop.y,crop.width,crop.height,-dimensions.width/2,-dimensions.height/2,dimensions.width,dimensions.height);
-      const data=canvas.toDataURL('image/jpeg',.92);
-      const result=await window.electronAPI?.saveCameraCapture?.(data,label);
-      if(!result)throw new Error('Capture storage is unavailable.');
-      setCaptures(previous=>[result,...previous]);setCaptureStatus('Picture saved to Captured.');
-    }catch(error){setCaptureStatus(error instanceof Error?error.message:'Unable to capture this camera.');}
-    finally{if(temp){temp.pause();temp.srcObject=null;}setCaptureBusy(false);}
-  };
-  const removeCapture=async(image:CapturedImage)=>{if(await confirmAction('Remove this picture from Captured? Saved announcements using it will keep working.'))setCaptures(previous=>previous.filter(item=>item.id!==image.id));};
 
   const addMediaSource = async (type: 'image' | 'video') => {
     if(importing)return;
@@ -996,8 +1015,8 @@ export function RemoteCameraMixer({
       ? selected.map(item => ({ id: globalThis.crypto.randomUUID(), type, name: item.name, items: [item], activeIndex: 0, fit: 'cover', loopMode: 'none', muted: true, volume: 1 }))
       : [{ id: globalThis.crypto.randomUUID(), type, name: selected.length > 1 ? `Video playlist (${selected.length})` : selected[0].name, items: selected, activeIndex: 0, fit: 'cover', loopMode: 'all', muted: true, volume: 1 }];
     setMediaSources(previous => [...previous, ...sources]);
-    setCaptureStatus("Media imported.");
-    } catch(error) {setCaptureStatus(error instanceof Error?error.message:"Media import failed.");} finally {setImporting(false);}
+    setMixerNotice("Media imported.");
+    } catch(error) {setMixerNotice(error instanceof Error?error.message:"Media import failed.");} finally {setImporting(false);}
   };
 
   const addYouTubeSource = () => {
@@ -1117,24 +1136,19 @@ export function RemoteCameraMixer({
 
   const addPipSource = (source: Omit<PipSource, 'x' | 'y' | 'width' | 'height'>) => {
     const existing = pipDraft.find(item => item.id === source.id);
-    if (!existing && pipDraft.length >= 4) {setCaptureStatus('Use up to four PiP inputs for stable performance.');return;}
+    if (!existing && pipDraft.length >= 4) {setMixerNotice('Use up to four PiP inputs for stable performance.');return;}
     if (!existing && pipTemplate !== 'free' && pipDraft.length >= PIP_LAYOUTS[pipTemplate].length) return;
     setPipDraft(previous => {
       const existing = previous.findIndex(item => item.id === source.id);
       if (existing >= 0) return previous.filter(item => item.id !== source.id);
       if (pipTemplate === 'free') {
-        return [...previous, { ...source, x: 5, y: 5 + previous.length * 30, width: 25, height: 25 }];
+        return [...previous, { ...source, x: 5, y: 5 + previous.length * 22, width: 25, height: 25 }];
       }
       const slots = PIP_LAYOUTS[pipTemplate];
       const slot = slots[previous.length % slots.length];
       return [...previous, { ...source, ...slot }];
     });
-    if (existing) {
-      const activeElsewhere = source.id === previewCameraIdRef.current || source.id === programIdRef.current ||
-        (programSourceType === 'device' && source.id === `device:${localProgramDeviceId}`) || tilePreviewIdsRef.current.has(source.id) || pipSources.some(item => item.id === source.id);
-      if (!activeElsewhere) releaseCamera(source.id);
-      return;
-    }
+    if (existing) return;
     if (source.sourceType === 'remote' && source.cameraId) {
       const camera = cameras.find(item => item.id === source.cameraId);
       if (camera) connectCamera(camera, 'preview');
@@ -1151,7 +1165,7 @@ export function RemoteCameraMixer({
     }
   };
 
-  const takePipLive = () => {
+  const commitPipDraft = () => {
     const next:Record<string,YouTubeCue>={};
     for(const pip of pipDraft){
       const source=mediaSources.find(item=>item.id===pip.mediaId);
@@ -1172,7 +1186,7 @@ export function RemoteCameraMixer({
     try {
       const branding=JSON.parse(localStorage.getItem('mediaguy.branding.v1')||'{}');
       const timer=localStorage.getItem('mediaguy.timerOverlay');
-      const item:SavedScene={id:crypto.randomUUID(),name:name.slice(0,80),sourceType:programSourceType,sourceKey:programSourceType==='device'?(localProgramDeviceId||''):programSourceType==='remote'?programCameraKey:programMediaId||'',color:programSolidColor,transition:liveTransition,pip:pipSources.map(p=>({...p,transformKey:p.sourceType==='remote'?cameras.find(c=>c.id===p.cameraId)?.cameraKey:p.transformKey})),transforms:cameraTransforms,style:loadProjectionSettings(),timer:timer==='hidden'||timer==='shown'?timer:'auto',ticker:liveTicker,brandingEnabled:branding.enabled!==false};
+      const item:SavedScene={id:crypto.randomUUID(),name:name.slice(0,80),sourceType:programSourceType,sourceKey:programSourceType==='device'?(localProgramDeviceId||''):programSourceType==='remote'?programCameraKey:programMediaId||'',color:programSolidColor,tint:programTint,textOnly:programTextOnly,transition:liveTransition,pip:pipSources.map(p=>({...p,transformKey:p.sourceType==='remote'?cameras.find(c=>c.id===p.cameraId)?.cameraKey:p.transformKey})),transforms:cameraTransforms,style:loadProjectionSettings(),timer:timer==='hidden'||timer==='shown'?timer:'auto',ticker:liveTicker,brandingEnabled:branding.enabled!==false};
       const next=[item,...scenes].slice(0,50);saveList(sceneKey,next);setScenes(next);setSceneName('');setSceneStatus('Current program saved as a scene.');
     } catch {setSceneStatus('Scene could not be saved. Storage may be full.');}
   };
@@ -1192,6 +1206,13 @@ export function RemoteCameraMixer({
     else if(scene.sourceType==='remote'&&camera)chooseProgram(camera);
     else if(scene.sourceType==='device'&&device)chooseDeviceProgram(device);
     else if(media)chooseMediaProgram(media);
+    const tint=scene.tint||'transparent';
+    setProgramTint(tint);
+    setTextOnly(!!scene.textOnly); setProgramTextOnly(!!scene.textOnly);
+    setOverlayMode(tint!=='transparent');
+    setOverlayColor(rgbOf(tint));
+    setOverlayOpacity(tint==='transparent'?25:opacityOf(tint));
+    if(scene.sourceType==='color')setBackgroundRgb(rgbOf(scene.color));
     setTransition(scene.transition);setLiveTransition(scene.transition);setCameraTransforms(scene.transforms);
     setPipDraft(nextPip);setPipSources(nextPip);
     const youtube:Record<string,YouTubeCue>={};
@@ -1210,27 +1231,66 @@ export function RemoteCameraMixer({
     window.addEventListener('mediaguy:apply-scene',handler);
     return ()=>window.removeEventListener('mediaguy:apply-scene',handler);
   });
-  const toggleFavorite=(id:string)=>{try{const next=favorites.includes(id)?favorites.filter(item=>item!==id):[...favorites,id];saveList('mediaguy.mediaFavorites',next);setFavorites(next);}catch{setCaptureStatus('Could not save favorite.');}};
-  const checkMedia=async()=>{try{const list=await window.electronAPI?.checkMediaSources?.(mediaSources.flatMap(source=>source.items.map(item=>item.src)));setMissingMedia(list||[]);setCaptureStatus(list?.length?list.length+' missing file(s). Re-add the missing media.':'All local media files found.');}catch{setCaptureStatus('Media check failed.');}};
-  const clearLivePip = () => {
-    setPipDraft([]);
-    setPipSources([]);
-    setPipYoutubePlayback({});
-    draftYouTubeRef.current={};
+  const toggleFavorite=(id:string)=>{try{const next=favorites.includes(id)?favorites.filter(item=>item!==id):[...favorites,id];saveList('mediaguy.mediaFavorites',next);setFavorites(next);}catch{setMixerNotice('Could not save favorite.');}};
+  const checkMedia=async()=>{try{const list=await window.electronAPI?.checkMediaSources?.(mediaSources.flatMap(source=>source.items.map(item=>item.src)));setMissingMedia(list||[]);setMixerNotice(list?.length?list.length+' missing file(s). Re-add the missing media.':'All local media files found.');}catch{setMixerNotice('Media check failed.');}};
+
+  // Retain camera feeds until neither Preview nor Program needs them.
+  const previousPipCameras = useRef(new Set<string>());
+  useEffect(() => {
+    const active = new Set([...pipDraft, ...pipSources]
+      .filter(p => p.sourceType === 'remote' || p.sourceType === 'device').map(p => p.id));
+    for (const id of previousPipCameras.current) {
+      if (!active.has(id) && id !== previewCameraIdRef.current && id !== programIdRef.current &&
+          id !== programCameraKeyRef.current && !tilePreviewIdsRef.current.has(id)) releaseCamera(id);
+    }
+    previousPipCameras.current = active;
+  }, [pipDraft, pipSources]);
+
+  type PipAction = 'move' | 'nw' | 'se';
+  const gesture = useRef<{pointer:number; start:PipSource; action:PipAction; x:number; y:number; bounds:DOMRect} | null>(null);
+  const startPipDrag = (event:React.PointerEvent, start:PipSource, action:PipAction) => {
+    const canvas = previewCanvasRef.current;
+    if (!canvas || gesture.current || event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    canvas.setPointerCapture(event.pointerId);
+    gesture.current = {pointer:event.pointerId, start, action, x:event.clientX, y:event.clientY, bounds:canvas.getBoundingClientRect()};
+    setDraggingPipId(start.id);
   };
 
-  const dragPip = (event: React.PointerEvent<HTMLDivElement>, sourceId: string) => {
-    const bounds = previewCanvasRef.current?.getBoundingClientRect();
-    if (!bounds) return;
-    setDraggingPipId(sourceId);
-    event.currentTarget.setPointerCapture(event.pointerId);
-    const x = Math.max(0, Math.min(100, ((event.clientX - bounds.left) / bounds.width) * 100));
-    const y = Math.max(0, Math.min(100, ((event.clientY - bounds.top) / bounds.height) * 100));
-    setPipDraft(previous => previous.map(source => source.id === sourceId ? { ...source, x: Math.max(0, Math.min(100 - source.width, x - source.width / 2)), y: Math.max(0, Math.min(100 - source.height, y - source.height / 2)) } : source));
+  const dragPip = (event:React.PointerEvent) => {
+    const drag = gesture.current;
+    if (!drag || event.pointerId !== drag.pointer) return;
+    const {start, action, bounds} = drag;
+    const dx = (event.clientX - drag.x) * 100 / bounds.width;
+    const dy = (event.clientY - drag.y) * 100 / bounds.height;
+    let {x,y,width,height} = start;
+    if (action === 'move') {
+      x = Math.max(0, Math.min(100-width, x+dx));
+      y = Math.max(0, Math.min(100-height, y+dy));
+    } else {
+      const reverse = action === 'nw';
+      const maxW = reverse ? x+width : 100-x;
+      const maxH = reverse ? y+height : 100-y;
+      const minW = Math.min(width, Math.max(8, 4400/bounds.width));
+      const minH = Math.min(height, Math.max(8, 4400/bounds.height));
+      if (event.shiftKey) {
+        const delta = Math.abs(dx/width)>Math.abs(dy/height) ? dx/width : dy/height;
+        const scale = Math.min(maxW/width, maxH/height, Math.max(minW/width, minH/height, 1+(reverse?-delta:delta)));
+        width *= scale;
+        height *= scale;
+      } else {
+        width = Math.min(maxW, Math.max(minW, width+(reverse?-dx:dx)));
+        height = Math.min(maxH, Math.max(minH, height+(reverse?-dy:dy)));
+      }
+      if (reverse) { x = maxW-width; y = maxH-height; }
+    }
+    setPipDraft(prev => prev.map(p => p.id === start.id ? {...p,x,y,width,height} : p));
   };
 
-  const finishPipDrag = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
+  const finishPipDrag = (event:React.PointerEvent) => {
+    if (gesture.current?.pointer !== event.pointerId) return;
+    gesture.current = null;
     setDraggingPipId(null);
   };
 
@@ -1332,20 +1392,62 @@ export function RemoteCameraMixer({
     void acquireDeviceCamera(camera.deviceId);
   };
 
-  const refreshDeviceCamerasWithPermission = async () => {
+  const [startingCamera,setStartingCamera]=useState(false);
+  const refreshDeviceCamerasWithPermission = async (start=false) => {
+    let permissionStream:MediaStream|undefined;
+    setStartingCamera(true);
+    setDeviceRefreshFeedback('');
     try {
-      const permissionStream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
-      permissionStream.getTracks().forEach(track => track.stop());
+      const quality=PERFORMANCE_PROFILES[currentPerformanceProfile()];
+      if(start || needsCameraAccess || !deviceCameras.length){
+        const builtIn=visibleDeviceCameras.find(c=>/integrated|built.in|front|webcam|hd camera/i.test(c.label));
+        permissionStream=await navigator.mediaDevices.getUserMedia({video:{
+          ...(builtIn?{deviceId:{ideal:builtIn.deviceId}}:{facingMode:{ideal:'user'}}),
+          width:{ideal:quality.width},height:{ideal:quality.height},frameRate:{ideal:quality.fps}
+        },audio:false});
+      }
       const devices = await navigator.mediaDevices.enumerateDevices();
-      const refreshedCameras = devices.filter(device => device.kind === 'videoinput').map((device, index) => ({
+      const refreshedCameras = devices.filter(device => device.kind === 'videoinput' && device.deviceId).map((device, index) => ({
         deviceId: device.deviceId,
         label: device.label || `Device camera ${index + 1}`,
       }));
+      if(permissionStream){
+        const t=permissionStream.getVideoTracks()[0];
+        const id=t.getSettings().deviceId;
+        if(id&&!refreshedCameras.some(c=>c.deviceId===id))refreshedCameras.unshift({deviceId:id,label:t.label||'PC webcam'});
+      }
+      setNeedsCameraAccess(!refreshedCameras.length || devices.some(d=>d.kind==="videoinput"&&!d.deviceId));
       setDeviceCameras(refreshedCameras);
       setDeviceCameraError('');
+      if(start && permissionStream){
+        let track=permissionStream.getVideoTracks()[0];
+        const integrated=refreshedCameras.find(c=>!hiddenDeviceIdsRef.current.has(c.deviceId)&&/integrated|built.in|front|facetime/i.test(c.label));
+        if(integrated && integrated.deviceId!==track.getSettings().deviceId){
+          permissionStream.getTracks().forEach(t=>t.stop());
+          permissionStream=await navigator.mediaDevices.getUserMedia({audio:false,video:{deviceId:{exact:integrated.deviceId},width:{ideal:quality.width},height:{ideal:quality.height},frameRate:{ideal:quality.fps}}});
+          track=permissionStream.getVideoTracks()[0];
+        }
+        const camera=refreshedCameras.find(c=>c.deviceId===track.getSettings().deviceId) ?? refreshedCameras.find(c=>c.label===track.label);
+        if(!camera)throw Error('No camera ID returned. Check camera permissions and retry.');
+        if(hiddenDeviceIdsRef.current.has(camera.deviceId))toggleDeviceVisibility(camera.deviceId);
+        const id='device:'+camera.deviceId;
+        hiddenTilePreviewKeysRef.current=new Set(hiddenTilePreviewKeysRef.current);
+        hiddenTilePreviewKeysRef.current.delete(id);
+        await acquireDeviceCamera(camera.deviceId,permissionStream);
+        permissionStream=undefined;
+        if(!cameraStreamsRef.current[id]?.active)throw Error("Camera did not start. Select the camera tile to retry.");
+        requestDevicePreview(camera);
+        if(!tilePreviewIdsRef.current.has(id))toggleDeviceTilePreview(camera);
+        setPreviewStatus('connected');
+        setDeviceRefreshFeedback(camera.label+' in preview');
+        return;
+      }
       setDeviceRefreshFeedback(`Refreshed · ${refreshedCameras.length} camera${refreshedCameras.length === 1 ? '' : 's'} found`);
     } catch (error) {
-      setDeviceCameraError(error instanceof Error ? error.message : 'Camera permission is needed to list device cameras.');
+      setDeviceCameraError(cameraProblem(error));
+    } finally {
+      permissionStream?.getTracks().forEach(t=>t.stop());
+      setStartingCamera(false);
     }
   };
 
@@ -1361,7 +1463,7 @@ export function RemoteCameraMixer({
       const sourceId = `device:${previewDeviceId}`;
       setPreviewCameraId(sourceId);
       previewCameraIdRef.current = sourceId;
-      setPreviewStatus('connecting');
+      setPreviewStatus(cameraStreamsRef.current[sourceId]?.active?'connected':'connecting');
       void acquireDeviceCamera(previewDeviceId);
     }
     const defaultPreviewCameras = deviceCameras.filter(camera =>
@@ -1480,12 +1582,7 @@ export function RemoteCameraMixer({
     const transform = cameraTransform(sourceKey);
     return { transform: `scaleX(${transform.flipX ? -1 : 1}) scaleY(${transform.flipY ? -1 : 1}) rotate(${transform.rotation}deg) scale(${cameraDigitalZoom[sourceKey] || 1})` };
   };
-  const previewTransitionNames: Record<string, string> = {
-    fade: 'cameraFadeIn', dissolve: 'cameraDissolveIn',
-    'wipe-left': 'cameraWipeLeft', 'wipe-right': 'cameraWipeRight', 'wipe-up': 'cameraWipeUp', 'wipe-down': 'cameraWipeDown',
-    'slide-left': 'cameraSlideLeft', 'slide-right': 'cameraSlideRight', 'zoom-in': 'cameraZoomIn', 'zoom-out': 'cameraZoomOut', flip: 'cameraFlipIn',
-  };
-  const previewTransitionStyle = previewTransitionNames[transition] ? { animation: `${previewTransitionNames[transition]} 420ms ease both` } : undefined;
+  const previewTransitionStyle = transitionNames[transition] ? { animation: `${transitionNames[transition]} 420ms ease both` } : undefined;
 
   const CameraTransformControls = ({ sourceKey }: { sourceKey: string }) => {
     const transform = cameraTransform(sourceKey);
@@ -1526,11 +1623,11 @@ export function RemoteCameraMixer({
   const programMediaItem = programMedia?.items[programMedia.activeIndex];
   const previewLabel = previewCameraId?.startsWith('device:')
     ? deviceCameras.find(camera => `device:${camera.deviceId}` === previewCameraId)?.label
-    : previewCameraId === 'solid-color' ? 'Solid color'
+    : previewCameraId === 'solid-color' ? (solidColor==='transparent'?'Transparent':'Solid color '+opacityOf(solidColor)+'%')
     : previewMedia?.name || cameras.find(camera => camera.id === previewCameraId)?.label;
   const programLabel = programSourceType === 'device'
     ? deviceCameras.find(camera => camera.deviceId === localProgramDeviceId)?.label
-    : programSourceType === 'color' ? 'Solid color'
+    : programSourceType === 'color' ? (programSolidColor==='transparent'?'Transparent':'Solid color '+opacityOf(programSolidColor)+'%')
     : programSourceType === 'image' || programSourceType === 'video' || programSourceType === 'network'
       ? mediaSources.find(source => source.id === programMediaId)?.name
       : cameras.find(camera => camera.id === programId)?.label;
@@ -1539,14 +1636,76 @@ export function RemoteCameraMixer({
   const programYoutube=programMediaItem&&programSourceType==='video'&&parseYouTubeSource(programMediaItem.src);
   const previewPhone=cameras.find(camera=>camera.id===previewCameraId);
   const programPhone=cameras.find(camera=>camera.id===programId);
-  const readyToTake=Boolean(previewCameraId&&(previewIsSolidColor||previewMedia||previewStream||previewFrame))&&(!previewYoutube||Boolean(previewYouTubeStatusRef.current?.sourceId===previewMedia?.id&&previewYouTubeStatusRef.current?.url===previewMediaItem?.src&&previewYouTubeStatus?.ready));
+  const showOverlayEditor=()=>{
+    setOverlayMode(true);
+    if(previewCameraId && !previewIsSolidColor)return;
+    const current=programSourceType==='device' && localProgramDeviceId ? 'device:'+localProgramDeviceId :
+      programId?'remote:'+programId:programMediaId?'media:'+programMediaId:lastInput.current;
+    if(previewIsSolidColor) {
+      setPreviewCameraId(null);
+      previewCameraIdRef.current=null;
+      setPreviewStatus('idle');
+    }
+    if(current)selectShortcutSource(orderedSourceKeys.indexOf(current),false);
+  };
+  const editBackground=(rgb:string,amount:number)=>{
+    setBackgroundRgb(rgb);
+    setSolidColor(withOpacity(rgb,amount));
+    if(!previewIsSolidColor || overlayMode)chooseSolidColor(false);
+  };
+  const amount=overlayMode?overlayOpacity:opacityOf(solidColor);
+  const swatch=overlayMode?overlayColor:backgroundRgb;
+  const colorLive=programSourceType==='color' && programSolidColor===solidColor && (opacityOf(solidColor)===100 || textOnly===programTextOnly);
+  const pipPending = JSON.stringify(pipDraft) !== JSON.stringify(pipSources);
+  const readyToTake=!previewCameraId ? pipPending : Boolean(previewCameraId&&(previewIsSolidColor||previewMedia||previewStream||previewFrame))&&(!previewYoutube||Boolean(previewYouTubeStatusRef.current?.sourceId===previewMedia?.id&&previewYouTubeStatusRef.current?.url===previewMediaItem?.src&&previewYouTubeStatus?.ready));
   const takePreviewLive=()=>{
     if(!readyToTake)return;
+    commitPipDraft();
+    if(!previewCameraId)return;
+    // A tint-only take must not restart the source or reconnect the camera.
+    if(!previewIsSolidColor && (draftTint!==programTint || textOnly!==programTextOnly) && (
+      (previewPhone && previewPhone.id===programId) ||
+      (programSourceType==='device' && previewCameraId==='device:'+localProgramDeviceId) ||
+      (previewMedia && previewMedia.id===programMediaId)
+    )){setProgramTint(draftTint); setProgramTextOnly(textOnly);return;}
     if(previewIsSolidColor)chooseSolidColor(true);
     else if(previewMedia)chooseMediaProgram(previewMedia);
     else if(previewPhone)chooseProgram(previewPhone);
     else {const device=deviceCameras.find(c=>`device:${c.deviceId}`===previewCameraId);if(device)chooseDeviceProgram(device);}
   };
+  const fade=useManualFade(readyToTake,takePreviewLive);
+  const deck:MixerDeck={
+    sources:orderedSourceKeys.map(id=>({id,name:id==='solid-color'?'Solid color':
+      cameras.find(c=>'remote:'+c.id===id)?.label || visibleDeviceCameras.find(c=>'device:'+c.deviceId===id)?.label ||
+      mediaSources.find(m=>'media:'+m.id===id)?.name || 'Input'})),
+    preview:previewLabel||'No preview',program:programLabel||'No source',ready:readyToTake,
+    transitions:TRANSITIONS,transition,muted:audioMuted,youtube:!!previewYoutube,
+    tint:overlayMode?overlayOpacity:0,textOnly,duration:previewYouTubeStatus?.duration||0,
+    position:Math.floor(previewYouTubeStatus?.time||0)
+  };
+  const deckKey=JSON.stringify(deck);
+  useEffect(()=>{window.electronAPI?.remotePublish?.({mixerDeck:JSON.parse(deckKey)});},[deckKey]);
+  const remoteMix=useRef<(cmd:import('../types').RemoteCommand)=>void>(()=>{});
+  remoteMix.current=({action,id,value})=>{
+    if(action==='preview' && id && orderedSourceKeys.includes(id))selectShortcutSource(orderedSourceKeys.indexOf(id),false);
+    if(action==='take')takePreviewLive();
+    if(action==='fade' && typeof value==='number')fade(value);
+    if(action==='transition' && id && TRANSITIONS.some(t=>t===id))setTransition(id);
+    if(action==='mute'){if(audioMuted)voicePlayer.current?.enable();else voicePlayer.current?.mute();setAudioMuted(!audioMuted);}
+    if(action==='visibility')setTextOnly(id==='text');
+    if(action==='tint' && typeof value==='number' && value>=0 && value<=100){
+      setOverlayMode(true);setOverlayOpacity(value);
+    }
+    if(!previewYoutube || !previewMedia || !previewMediaItem)return;
+    if(action==='seek' && typeof value==='number' && value>=0 && value<=deck.duration){
+      previewSeekRef.current={sourceId:previewMedia.id,url:previewMediaItem.src,time:value,at:Date.now()};
+      previewYouTubeControl.current?.send({action:'seek',time:value});
+    }
+    if(action==='play'||action==='pause')previewYouTubeControl.current?.send({action});
+  };
+  useEffect(()=>window.electronAPI?.onRemoteCommand?.(cmd=>{
+    if(cmd.scope==='mixer')remoteMix.current(cmd);
+  }),[]);
   const recordProgramYouTube=(status:YouTubeStatus)=>{
     setProgramYouTubeStatus(status);
     if(!programMedia||!programMediaItem||!status.ready||![0,1,2].includes(status.state))return;
@@ -1599,7 +1758,7 @@ export function RemoteCameraMixer({
 
   return (
     <>
-    <main className="flex h-full min-h-0 flex-col overflow-y-auto bg-slate-950 p-3 text-white sm:p-5">
+    <main className="mix-page h-full min-h-0 overflow-y-auto">
       <ScheduledVideoScheduler
         sources={mediaSources.filter((source): source is MediaSource & { type: 'video' } => source.type === 'video')}
         targetLabel={scheduledVideoTargetLabel}
@@ -1615,95 +1774,128 @@ export function RemoteCameraMixer({
           onOpenDisplaySettings();
         }}
       />
-      <div className="flex shrink-0 flex-col gap-3">
-        <section className="min-w-0 space-y-3">
-          <div className="grid gap-2 md:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]">
-            <section className="min-w-0 border border-slate-800 bg-slate-900/50 p-1.5">
-              <div className="relative aspect-video overflow-hidden bg-black">
-                {previewIsSolidColor && <div className="absolute inset-0" style={{ backgroundColor: solidColor }} />}
+      <div className="mix-wrap">
+        <header className="mix-toolbar"><h2><MonitorUp size={19}/>Video mixer</h2><MixerSpeechControls/>
+              <button type="button" onClick={()=>setSceneOpen(true)} className="min-h-9 rounded border border-slate-600 bg-slate-900 px-3 text-xs font-bold text-white"><Layers size={15}/>Scenes ({scenes.length})</button>
+          <button type="button" onClick={()=>setTickerOpen(true)} className={'inline-flex min-h-9 items-center justify-center rounded border px-3 text-xs font-bold '+(liveTicker?'border-emerald-400 bg-emerald-950 text-emerald-200':'border-slate-600 bg-slate-900 text-white')}><MessageSquare size={15}/>{liveTicker?'Overlays / ON AIR':'Sermon & ticker'}</button>
+              <button type="button" onClick={onOpenDisplaySettings} aria-label="Open display settings" className="inline-flex min-h-9 items-center justify-center gap-2 border border-cyan-700 bg-cyan-950/60 px-3 text-xs font-semibold text-cyan-100 transition hover:bg-cyan-900"><Settings2 size={15} />Display settings</button>
+              <button type="button" onClick={() => setSettingsOpen(true)} className="inline-flex min-h-9 items-center justify-center gap-2 border border-slate-700 bg-slate-900 px-3 text-xs font-semibold text-slate-200 transition hover:border-cyan-700 hover:bg-slate-800"><Settings2 size={15} />Connection settings</button>
+              <div className="flex justify-center"><HelpShortcut section="cameras" label="Display and background help" /></div>
+</header>
+{Object.values(unreadCameraMessages).some(Boolean) && <div role="status" className="mg-unread-camera rounded border p-2 text-center text-xs font-bold"><button type="button" onClick={()=>{const key=Object.keys(unreadCameraMessages).find(id=>unreadCameraMessages[id]);if(key){setMessageCameraId(key);setMessageDraft("");setUnreadCameraMessages(old=>({...old,[key]:false}))}}}>New camera message / Open chat</button></div>}
+        <div className="mix-deck">
+          <section className="mix-screen mix-preview"><header><strong>Preview</strong><span className="truncate">{previewLabel || 'Select a source'}</span>{!previewIsSolidColor && previewCameraId && overlayMode && <small>{suppressTint?"Tint standby":"Tint"} {amount}%</small>}{pipPending && <small>PiP pending</small>}</header>
+              <div className="mg-monitor relative aspect-video overflow-hidden bg-black">
+                {previewIsSolidColor && <ColorPreview color={solidColor}/>}
                 {previewMedia?.type === 'image' && previewMediaItem && <img src={previewMediaItem.src} alt={previewMedia.name} className={`absolute inset-0 h-full w-full ${previewMedia.fit === 'boxed' ? 'p-[8%]' : ''}`} style={{ objectFit: previewMedia.fit === 'boxed' ? 'contain' : previewMedia.fit, backgroundColor: previewMedia.fit === 'boxed' ? '#000' : undefined, ...transformStyle(previewMedia.id) }} />}
                 {(previewMedia?.type === 'video' || previewMedia?.type === 'network') && <MediaSourceVideo source={previewMedia} youtubeMode="preview" mutedOverride youtubeControl={previewYouTubeControl} onYouTubeStatus={status=>{if(!previewMediaItem)return;const pending=previewSeekRef.current;if(pending?.sourceId===previewMedia.id&&pending.url===previewMediaItem.src){if(Date.now()-pending.at>2500||Math.abs(pending.time-status.time)<1)previewSeekRef.current=null;else status={...status,time:pending.time};}previewYouTubeStatusRef.current={sourceId:previewMedia.id,url:previewMediaItem.src,status};setPreviewYouTubeStatus(status);}} className="absolute inset-0 h-full w-full" style={transformStyle(previewMedia.id)} onAdvance={activeIndex => updateMediaSource(previewMedia.id, { activeIndex })} />}
                 {(previewStream || previewFrame) && <div key={`${previewCameraId}:${transition}`} className="absolute inset-0 overflow-hidden" style={previewTransitionStyle}>
                   {previewStream ? <video ref={element => { if (element && element.srcObject !== previewStream) element.srcObject = previewStream; }} autoPlay muted playsInline style={transformStyle(previewCameraKey)} className="absolute inset-0 h-full w-full object-cover" /> : <img src={previewFrame} alt="Preview camera feed" style={transformStyle(previewCameraKey)} className="absolute inset-0 h-full w-full object-cover" />}
                 </div>}
-                {!previewIsSolidColor && !previewMedia && !previewStream && !previewFrame && pipDraft.length === 0 && <div className="absolute inset-0 grid place-items-center text-center text-sm text-slate-500"><div><Camera className="mx-auto mb-2 h-7 w-7" />{previewStatus === 'connecting' ? 'Connecting to camera...' : previewStatus === 'failed' ? 'Connection lost. Click the source to retry.' : 'Click a display input below to preview it.'}</div></div>}
-                <div ref={previewCanvasRef} className="pointer-events-none absolute inset-0 touch-none" onPointerUp={finishPipDrag} style={{ touchAction: 'none' }}>
-                  {pipDraft.map(source => <div key={source.id} onPointerDown={event => dragPip(event, source.id)} onPointerMove={event => { if (draggingPipId === source.id && event.buttons === 1) dragPip(event, source.id); }} className={`pointer-events-auto absolute cursor-move touch-none overflow-hidden border-2 ${draggingPipId === source.id ? 'border-amber-300 ring-2 ring-amber-300/50' : 'border-white/80'} bg-black shadow-xl`} style={{ left: `${source.x}%`, top: `${source.y}%`, width: `${source.width}%`, height: `${source.height}%`, touchAction: 'none' }} title="Drag to reposition PiP">{renderDraftPip(source)}<span className="absolute bottom-1 left-1 bg-black/70 px-1 text-[9px] text-white">DRAG</span><button type="button" aria-label="Remove from PiP draft" title="Remove PiP source" onPointerDown={event => event.stopPropagation()} onClick={event => { event.stopPropagation(); setPipDraft(previous => previous.filter(item => item.id !== source.id)); }} className="absolute right-0.5 top-0.5 grid h-6 w-6 place-items-center bg-black/80 text-white"><X size={13} /></button></div>)}
+                {!previewIsSolidColor && !previewMedia && !previewStream && !previewFrame && pipDraft.length === 0 && <div className="mix-empty absolute inset-0 grid place-items-center text-center text-sm text-slate-500"><div><Camera className="mx-auto mb-2 h-7 w-7" />{previewStatus === 'connecting' ? 'Connecting to camera...' : previewStatus === 'failed' ? 'Connection lost. Click the source to retry.' : 'Choose a source below to preview it'}</div></div>}
+                {!previewIsSolidColor && previewCameraId && <InputTint color={draftTint}/>}
+                <div ref={previewCanvasRef} className="pointer-events-none absolute inset-0 touch-none" onPointerMove={dragPip} onPointerUp={finishPipDrag} onPointerCancel={finishPipDrag} onLostPointerCapture={finishPipDrag} style={{ touchAction: 'none' }}>
+                  {pipDraft.map(source => <div key={source.id} onPointerDown={event => startPipDrag(event, source, 'move')} className={`pointer-events-auto absolute cursor-move touch-none overflow-hidden border-2 ${draggingPipId === source.id ? 'border-amber-300 ring-2 ring-amber-300/50' : 'border-white/80'} bg-black shadow-xl`} style={{ left: `${source.x}%`, top: `${source.y}%`, width: `${source.width}%`, height: `${source.height}%`, touchAction: 'none' }} title="Drag to reposition PiP">
+                    <div className="pointer-events-none absolute inset-0 select-none">{renderDraftPip(source)}</div>
+                    {(['nw','se'] as const).map(corner => <span key={corner}
+                      data-resize-pip={corner} title="Drag to resize. Hold Shift to keep proportions."
+                      onPointerDown={event => startPipDrag(event,source,corner)}
+                      className={'absolute z-10 grid h-5 w-5 cursor-nwse-resize place-items-center bg-black/70 '+(corner==='nw'?'left-0 top-0':'right-0 bottom-0')}>
+                      <span className={'h-3 w-3 border-cyan-300 '+(corner==='nw'?'border-l-[3px] border-t-[3px]':'border-b-[3px] border-r-[3px]')}/>
+                    </span>)}
+                    <button type="button" aria-label="Remove from PiP draft" title="Remove PiP source" onPointerDown={event => event.stopPropagation()} onClick={event => { event.stopPropagation(); setPipDraft(previous => previous.filter(item => item.id !== source.id)); }} className="absolute right-0.5 top-0.5 grid h-6 w-6 place-items-center bg-black/80 text-white"><X size={13} /></button></div>)}
                 </div>
-                <span className="absolute left-2 top-2 bg-black/70 px-2 py-1 text-[10px] font-bold uppercase text-white">Preview</span>
+                <MixerCaptions projecting={projecting} preview/>
               </div>
               {previewYoutube&&<YouTubeTransport key={previewMediaItem?.src} status={previewYouTubeStatusRef.current?.sourceId===previewMedia?.id&&previewYouTubeStatusRef.current?.url===previewMediaItem?.src?previewYouTubeStatus:null} playlist={!!previewYoutube.playlistId} onCommand={command=>{if(command.action==='seek'&&Number.isFinite(command.time)&&previewMedia&&previewMediaItem)previewSeekRef.current={sourceId:previewMedia.id,url:previewMediaItem.src,time:command.time!,at:Date.now()};previewYouTubeControl.current?.send(command);}}/>}
               {previewPhone&&<div className="mt-1.5">{inlinePhoneControls(previewPhone)}</div>}
-              <div className="mt-1.5 flex flex-wrap items-center gap-2">
-                <p className="min-w-0 flex-1 truncate text-xs font-semibold text-slate-300">{previewLabel || 'No preview source selected'}</p>
-                <label className="flex items-center gap-1 text-[10px] text-slate-400">Transition<select value={transition} onChange={event => setTransition(event.target.value)} className="h-7 border border-slate-700 bg-slate-950 px-1 text-[10px] text-white">{TRANSITIONS.map(item => <option key={item} value={item}>{item.replace('-', ' ')}</option>)}</select></label>
+          </section>
+          <div className="mix-switch">
+                <label className="flex items-center gap-1 text-[10px] text-slate-400">Transition<select aria-label="Take live transition" value={transition} onChange={event => setTransition(event.target.value)} className="h-7 border border-slate-700 bg-slate-950 px-1 text-[10px] text-white">{TRANSITIONS.map(item => <option key={item} value={item}>{item.replace('-', ' ')}</option>)}</select></label>
+              <button type="button" disabled={!readyToTake} onClick={takePreviewLive} title="Send the current Preview to Program" className="mix-take inline-flex min-h-12 items-center justify-center gap-2 rounded-md border border-emerald-400 bg-emerald-700 px-4 text-sm font-bold text-white shadow-lg hover:bg-emerald-600 disabled:cursor-not-allowed disabled:border-slate-700 disabled:bg-slate-800 disabled:text-slate-500"><Radio size={17}/>Take live</button>
+                <TakeFader transition={transition} ready={readyToTake} move={fade}/>
                 <label className="flex items-center gap-1 text-[10px] text-slate-400">PiP layout<select value={pipTemplate} onChange={event => updatePipTemplate(event.target.value as PipTemplate)} className="h-7 border border-slate-700 bg-slate-950 px-1 text-[10px] text-white"><option value="single">Single</option><option value="duo">Duo</option><option value="trio">Trio</option><option value="quad">Quad</option><option value="free">Free (up to 4)</option></select></label>
-                <button type="button" disabled={pipDraft.length === 0} onClick={takePipLive} className="h-7 border border-cyan-700 bg-cyan-900/60 px-2 text-[10px] font-bold text-cyan-100 disabled:opacity-40">Take PiP live</button>
-                {pipDraft.length>0&&<label className="flex items-center gap-1 text-xs">PiP size<select className="rounded bg-slate-900 border border-slate-700 text-white" defaultValue="" onChange={e=>{const size=Number(e.target.value);if(size)setPipDraft(prev=>prev.map(p=>({...p,width:size,height:size,x:Math.min(p.x,100-size),y:Math.min(p.y,100-size)})));e.target.value='';}}><option value="">Resize all</option><option value="20">Small</option><option value="30">Medium</option><option value="45">Large</option></select></label>}
-                {(pipSources.length > 0 || pipDraft.length > 0) && <button type="button" onClick={clearLivePip} className="h-7 border border-red-800 bg-red-950/60 px-2 text-[10px] font-bold text-red-200">Clear PiP</button>}
-              </div>
-            </section>
-            <div className="flex flex-wrap items-center justify-center gap-2 md:w-40 md:flex-col md:items-stretch md:justify-center">
-              <button type="button" disabled={!readyToTake} onClick={takePreviewLive} title="Send the current Preview to Program" className="inline-flex min-h-12 items-center justify-center gap-2 rounded-md border border-emerald-400 bg-emerald-700 px-4 text-sm font-bold text-white shadow-lg hover:bg-emerald-600 disabled:cursor-not-allowed disabled:border-slate-700 disabled:bg-slate-800 disabled:text-slate-500"><Radio size={17}/>Take live</button>
-              <button type="button" onClick={()=>setSceneOpen(true)} className="min-h-9 rounded border border-slate-600 bg-slate-900 px-3 text-xs font-bold text-white">Scenes ({scenes.length})</button>
-              <button type="button" onClick={onOpenDisplaySettings} aria-label="Open display settings" className="inline-flex min-h-9 items-center justify-center gap-2 border border-cyan-700 bg-cyan-950/60 px-3 text-xs font-semibold text-cyan-100 transition hover:bg-cyan-900"><Settings2 size={15} />Display settings</button>
-              <button type="button" onClick={()=>document.getElementById('captured-library')?.scrollIntoView({behavior:'smooth',block:'start'})} className="min-h-9 rounded border border-slate-600 bg-slate-900 px-3 text-xs font-bold">Captured ({captures.length})</button><button type="button" onClick={()=>setTickerOpen(true)} className={'inline-flex min-h-9 items-center justify-center rounded border px-3 text-xs font-bold '+(liveTicker?'border-emerald-400 bg-emerald-950 text-emerald-200':'border-slate-600 bg-slate-900 text-white')}>{liveTicker?'News ticker · ON AIR':'News ticker'}</button><button type="button" onClick={() => { setCopyStatus(''); setInviteOpen(true); }} className="inline-flex min-h-9 items-center gap-2 rounded border border-cyan-500 bg-cyan-800 px-3 text-xs font-bold text-white hover:bg-cyan-700"><QrCode size={15}/>Connect phone</button>
-              <button type="button" onClick={() => setSettingsOpen(true)} className="inline-flex min-h-9 items-center justify-center gap-2 border border-slate-700 bg-slate-900 px-3 text-xs font-semibold text-slate-200 transition hover:border-cyan-700 hover:bg-slate-800"><Settings2 size={15} />Connection settings</button><label className="flex flex-col gap-1 rounded border border-slate-700 bg-slate-900 p-2 text-[10px] font-semibold text-slate-300">Camera quality<select aria-label="Camera quality" value={profile} onChange={event=>setProfile(event.target.value as PerformanceProfile)} className="min-w-0 rounded bg-slate-950 p-1 text-xs text-white">{Object.entries(PERFORMANCE_LABELS).map(([id,label])=><option key={id} value={id}>{label}</option>)}</select><span className="text-slate-400">{profile==='ultra'?'Requires a 4K camera and fast PC':profile==='auto'?'Chooses 480p or 720p based on CPU cores':profile==='lite'?'Best for slower computers':'Uses supported camera resolution'}</span></label>{Object.values(unreadCameraMessages).some(Boolean) && <div role="status" className="rounded border border-amber-400 bg-amber-950 p-2 text-center text-xs font-bold text-amber-200 animate-pulse">New camera message</div>}
-              <div className="flex justify-center"><HelpShortcut section="cameras" label="Display and background help" /></div>
-            </div>
-            <section className="min-w-0 border border-emerald-800/70 bg-emerald-950/20 p-1.5">
-              <div className="relative aspect-video overflow-hidden bg-black">
-                {programYoutube && programMedia && programMediaItem ? <MediaSourceVideo key={programRevision+':'+programMediaItem.src} source={programMedia} youtubeControl={programYouTubeControl} youtubeCue={matchesYouTubeCue(youtubePlayback,programMedia.id,programMediaItem.src)?youtubePlayback:null} onYouTubeStatus={recordProgramYouTube} className="absolute inset-0 h-full w-full"/> : <ReadyTransition sourceKey={`${programSourceType}:${programRevision}:${programMediaItem?.src || ''}:${programSourceType === 'color' ? programSolidColor : ''}`} animationName={PERFORMANCE_PROFILES[profile].transition === 'cut' ? undefined : previewTransitionNames[liveTransition]} pendingLabel="Waiting for input…" available={programSourceType === 'color' || Boolean(programMediaItem || programStream || programFrame)}>
-                {programSourceType === 'color' && <div className="h-full w-full" style={{ backgroundColor: programSolidColor }} />}
+            <label title="Choose Lite on slower computers">Camera quality<select aria-label="Camera quality" value={profile} onChange={event=>setProfile(event.target.value as PerformanceProfile)} className="min-w-0 rounded bg-slate-950 p-1 text-xs text-white">{Object.entries(PERFORMANCE_LABELS).map(([id,label])=><option key={id} value={id}>{label}</option>)}</select></label>
+</div>
+          <section className="mix-screen mix-program"><header><strong>Program</strong><span className="truncate">{programLabel || 'No source'}</span>{programSourceType!=='color' && programTint!=='transparent' && <small>Tint {opacityOf(programTint)}%</small>}{pipSources.length>0 && <small>{pipSources.length} PiP</small>}              <button type="button" title={audioMuted ? 'Unmute program audio' : 'Mute program audio'} aria-label={audioMuted ? 'Unmute program audio' : 'Mute program audio'} onClick={() => {if(audioMuted)voicePlayer.current?.enable();else voicePlayer.current?.mute();setAudioMuted(value=>!value);}} className="grid h-8 w-8 place-items-center border border-slate-700 bg-slate-900 text-slate-300 transition hover:border-cyan-700 hover:text-white">{audioMuted ? <MicOff size={14} /> : <Mic size={14} />}</button></header>
+              <div className="mg-monitor relative aspect-video overflow-hidden bg-black">
+                <ReadyTransition manualProgram youtube={!!programYoutube} sourceKey={`${programSourceType}:${programRevision}:${programMediaItem?.src || ''}:${programSourceType === 'color' ? programSolidColor : ''}`} animationName={transitionNames[liveTransition]} pendingLabel="Waiting for input…" available={programSourceType === 'color' || Boolean(programMediaItem || programStream || programFrame)}>
+                {programYoutube && programMedia && programMediaItem ? <MediaSourceVideo key={programRevision+':'+programMediaItem.src} source={programMedia} youtubeControl={programYouTubeControl} youtubeCue={matchesYouTubeCue(youtubePlayback,programMedia.id,programMediaItem.src)?youtubePlayback:null} onYouTubeStatus={recordProgramYouTube} className="absolute inset-0 h-full w-full"/> : <>
+                {programSourceType === 'color' && <ColorPreview color={suppressTint && opacityOf(programSolidColor)<100?"transparent":programSolidColor}/>}
                 {programSourceType === 'image' && programMediaItem && <img src={programMediaItem.src} alt={programMedia?.name || 'Program image'} className={`absolute inset-0 h-full w-full ${programMedia?.fit === 'boxed' ? 'p-[8%]' : ''}`} style={{ objectFit: programMedia?.fit === 'boxed' ? 'contain' : programMedia?.fit, backgroundColor: programMedia?.fit === 'boxed' ? '#000' : undefined, ...(programMedia ? transformStyle(programMedia.id) : {}) }} />}
                 {(programSourceType === 'video' || programSourceType === 'network') && programMedia && <MediaSourceVideo source={programMedia} mutedOverride className="absolute inset-0 h-full w-full" style={transformStyle(programMedia.id)} onAdvance={activeIndex => updateMediaSource(programMedia.id, { activeIndex })} />}
                 {programStream && <video ref={element => { if (element && element.srcObject !== programStream) element.srcObject = programStream; }} autoPlay muted playsInline style={transformStyle(programCameraKey)} className="h-full w-full object-cover" />}
                 {!programStream && programFrame && <img src={programFrame} alt="Program camera feed" style={transformStyle(programCameraKey)} className="h-full w-full object-cover" />}
                 {(programSourceType === 'remote' || programSourceType === 'device') && !programStream && !programFrame && <div className="absolute inset-0 grid place-items-center text-center text-sm text-slate-500"><div><Camera className="mx-auto mb-2 h-7 w-7" />Choose Take live to send a camera to your displays.</div></div>}
                 {(programSourceType === 'image' || programSourceType === 'video' || programSourceType === 'network') && !programMedia && <div className="absolute inset-0 grid place-items-center text-center text-sm text-slate-500">Selected media is unavailable.</div>}
-                </ReadyTransition>}
+                </>}
+                </ReadyTransition>
+                {programSourceType!=='color' && <InputTint color={suppressTint?"transparent":programTint}/>}
                 {pipSources.map(source => <div key={source.id} className="absolute overflow-hidden border-2 border-white/80 bg-black shadow-xl" style={{ left: `${source.x}%`, top: `${source.y}%`, width: `${source.width}%`, height: `${source.height}%`, zIndex: 5 }}>{renderDraftPip(source,true)}</div>)}
-                <NewsTickerOverlay ticker={liveTicker||undefined} preview/><span className="absolute left-2 top-2 bg-emerald-800/90 px-2 py-1 text-[10px] font-bold uppercase text-white">Program</span>
+
+                <MixerCaptions projecting={projecting} ticker={liveTicker||undefined}/>
                 {programStream && <audio ref={element => { if (element && element.srcObject !== programStream) element.srcObject = programStream; }} autoPlay muted={audioMuted} />}
               </div>
               {programYoutube&&programMedia&&<YouTubeTransport key={programRevision+':'+programMediaItem?.src} status={programYouTubeStatus} playlist={!!programYoutube.playlistId} muted={programMedia.muted} volume={programMedia.volume} onMute={()=>updateMediaSource(programMedia.id,{muted:!programMedia.muted})} onVolume={volume=>updateMediaSource(programMedia.id,{volume})} onCommand={command=>{programYouTubeControl.current?.send(command);const previous=youtubePlaybackRef.current;if(previous&&['seek','play','pause'].includes(command.action)){const now=Date.now();updateYoutubePlayback({...previous,at:now,time:command.action==='seek'&&Number.isFinite(command.time)?command.time!:cueTime(previous,now),playing:command.action==='pause'?false:command.action==='play'?true:previous.playing});}}}/>}
               {programPhone&&<div className="mt-1.5">{inlinePhoneControls(programPhone)}</div>}
-              <div className="mt-1.5 flex items-center gap-2"><p className="min-w-0 flex-1 truncate text-xs font-semibold text-emerald-100">{programLabel || 'No program source selected'}{pipSources.length > 0 && ` · ${pipSources.length} PiP`}</p></div>{programCameraStreamId && <div className="mt-1 flex flex-wrap gap-2 text-[10px] text-slate-300"><span>Capture: {programCameraStream?.getVideoTracks()[0]?.getSettings().width || '—'} × {programCameraStream?.getVideoTracks()[0]?.getSettings().height || '—'}</span>{Object.entries(outputQuality).filter(([id,entry])=>id.startsWith(programCameraStreamId+':') && Date.now()-entry.at<6000).map(([id,entry])=><span key={id} className="text-emerald-300">Output: {entry.width} × {entry.height}{entry.fps>0 ? ` · ${Math.round(entry.fps)} fps`:''}</span>)}{!Object.entries(outputQuality).some(([id,entry])=>id.startsWith(programCameraStreamId+':')&&Date.now()-entry.at<6000) && <span className="text-amber-300">{programFrame&&!programStream?'Network fallback · reduced quality':'Waiting for live output quality report'}</span>}</div>}
-            </section>
-          </div>
-          <div className="flex items-center justify-between border-b border-slate-800 pb-2">
-            <h2 className="text-xs font-bold uppercase tracking-wider text-slate-500">Display inputs <span className="ml-1 font-normal normal-case">· {availableSourceKeys.length} · {cameras.length} phones · {visibleDeviceCameras.length} devices</span></h2>
-            <div className="flex items-center gap-2">
-              {captureStatus&&<span role="status" className="max-w-64 truncate text-xs text-cyan-200" title={captureStatus}>{captureStatus}</span>}{deviceCameraError && <span role="alert" className="max-w-64 truncate text-[10px] text-amber-300" title={deviceCameraError}>{deviceCameraError}</span>}
-              {deviceRefreshFeedback && <span role="status" className="text-[10px] text-emerald-300">{deviceRefreshFeedback}</span>}
+{programCameraStreamId && <div className="mt-1 flex flex-wrap gap-2 text-[10px] text-slate-300"><span>Input: {programCameraStream?.getVideoTracks()[0]?.getSettings().width || '—'} × {programCameraStream?.getVideoTracks()[0]?.getSettings().height || '—'}</span>{Object.entries(outputQuality).filter(([id,entry])=>id.startsWith(programCameraStreamId+':') && Date.now()-entry.at<6000).map(([id,entry])=><span key={id} className="text-emerald-300">Output: {entry.width} × {entry.height}{entry.fps>0 ? ` · ${Math.round(entry.fps)} fps`:''}</span>)}{!Object.entries(outputQuality).some(([id,entry])=>id.startsWith(programCameraStreamId+':')&&Date.now()-entry.at<6000) && <span className="text-amber-300">{programFrame&&!programStream?'Network fallback · reduced quality':'Waiting for live output quality report'}</span>}</div>}
+</section></div>
+{pipDraft.length>0 && <div className="mix-pip"><Layers size={15}/>
+                {pipDraft.length>0 && <span className="text-xs text-slate-300">Drag corners to resize. Shift locks proportions.</span>}
+                {pipDraft.length>0&&<label className="flex items-center gap-1 text-xs">PiP size<select className="rounded bg-slate-900 border border-slate-700 text-white" defaultValue="" onChange={e=>{const size=Number(e.target.value);if(size)setPipDraft(prev=>prev.map(p=>({...p,width:size,height:size,x:Math.min(p.x,100-size),y:Math.min(p.y,100-size)})));e.target.value='';}}><option value="">Resize all</option><option value="20">Small</option><option value="30">Medium</option><option value="45">Large</option></select></label>}
+                {pipDraft.length > 0 && <button type="button" onClick={() => setPipDraft([])} className="h-7 border border-red-800 bg-red-950/60 px-2 text-[10px] font-bold text-red-200">Clear PiP preview</button>}
+</div>}
+        <section className="mix-library"><header className="mix-sources"><h3>Sources <small>{availableSourceKeys.length}</small></h3>
+              <button type="button" disabled={startingCamera} onClick={()=>void refreshDeviceCamerasWithPermission(true)} className="inline-flex h-8 items-center gap-1 rounded border border-cyan-600 bg-cyan-950 px-3 text-xs font-bold text-cyan-100 disabled:opacity-50"><Camera size={14}/>{startingCamera?"Connecting...":"Start webcam"}</button>
+<button type="button" onClick={() => { setCopyStatus(''); setInviteOpen(true); }} className="inline-flex min-h-9 items-center gap-2 rounded border border-cyan-500 bg-cyan-800 px-3 text-xs font-bold text-white hover:bg-cyan-700"><QrCode size={15}/>Connect phone</button>
               <button type="button" disabled={importing} onClick={() => void addMediaSource('image')} className="inline-flex h-7 items-center gap-1 border border-slate-700 bg-slate-900 px-2 text-[10px] text-slate-300 hover:border-cyan-700 hover:text-white"><Palette size={12} />Add image</button>
               <button type="button" disabled={importing} onClick={() => void addMediaSource('video')} className="inline-flex h-7 items-center gap-1 border border-slate-700 bg-slate-900 px-2 text-[10px] text-slate-300 hover:border-cyan-700 hover:text-white"><Camera size={12} />Add video</button>
               <button type="button" onClick={() => { setNetworkCameraError(''); setNetworkCameraModalOpen(true); }} className="inline-flex h-7 items-center gap-1 border border-cyan-700 bg-cyan-950/60 px-2 text-[10px] text-cyan-100 hover:bg-cyan-900"><Camera size={12} />Add network camera</button>
               <button type="button" onClick={() => { setYoutubeUrlError(''); setYoutubeModalOpen(true); }} className="inline-flex h-7 items-center gap-1 border border-cyan-700 bg-cyan-950/60 px-2 text-[10px] text-cyan-100 hover:bg-cyan-900"><ExternalLink size={12} />Add YouTube</button>
               {virtualCameraAvailable && <button type="button" onClick={() => void toggleVirtualCamera()} disabled={virtualCameraBusy || !window.electronAPI?.virtualCameraStart} className={`inline-flex h-7 items-center gap-1 border px-2 text-[10px] transition disabled:opacity-40 ${virtualCameraRunning ? 'border-emerald-500 bg-emerald-900/50 text-emerald-100' : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-cyan-700 hover:text-white'}`}><MonitorUp size={12} />{virtualCameraBusy ? 'Changing…' : virtualCameraRunning ? 'Virtual camera on' : 'Virtual camera off'}</button>}
-              <button type="button" title="Refresh cameras and grant device access" aria-label="Refresh cameras" onClick={() => void refreshDeviceCamerasWithPermission()} className="inline-flex h-7 items-center gap-1 border border-slate-700 bg-slate-900 px-2 text-[10px] text-slate-300 transition hover:border-cyan-700 hover:text-white"><RefreshCw size={12} />Refresh</button>
-              <button type="button" title={audioMuted ? 'Unmute program audio' : 'Mute program audio'} aria-label={audioMuted ? 'Unmute program audio' : 'Mute program audio'} onClick={() => {if(audioMuted)voicePlayer.current?.enable();else voicePlayer.current?.mute();setAudioMuted(value=>!value);}} className="grid h-8 w-8 place-items-center border border-slate-700 bg-slate-900 text-slate-300 transition hover:border-cyan-700 hover:text-white">{audioMuted ? <MicOff size={14} /> : <Mic size={14} />}</button>
-            </div>
+              <button type="button" disabled={startingCamera} title="Refresh cameras and grant device access" aria-label="Refresh cameras" onClick={() => void refreshDeviceCamerasWithPermission()} className="inline-flex h-7 items-center gap-1 border border-slate-700 bg-slate-900 px-2 text-[10px] text-slate-300 transition hover:border-cyan-700 hover:text-white"><RefreshCw size={12} />Refresh</button>
+</header>
+          <div className="mix-feedback">
+              {mixerNotice&&<span role="status" className="max-w-64 truncate text-xs text-cyan-200" title={mixerNotice}>{mixerNotice}</span>}{deviceCameraError && <span role="alert" className="max-w-sm text-xs text-amber-300" title={deviceCameraError}>{deviceCameraError}</span>}
+              {deviceRefreshFeedback && <span role="status" className="text-[10px] text-emerald-300">{deviceRefreshFeedback}</span>}
             {virtualCameraError && <p role="alert" className="mt-2 text-[10px] text-amber-300">{virtualCameraError}</p>}
-          </div>
-          <div className="flex flex-wrap gap-2 items-center"><input aria-label="Search media" placeholder="Search media files" value={mediaSearch} onChange={e=>setMediaSearch(e.target.value)} className="rounded border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"/><select aria-label="Filter media" value={mediaFilter} onChange={e=>setMediaFilter(e.target.value)} className="rounded border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"><option value="all">All media</option><option value="favorite">Favorites</option><option value="image">Images</option><option value="video">Videos</option><option value="network">Network feeds</option></select><button className="rounded border border-slate-700 px-3 py-2 text-xs" onClick={()=>void checkMedia()}>Check files</button>{importing&&<span className="text-xs text-cyan-200">Importing media…</span>}</div>
-          <section>
-            <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,280px),1fr))] items-start gap-2">
-              <article {...sourceCardProps('solid-color', () => chooseSolidColor(false), () => chooseSolidColor(true))} className={`min-w-0 cursor-pointer border p-1 transition-colors ${programSourceType === 'color' ? 'border-rose-400/70 bg-rose-500/10' : previewIsSolidColor ? 'border-amber-300/70 bg-amber-400/10' : 'border-slate-800 bg-slate-900'}`}>
-                <header className="flex min-w-0 items-center gap-1.5">
-                  <span className={`grid h-7 w-7 shrink-0 place-items-center text-[10px] font-bold ${programSourceType === 'color' ? 'bg-rose-500/20 text-rose-100' : previewIsSolidColor ? 'bg-amber-400/20 text-amber-100' : 'bg-slate-800 text-white'}`}>{orderedSourceKeys.indexOf('solid-color') + 1}</span>
-                  <span className="min-w-0 flex-1 truncate text-sm">Solid color</span>
-                  {programSourceType === 'color' && <span className="bg-rose-800/80 px-2 py-1 text-[10px] font-bold uppercase text-rose-100">Live</span>}
-                  {previewIsSolidColor && programSourceType !== 'color' && <span className="bg-amber-700/80 px-2 py-1 text-[10px] font-bold uppercase text-amber-100">Preview</span>}
+</div>
+{mediaSources.length>0 && <div className="flex flex-wrap gap-2 items-center"><input aria-label="Search media" placeholder="Search media files" value={mediaSearch} onChange={e=>setMediaSearch(e.target.value)} className="rounded border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"/><select aria-label="Filter media" value={mediaFilter} onChange={e=>setMediaFilter(e.target.value)} className="rounded border border-slate-700 bg-slate-900 px-3 py-2 text-xs text-white"><option value="all">All media</option><option value="favorite">Favorites</option><option value="image">Images</option><option value="video">Videos</option><option value="network">Network feeds</option></select><button className="rounded border border-slate-700 px-3 py-2 text-xs" onClick={()=>void checkMedia()}>Check files</button>{importing&&<span className="text-xs text-cyan-200">Importing media…</span>}</div>}
+          <div className="mix-cards">
+              <article {...sourceCardProps('solid-color', () => overlayMode?showOverlayEditor():chooseSolidColor(false), () => overlayMode?takePreviewLive():chooseSolidColor(true))}
+                draggable={false} className="color-panel border border-slate-700 bg-slate-900">
+                <header draggable title="Drag to reorder this source" className="flex cursor-grab items-center gap-2 text-sm font-semibold">
+                  <Palette size={15}/> Solid color
+                  <small>{overlayMode ? (programTint!=='transparent' && programSourceType!=='color'?'Tint live':'') : colorLive?'Live':''}</small>
                 </header>
-                <div className="relative mt-1.5 aspect-[16/9] overflow-hidden border border-slate-800" style={{ backgroundColor: solidColor }}>
-                  <label className="absolute bottom-1.5 right-1.5 flex h-8 items-center gap-1.5 border border-white/20 bg-black/50 px-2 text-[10px] font-semibold text-white">Color<input type="color" aria-label="Solid camera source color" value={solidColor} onClick={() => chooseSolidColor(false)} onChange={event => { setSolidColor(event.target.value); chooseSolidColor(false); }} className="h-5 w-6 cursor-pointer border-0 bg-transparent p-0" /></label>
+                <div className="color-tabs">
+                  <button type="button" aria-pressed={!overlayMode} onClick={()=>chooseSolidColor(false)}>Background</button>
+                  <button type="button" aria-pressed={overlayMode} onClick={showOverlayEditor}>Overlay</button>
                 </div>
-                <div className="mt-1.5 flex items-center gap-1">
-                  <span className="grid h-8 w-8 shrink-0 place-items-center border border-slate-700 bg-slate-950/60 text-slate-400"><span className="h-3 w-3 border border-white/30" style={{ backgroundColor: solidColor }} /></span>
-                  <button type="button" onClick={() => addPipSource({ id: 'solid-color', transformKey: 'solid-color', sourceType: 'color', color: solidColor })} title="Add/remove solid color from PiP draft" aria-pressed={pipDraft.some(source => source.id === 'solid-color')} className={`grid h-8 w-8 shrink-0 place-items-center border ${pipDraft.some(source => source.id === 'solid-color') ? 'border-cyan-500 bg-cyan-900/40 text-cyan-100' : 'border-slate-700 bg-slate-950/60 text-slate-300'}`}><Layers size={13} /></button>
-                  <button type="button" onClick={event => { event.stopPropagation(); chooseSolidColor(true); }} className={`inline-flex h-8 flex-1 items-center justify-center gap-1 border px-1 text-[11px] font-bold ${programSourceType === 'color' ? 'border-rose-400/70 bg-rose-600/80 text-white' : 'border-cyan-700/70 bg-cyan-900/60 text-cyan-100 hover:border-cyan-400'}`}>{programSourceType === 'color' ? <Check size={12} /> : <Radio size={12} />}{programSourceType === 'color' ? 'Live' : 'Take live'}</button>
+                <div className="color-tools" onClick={e=>e.stopPropagation()} onDoubleClick={e=>e.stopPropagation()}>
+                  <label className="color-picker">
+                    <input type="color" aria-label={overlayMode?'Overlay color':'Solid camera source color'} value={swatch}
+                      onChange={e=>overlayMode?setOverlayColor(e.target.value):editBackground(e.target.value,amount||100)}/>
+                    {swatch.toUpperCase()}
+                  </label>
+                  <button type="button" onClick={()=>overlayMode?setOverlayColor('#000000'):editBackground('#000000',amount||100)}>Black</button>
+                  <button type="button" aria-pressed={amount===0} onClick={()=>overlayMode?setOverlayOpacity(0):editBackground(backgroundRgb,0)}>
+                    {overlayMode?'Clear':'Transparent'}
+                  </button>
                 </div>
+                <label className="color-slider" onClick={e=>e.stopPropagation()} onDoubleClick={e=>e.stopPropagation()}>
+                  Opacity <output>{amount}%</output>
+                  <input type="range" min="0" max="100" step="1" value={amount} aria-label={overlayMode?'Overlay opacity':'Background opacity'}
+                    onChange={e=>overlayMode?setOverlayOpacity(+e.target.value):editBackground(backgroundRgb,+e.target.value)}/>
+                </label>
+                {(overlayMode || amount<100) && <label className="flex items-center justify-between gap-1 text-xs" onClick={e=>e.stopPropagation()} onDoubleClick={e=>e.stopPropagation()}>Show<select aria-label="Color visibility" className="rounded border border-slate-600 bg-slate-900 p-1 text-white" value={textOnly?"text":"always"} onChange={e=>setTextOnly(e.target.value==="text")}><option value="always">Always</option><option value="text">Bible &amp; lyrics only</option></select></label>}
+                {overlayMode ? <p>{previewIsSolidColor||!previewCameraId?'Choose a camera, image or video in Preview.':'Take live applies this tint below text and PiP.'}</p> :
+                  <div className="color-actions">
+                    <div className="relative overflow-hidden rounded"><ColorPreview color={solidColor}/></div>
+                    <button type="button" onClick={()=>addPipSource({id:'solid-color',transformKey:'solid-color',sourceType:'color',color:solidColor})} title="Add/remove solid color from PiP draft" aria-pressed={pipDraft.some(p=>p.id==='solid-color')}><Layers size={14}/></button>
+                    <button type="button" onClick={()=>chooseSolidColor(true)}>{colorLive?'Live':'Take live'}</button>
+                  </div>}
+                {!overlayMode && amount<100 && <p>The desktop behind the output will be visible.</p>}
               </article>
               {cameras.map(camera => {
                 const isPreview = previewCameraId === camera.id;
@@ -1729,11 +1921,11 @@ export function RemoteCameraMixer({
                       {tilePreviewEnabled && !tileStream && tileFrame && <img src={tileFrame} alt={`${camera.label} thumbnail`} style={transformStyle(camera.cameraKey)} className="h-full w-full object-cover" />}
                       {tilePreviewEnabled && !tileStream && tileFrame && <span className="absolute bottom-1 left-1 rounded bg-amber-950/90 px-2 py-1 text-[10px] text-amber-200">Internet relay{cameraAudioState[camera.id]?.enabled?' · voice available':' · video only'}</span>}{(!tilePreviewEnabled || (!tileStream && !tileFrame)) && <div className="absolute inset-0 grid place-items-center text-slate-400"><div className="text-center"><Camera size={20} className="mx-auto"/><span className="text-xs">{tilePreviewEnabled?'Waiting for picture…':'Preview off'}</span></div></div>}
                       {tilePreviewEnabled && <button type="button" title="Close tile preview" aria-label={`Close ${camera.label} tile preview`} onClick={() => toggleTilePreview(camera)} className="absolute right-1 top-1 grid h-7 w-7 place-items-center bg-black/75 text-white hover:bg-black"><X size={14} /></button>}
-                      <CameraTransformControls sourceKey={camera.cameraKey} /><button type="button" disabled={captureBusy||(!tileStream&&!tileFrame)} title="Capture current frame" aria-label={'Capture '+camera.label} onClick={event=>{event.stopPropagation();void captureCamera(camera.id,camera.label,camera.cameraKey);}} className="absolute bottom-1 right-1 grid h-8 w-8 place-items-center rounded bg-black/80 text-white hover:bg-cyan-800 disabled:opacity-35"><Camera size={16}/></button>
+                      <CameraTransformControls sourceKey={camera.cameraKey} />
                     </div>
                     <div className="mt-1.5 grid grid-cols-6 gap-1">
                       <button type="button" title={`Rename ${camera.label}`} aria-label={`Rename ${camera.label}`} onClick={() => { setLabelDraft(camera.label); setRenamingId(camera.id); }} className="grid h-9 w-full place-items-center border border-slate-700 bg-slate-950/60 text-slate-300 transition hover:border-slate-500 hover:text-white"><Pencil size={14} /></button>
-                      <button type="button" onClick={() => { const opening = messageCameraId !== camera.id; setMessageCameraId(opening ? camera.id : ''); setMessageDraft(''); if (opening) setUnreadCameraMessages(previous => ({ ...previous, [camera.id]: false })); }} className={`grid h-9 w-full place-items-center border transition ${unreadCameraMessages[camera.id] ? 'border-amber-400 bg-amber-500/20 text-amber-200 animate-pulse' : 'border-slate-700 bg-slate-950/60 text-slate-300 hover:border-slate-500 hover:text-white'}`} aria-label={unreadCameraMessages[camera.id] ? `New message from ${camera.label}; open chat` : `Chat with ${camera.label}`} title={unreadCameraMessages[camera.id] ? 'New message' : 'Chat'}><span className="relative"><MessageSquare size={14} />{unreadCameraMessages[camera.id] && <span className="absolute -right-1 -top-1 h-2 w-2 rounded-full bg-amber-300"/>}</span></button>
+                      <button type="button" onClick={() => { const opening = messageCameraId !== camera.id; setMessageCameraId(opening ? camera.id : ''); setMessageDraft(''); if (opening) setUnreadCameraMessages(previous => ({ ...previous, [camera.id]: false })); }} className={`grid h-9 w-full place-items-center border transition ${unreadCameraMessages[camera.id] ? 'mg-unread-camera' : 'border-slate-700 bg-slate-950/60 text-slate-300 hover:border-slate-500 hover:text-white'}`} aria-label={unreadCameraMessages[camera.id] ? `New message from ${camera.label}; open chat` : `Chat with ${camera.label}`} title={unreadCameraMessages[camera.id] ? 'New message' : 'Chat'}><span className="relative"><MessageSquare size={14} />{unreadCameraMessages[camera.id] && <span className="absolute -right-1 -top-1 h-2 w-2 rounded-full bg-white"/>}</span></button>
                       <button type="button" onClick={() => toggleTilePreview(camera)} aria-label={tilePreviewEnabled ? `Hide ${camera.label} tile preview` : `Show ${camera.label} tile preview`} title={tilePreviewEnabled ? 'Hide tile preview' : 'Show tile preview'} className={`grid h-9 w-full place-items-center border transition ${tilePreviewEnabled ? 'border-cyan-500 bg-cyan-900/40 text-cyan-100' : 'border-slate-700 bg-slate-950/60 text-slate-300 hover:border-cyan-700 hover:text-white'}`}>{tilePreviewEnabled ? <EyeOff size={14} /> : <Eye size={14} />}</button>
                       <button type="button" onClick={() => addPipSource({ id: camera.id, transformKey: camera.cameraKey, sourceType: 'remote', cameraId: camera.id })} aria-label={`${pipDraft.some(source => source.id === camera.id) ? 'Remove from' : 'Add to'} PiP draft: ${camera.label}`} title={`${pipDraft.some(source => source.id === camera.id) ? 'Remove from' : 'Add to'} PiP draft`} className={`grid h-9 w-full place-items-center border transition ${pipDraft.some(source => source.id === camera.id) ? 'border-cyan-500 bg-cyan-900/40 text-cyan-100' : 'border-slate-700 bg-slate-950/60 text-slate-300 hover:border-cyan-700 hover:text-white'}`}><Layers size={14} /></button>
 
@@ -1743,6 +1935,12 @@ export function RemoteCameraMixer({
                   </article>
                 );
               })}
+              {needsCameraAccess && <article className="rounded border border-dashed border-cyan-700 bg-slate-900 p-3 text-slate-100">
+                <h4 className="flex items-center gap-2 font-semibold"><Camera size={16}/>Built-in / PC webcam</h4>
+                <p className="my-3 text-xs text-slate-300">Allow camera access to show available devices. This opens Preview only.</p>
+                <button type="button" className="w-full rounded bg-cyan-800 p-2 text-sm font-semibold text-white" disabled={startingCamera} onClick={()=>void refreshDeviceCamerasWithPermission(true)}>Enable PC camera</button>
+              </article>}
+              {deviceCameras.filter(cam=>hiddenDeviceIds.has(cam.deviceId)).map(cam=><button key={cam.deviceId} className="rounded border border-dashed border-slate-600 p-3 text-xs text-slate-300" onClick={()=>toggleDeviceVisibility(cam.deviceId)}>Show hidden camera: {cam.label}</button>)}
               {visibleDeviceCameras.map(camera => {
                 const sourceId = `device:${camera.deviceId}`;
                 const isPreview = previewCameraId === sourceId;
@@ -1761,7 +1959,7 @@ export function RemoteCameraMixer({
                       {tilePreviewEnabled && tileStream && <video ref={element => { if (element && element.srcObject !== tileStream) element.srcObject = tileStream; }} autoPlay muted playsInline style={transformStyle(sourceId)} className="h-full w-full object-cover" />}
                       {(!tilePreviewEnabled || !tileStream) && <div className="absolute inset-0 grid place-items-center text-slate-600"><Camera size={20} /><span className="sr-only">Tile preview off</span></div>}
                       {tilePreviewEnabled && <button type="button" title="Close tile preview" aria-label={`Close ${camera.label} tile preview`} onClick={() => toggleDeviceTilePreview(camera)} className="absolute right-1 top-1 grid h-7 w-7 place-items-center bg-black/75 text-white hover:bg-black"><X size={14} /></button>}
-                      <CameraTransformControls sourceKey={sourceId} /><button type="button" disabled={captureBusy||!tileStream} title="Capture current frame" aria-label={'Capture '+camera.label} onClick={event=>{event.stopPropagation();void captureCamera(sourceId,camera.label,sourceId);}} className="absolute bottom-1 right-1 grid h-8 w-8 place-items-center rounded bg-black/80 text-white hover:bg-cyan-800 disabled:opacity-35"><Camera size={16}/></button>
+                      <CameraTransformControls sourceKey={sourceId} />
                     </div>
                     <div className="mt-1.5 grid grid-cols-4 gap-1">
                       <button type="button" onClick={() => toggleDeviceTilePreview(camera)} aria-label={tilePreviewEnabled ? `Hide ${camera.label} tile preview` : `Show ${camera.label} tile preview`} title={tilePreviewEnabled ? 'Hide tile preview' : 'Show tile preview'} className={`grid h-9 w-full place-items-center border transition ${tilePreviewEnabled ? 'border-cyan-500 bg-cyan-900/40 text-cyan-100' : 'border-slate-700 bg-slate-950/60 text-slate-300 hover:border-cyan-700 hover:text-white'}`}>{tilePreviewEnabled ? <EyeOff size={14} /> : <Eye size={14} />}</button>
@@ -1777,12 +1975,12 @@ export function RemoteCameraMixer({
                 const isProgram = programMediaId === source.id;
                 const isPipLive=pipSources.some(pip=>pip.mediaId===source.id);
                 const currentItem = source.items[source.activeIndex];
-                return <article key={source.id} data-capture-source={sourceKey} {...sourceCardProps(sourceKey, () => previewMediaSource(source), () => chooseMediaProgram(source))} className={`min-w-0 cursor-pointer border p-1 transition-colors ${isProgram || isPipLive ? 'border-rose-400/70 bg-rose-500/10' : isPreview ? 'border-amber-300/70 bg-amber-400/10' : 'border-slate-800 bg-slate-900'}`}>
+                return <article key={source.id} {...sourceCardProps(sourceKey, () => previewMediaSource(source), () => chooseMediaProgram(source))} className={`min-w-0 cursor-pointer border p-1 transition-colors ${isProgram || isPipLive ? 'border-rose-400/70 bg-rose-500/10' : isPreview ? 'border-amber-300/70 bg-amber-400/10' : 'border-slate-800 bg-slate-900'}`}>
                   <header className="flex min-w-0 items-center gap-1.5"><span className="grid h-7 w-7 shrink-0 place-items-center bg-slate-800 text-[11px] font-bold text-white">{orderedSourceKeys.indexOf(sourceKey) + 1}</span><span className="min-w-0 flex-1 truncate text-sm" title={source.name}>{source.name}</span>{source.items.some(item=>missingMedia.includes(item.src))&&<span title="Missing file" className="text-amber-300 text-xs">!</span>}<button aria-label={favorites.includes(source.id)?"Remove favorite":"Favorite media"} className="px-1 text-amber-300" onClick={event=>{event.stopPropagation();toggleFavorite(source.id);}}>{favorites.includes(source.id)?"★":"☆"}</button>{isProgram && <span className="bg-rose-800/80 px-2 py-1 text-[10px] font-bold uppercase text-rose-100">Live</span>}{isPipLive&&!isProgram&&<span className="shrink-0 bg-rose-800/80 px-2 py-1 text-[10px] font-bold uppercase text-rose-100">PiP live</span>}{isPreview && <span className="bg-amber-700/80 px-2 py-1 text-[10px] font-bold uppercase text-amber-100">Preview</span>}<button type="button" title={`Remove ${source.name}`} aria-label={`Remove ${source.name}`} onClick={() => removeMediaSource(source.id)} className="grid h-7 w-7 place-items-center text-slate-400 hover:bg-red-950 hover:text-white"><X size={14} /></button></header>
                   <div className="relative mt-1.5 aspect-[16/9] overflow-hidden border border-slate-800 bg-black" title="Click to preview; double-click to take live">
                     {source.type === 'image' && currentItem && <img src={currentItem.src} alt={source.name} className={`h-full w-full ${source.fit === 'boxed' ? 'p-[8%]' : ''}`} style={{ objectFit: source.fit === 'boxed' ? 'contain' : source.fit, backgroundColor: source.fit === 'boxed' ? '#000' : undefined }} />}
                     {(source.type === 'video' || source.type === 'network') && <MediaSourceVideo source={source} youtubeMode="thumbnail" mutedOverride className="h-full w-full" onAdvance={activeIndex => updateMediaSource(source.id, { activeIndex })} />}
-                    {source.type==='network'&&<button type="button" disabled={captureBusy} title="Capture current network camera frame" onClick={event=>{event.stopPropagation();void captureCamera(sourceKey,source.name,source.id,true);}} className="absolute bottom-1 right-1 grid h-8 w-8 place-items-center rounded bg-black/80 text-white hover:bg-cyan-800 disabled:opacity-35"><Camera size={16}/></button>}<span className="absolute bottom-1 left-1 max-w-[85%] truncate bg-black/75 px-1.5 py-0.5 text-[9px] text-white">{currentItem?.name}</span>
+                    <span className="absolute bottom-1 left-1 max-w-[85%] truncate bg-black/75 px-1.5 py-0.5 text-[9px] text-white">{currentItem?.name}</span>
                   </div>
                   <div className="mt-1.5 flex flex-wrap items-center gap-1">
                     {source.type === 'video' && <><button type="button" title="Previous video" aria-label="Previous video" disabled={source.items.length < 2} onClick={() => updateMediaSource(source.id, { activeIndex: (source.activeIndex - 1 + source.items.length) % source.items.length })} className="grid h-7 w-7 place-items-center border border-slate-700 bg-slate-950 text-xs disabled:opacity-40">&lt;</button><span className="min-w-9 text-center text-[10px] text-slate-400">{source.activeIndex + 1}/{source.items.length}</span><button type="button" title="Next video" aria-label="Next video" disabled={source.items.length < 2} onClick={() => updateMediaSource(source.id, { activeIndex: (source.activeIndex + 1) % source.items.length })} className="grid h-7 w-7 place-items-center border border-slate-700 bg-slate-950 text-xs disabled:opacity-40">&gt;</button><button type="button" title={source.muted ? 'Unmute video' : 'Mute video'} aria-label={source.muted ? 'Unmute video' : 'Mute video'} onClick={() => updateMediaSource(source.id, { muted: !source.muted })} className="grid h-7 w-7 place-items-center border border-slate-700 bg-slate-950 text-slate-200">{source.muted ? <MicOff size={13} /> : <Mic size={13} />}</button><input type="range" min="0" max="1" step="0.05" value={source.volume} aria-label="Video volume" onChange={event => updateMediaSource(source.id, { volume: Number(event.target.value) })} className="h-7 min-w-12 flex-1 accent-cyan-500" /><select aria-label="Video repeat mode" value={source.loopMode} onChange={event => updateMediaSource(source.id, { loopMode: event.target.value as MediaSource['loopMode'] })} className="h-7 min-w-0 flex-1 border border-slate-700 bg-slate-950 px-1 text-[10px] text-white"><option value="none">No repeat</option><option value="one">Repeat one</option><option value="all">Repeat all</option></select></>}
@@ -1800,12 +1998,9 @@ export function RemoteCameraMixer({
                 </article>;
               })}
               {visibleDeviceCameras.length === 0 && deviceCameras.length > 0 && <p className="self-center px-2 text-[11px] text-slate-500">All device cameras are hidden in settings.</p>}
-              {visibleDeviceCameras.length === 0 && deviceCameras.length === 0 && <p className="self-center px-2 text-[11px] text-slate-500">No device cameras detected.</p>}
+              {!needsCameraAccess && visibleDeviceCameras.length === 0 && deviceCameras.length === 0 && <p className="self-center px-2 text-[11px] text-slate-500">No device cameras detected.</p>}
             </div>
-
-        </section>
-        </section>
-      </div>
+</section></div>
       {settingsOpen && <div className="fixed inset-0 z-50 grid place-items-center overflow-y-auto bg-black/75 p-3 sm:p-6" onMouseDown={event => { if (event.target === event.currentTarget) setSettingsOpen(false); }}>
         <section role="dialog" aria-modal="true" aria-labelledby="camera-settings-title" className="my-auto w-full max-w-2xl border border-slate-700 bg-slate-950 shadow-2xl">
           <header className="flex items-center gap-3 border-b border-slate-800 px-4 py-3 sm:px-5"><Settings2 className="h-5 w-5 text-cyan-300" /><div className="min-w-0 flex-1"><h2 id="camera-settings-title" className="text-base font-bold">Connection settings</h2><p className="text-xs text-slate-400">Manage phone connections and choose which computer cameras to show.</p></div><button type="button" onClick={() => setSettingsOpen(false)} aria-label="Close connection settings" className="grid h-9 w-9 place-items-center text-slate-300 hover:bg-slate-800"><X size={17} /></button></header>
@@ -1815,8 +2010,9 @@ export function RemoteCameraMixer({
 
             <section className="border border-slate-800 bg-slate-900/60 p-3 sm:col-span-2">
               <h3 className="mb-2 text-[11px] font-bold uppercase tracking-wider text-slate-500">Computer cameras</h3>
+              <button className="mb-2 rounded bg-cyan-800 px-3 py-2 text-xs" disabled={startingCamera} onClick={()=>void refreshDeviceCamerasWithPermission()}>Enable PC camera / refresh list</button>
               <p className="mb-2 text-[10px] text-slate-400">Number keys preview sources; press 1 then 1 for the first source live, or double-click its number.</p>
-              {deviceCameras.length === 0 ? <p className="text-xs text-slate-400">Refresh cameras to discover attached webcams and USB cameras.</p> : <div className="grid gap-1 sm:grid-cols-2">{deviceCameras.map(camera => <label key={camera.deviceId} className="flex min-h-9 items-center gap-2 border border-slate-700 bg-slate-950/60 px-2 text-xs text-slate-200"><input type="checkbox" checked={!hiddenDeviceIds.has(camera.deviceId)} onChange={() => toggleDeviceVisibility(camera.deviceId)} className="h-4 w-4 accent-cyan-500" /><span className="truncate">{camera.label}</span></label>)}</div>}
+              {deviceCameras.length === 0 ? <p className="text-xs text-slate-400">Choose Enable PC camera to list your webcam and USB cameras.</p> : <div className="grid gap-1 sm:grid-cols-2">{deviceCameras.map(camera => <label key={camera.deviceId} className="flex min-h-9 items-center gap-2 border border-slate-700 bg-slate-950/60 px-2 text-xs text-slate-200"><input type="checkbox" checked={!hiddenDeviceIds.has(camera.deviceId)} onChange={() => toggleDeviceVisibility(camera.deviceId)} className="h-4 w-4 accent-cyan-500" /><span className="truncate">{camera.label}</span></label>)}</div>}
             </section>
           </div>
         </section>
@@ -1862,7 +2058,7 @@ export function RemoteCameraMixer({
         </section>
       </div>}
       {sceneOpen&&<div className="fixed inset-0 z-[130] grid place-items-center bg-black/75 p-4"><section role="dialog" aria-label="Scene studio" className="max-h-[85vh] w-full max-w-xl overflow-y-auto rounded-xl border border-slate-700 bg-slate-950 p-5 text-white"><header className="flex justify-between items-center"><h2 className="text-lg font-bold">Scene studio</h2><button onClick={()=>setSceneOpen(false)} aria-label="Close scenes"><X size={20}/></button></header><p className="my-3 text-sm text-slate-400">Save the current Program input, layout, text style, ticker and timer visibility for quick recall. Audio is not changed.</p><div className="flex gap-2"><input className="min-w-0 flex-1 rounded border border-slate-600 bg-slate-900 p-2" placeholder="Scene name" value={sceneName} onChange={e=>setSceneName(e.target.value)}/><button disabled={!sceneName.trim()} className="rounded bg-blue-700 px-3 text-sm font-semibold disabled:opacity-40" onClick={saveScene}>Save current</button></div><div className="my-4 space-y-2">{scenes.map(scene=><div key={scene.id} className="flex gap-2 items-center rounded border border-slate-700 p-3"><div className="flex-1 min-w-0"><p className="truncate font-semibold">{scene.name}</p><p className="text-xs text-slate-400">{scene.sourceType} · {scene.pip.length} PiP</p></div><button className="rounded bg-emerald-700 px-3 py-2 text-xs font-bold" onClick={()=>{try{recallScene(scene.id);}catch(error){setSceneStatus(String(error));}}}>Take live</button><button className="rounded border border-slate-600 px-3 py-2 text-xs" onClick={()=>{try{const next=scenes.filter(item=>item.id!==scene.id);saveList(sceneKey,next);setScenes(next);}catch{setSceneStatus('Could not remove scene.');}}}>Delete</button></div>)}</div><p role="status" className="text-sm text-cyan-200">{sceneStatus}</p></section></div>}
-      <CaptureTickerStudio captures={captures} onDelete={removeCapture} onUse={()=>setTickerOpen(true)} status={captureStatus} open={tickerOpen} onClose={()=>setTickerOpen(false)} onLiveChange={setLiveTicker}/>
+      <OverlayEditor live={liveTicker} open={tickerOpen} onClose={()=>setTickerOpen(false)} onLiveChange={setLiveTicker}/>
     </main>
     {inviteOpen && (
       <div className="fixed inset-0 z-50 grid place-items-center overflow-y-auto bg-black/75 p-3 sm:p-6" onMouseDown={event => { if (event.target === event.currentTarget) setInviteOpen(false); }}>

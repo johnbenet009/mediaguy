@@ -1,0 +1,41 @@
+MediaGuy Rust Windows x64 test build
+Extract the entire archive to a local folder. Launch MediaGuy.exe.
+Microsoft Edge WebView2 Runtime is required. Live speech uses installed Google Chrome.
+The Node runtime in runtime/ is part of the app. Keep all folders together.
+This build is unsigned and intended for testing. Keep the working application for live events.
+
+The native host uses separate data in %LOCALAPPDATA%\MediaGuyNative.
+Close other MediaGuy builds before trying phone connections. Pair phones with a new invitation.
+Select the intended external screen and confirm that the operator screen stays private.
+Check ATEM USB preview and program, then phone preview, program, and picture-in-picture.
+Test Bible and song overlays, timer, microphone selection, transcription and saved text.
+Compare a stopwatch and its projected image at startup and after a full rehearsal.
+For a software-rendering comparison, open PowerShell here and run .\MediaGuy.exe --software
+Choose Lite in Display & Background if an existing higher quality profile is saved.
+
+The optional --smoke test uses simulated windows and a loopback phone, with separate test data.
+It does not measure latency or use your real camera or microphone.
+Virtual camera output is excluded. Use this package only for the native test, not as a public release.
+
+Updated controls
+In Display & Background choose Start webcam. Allow camera access if prompted.
+Check the preview before choosing Take live. Use the device tiles for a specific ATEM or USB input.
+If Windows blocks capture, enable camera access for desktop apps in Windows privacy settings.
+Choose Sermon & ticker to open Audience overlays. Enter the name, sermon title, and optional reference.
+Upload a portrait. Select a design, size and alignment, then choose Go live.
+Use the Announcements tab for a separate scrolling or fixed message. Each tab has an independent Stop button.
+Saved presets can be recalled and edited before applying them live.
+
+Screen tests run on the selected secondary monitor for 3.5 seconds. Escape closes the test.
+Display settings > Branding > Live logos supports upload, placement and rotation.
+On Solid color, select Transparent, then Take live. This reveals windows behind the output.
+Move private content off the audience display first. Select a colour and take it live to restore a solid background.
+Check timer, Bible and lyrics with an application behind the output. Confirm that your capture software supports alpha if you need a transparent recording.
+The sermon editor has independent font, size and colour settings for the name, title and reference.
+Incoming phone messages flash red until opened. Reduced motion uses a steady red alert.
+
+Stage and appearance
+With only one secondary screen, Stage is disabled. With two or more, assign an unused screen under Screens before opening Stage. Recheck the assignment after reconnecting monitors. Press Escape in Stage or use Close Stage in Screens.
+Check fullscreen edges and transparency over a coloured window. Solid colour > Transparent > Take live reveals everything behind Stage.
+Toggle the sun or moon on the toolbar. Check scrollbars and restart to verify the operator theme persists. Projection colours should stay unchanged.
+PiP: Add a camera to Preview. Drag the inset to move it, or drag its top-left or bottom-right corner to resize. Hold Shift to keep proportions. Take live applies Preview including PiP. Remove or clear in Preview and take live again to remove it on Program.

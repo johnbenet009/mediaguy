@@ -16,11 +16,14 @@ export interface RemoteTimerState {
 }
 
 export interface RemoteState {
+  mixFade?:number;
+  mixerDeck?:import('../components/TakeFader').MixerDeck;
 	serverTime?: number;
 	newsTicker?: NewsTicker;
     timerDeadline?: number | null;
     timerDisplayId?: number | null;
-    caption?: { enabled: boolean; text: string };
+    bibleDisplayId?: number | null;
+    caption?: { enabled: boolean; text: string; style?: import('../components/LiveCaptionOverlay').CaptionStyle };
 	timer?: RemoteTimerState;
 	extraTime?: { isRunning: boolean; minutes: number; seconds: number };
 	programs?: Array<{ id: string; name: string; duration: number; categoryId?: string }>;
@@ -67,6 +70,8 @@ export interface RemoteState {
 		programCameraKey?: string;
 		solidColor?: string;
 		programSolidColor?: string;
+		programTextOnly?: boolean;
+		programTint?: string;
 		transition?: string;
 		cameraDigitalZoom?: Record<string, number>;
 		cameraTransforms?: Record<string, { rotation: 0 | 90 | 180 | 270; flipX: boolean; flipY: boolean }>;

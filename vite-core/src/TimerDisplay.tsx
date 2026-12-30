@@ -11,7 +11,7 @@ import { NextProgramNotification } from './components/NextProgramNotification';
 import { AutoRunDisplay } from './components/AutoRunDisplay';
 import { useRemoteState } from './remote/useRemoteState';
 import { useOutputProjectionSettings } from './components/projectionSettings';
-import { LiveProgramBackground } from './components/LiveProgramBackground';
+import { isTransparentProgram, LiveProgramBackground } from './components/LiveProgramBackground';
 import { DisplayLaunchSplash } from './components/DisplayLaunchSplash';
 import { useDisplayLaunchSplash } from './components/useDisplayLaunchSplash';
 import BibleProjection from './BibleProjection';
@@ -20,12 +20,14 @@ import { parseTimerDisplayValue, timerDisplayStateChanged } from './components/t
 function TimerDisplay() {
     const remote = useRemoteState();
   const [suppressLaunchSplash, setSuppressLaunchSplash] = useState(false);
-  const showLaunchSplash = useDisplayLaunchSplash(suppressLaunchSplash);
+  const transparent=isTransparentProgram(remote);
+  const showLaunchSplash = useDisplayLaunchSplash(suppressLaunchSplash || transparent);
   const [showBibleProjection, setShowBibleProjection] = useState(false);
   const [timerHandoffRevision, setTimerHandoffRevision] = useState(0);
   const projectionSettings = useOutputProjectionSettings('timer');
   const bibleSettings = useOutputProjectionSettings('bible');
   const [scheduledBackground, setScheduledBackground] = useState(false);
+  const [textVisible,setTextVisible] = useState(false);
   const [bibleOverride, setBibleOverride] = useState<Partial<ProjectionSettings> | null>(null);
   const timerOverlayMode = useTimerOverlay();
   const [timerState, setTimerState] = useState({
@@ -282,14 +284,14 @@ function TimerDisplay() {
   const backgroundSettings = showBibleProjection ? { ...bibleSettings, ...bibleOverride } : projectionSettings;
 
   return (
-    <div className="fixed inset-0 bg-black overflow-hidden">
-      <div ><LiveCaptionOverlay caption={remote.state.caption} />
-      {!showLaunchSplash && <NewsTickerOverlay ticker={remote.state.newsTicker} captionActive={remote.state.caption?.enabled}/>}</div>
-      {(!showLaunchSplash && !scheduledBackground && (showBibleProjection || !remote.state.timer?.backgroundCleared)) && <LiveProgramBackground settings={backgroundSettings} connection={remote} />}
-      <div >{showBibleProjection ? <BibleProjection suppressLaunchSplash embedded onThemeOverride={setBibleOverride} onScheduledChange={setScheduledBackground} connection={remote} /> : <>
+    <div className="fixed inset-0 overflow-hidden" data-projection-alpha={transparent} style={{backgroundColor:transparent ? "transparent":"black"}}>
+      <div ><LiveCaptionOverlay caption={showBibleProjection && textVisible ? undefined : remote.state.caption} />
+      {!showLaunchSplash && <NewsTickerOverlay ticker={remote.state.newsTicker} captionActive={!(showBibleProjection && textVisible) && remote.state.caption?.enabled}/>}</div>
+      {(!showLaunchSplash && !scheduledBackground && (showBibleProjection || !remote.state.timer?.backgroundCleared)) && <LiveProgramBackground textVisible={showBibleProjection && textVisible} settings={backgroundSettings} connection={remote} />}
+      <div >{showBibleProjection ? <BibleProjection suppressLaunchSplash embedded onTextVisible={setTextVisible} onThemeOverride={setBibleOverride} onScheduledChange={setScheduledBackground} connection={remote} /> : <>
       {hasTimerContent && !showClock && <> 
       {(autoTimerDisplay.enabled && autoTimerDisplay.deadline && currentTimestamp < autoTimerDisplay.deadline + 900) || (handoffFadeUntil !== null && currentTimestamp < handoffFadeUntil) ? (
-        <AutoRunDisplay
+        <AutoRunDisplay transparent={transparent}
           programName={autoTimerDisplay.nextProgramName}
           deadline={autoTimerDisplay.deadline || currentTimestamp}
           animationClass={handoffFadeUntil ? 'animate-handoff-out' : 'animate-handoff-in'}
@@ -297,7 +299,7 @@ function TimerDisplay() {
       ) : !extraTime.isRunning ? (
         <>
           <Timer
-            projectionOverride={projectionSettings}
+            projectionOverride={transparent?{...projectionSettings,reducedMotion:true}:projectionSettings}
             minutes={timerState.minutes}
             seconds={timerState.seconds}
             isAttention={timerState.isAttention}
@@ -324,7 +326,7 @@ function TimerDisplay() {
 
         </>
       ) : (
-        <div className="absolute inset-0 bg-black animate-extraTimeFlash">
+        <div className={transparent?"absolute inset-0":"absolute inset-0 bg-black animate-extraTimeFlash"}>
           <ExtraTimeTimer
             minutes={extraTime.minutes}
             seconds={extraTime.seconds}

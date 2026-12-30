@@ -4,10 +4,11 @@ interface AutoRunDisplayProps {
   programName: string;
   deadline: number;
   compact?: boolean;
+  transparent?: boolean;
   animationClass?: string;
 }
 
-export function AutoRunDisplay({ programName, deadline, compact = false, animationClass = 'animate-handoff-in' }: AutoRunDisplayProps) {
+export function AutoRunDisplay({ programName, deadline, transparent=false, compact = false, animationClass = 'animate-handoff-in' }: AutoRunDisplayProps) {
   const [now, setNow] = useState(Date.now());
 
   useEffect(() => {
@@ -18,7 +19,7 @@ export function AutoRunDisplay({ programName, deadline, compact = false, animati
   const seconds = Math.max(0, Math.ceil((deadline - now) / 1000));
 
   return (
-    <div className={`${compact ? 'absolute inset-0 z-30 px-2 py-2 [container-type:inline-size]' : 'fixed inset-0 z-40 px-6 pb-28 pt-12 sm:px-10'} flex flex-col items-center justify-center overflow-hidden bg-black text-center text-white ${animationClass}`}>
+    <div className={`${compact ? 'absolute inset-0 z-30 px-2 py-2 [container-type:inline-size]' : 'fixed inset-0 z-40 px-6 pb-28 pt-12 sm:px-10'} flex flex-col items-center justify-center overflow-hidden ${transparent?'':'bg-black'} text-center text-white ${animationClass}`}>
       <div className={`w-full ${compact ? 'max-w-full' : 'max-w-[94vw]'} animate-next-program-enter`}>
         <p className={`font-black uppercase tracking-[0.25em] text-amber-300 ${compact ? 'text-[10px]' : 'text-sm sm:text-xl'}`}>Next Program</p>
         <h1

@@ -1,0 +1,10 @@
+/app/
+/target/
+*.log
+*.exe
+*.obj
+/desktop/target/
+/portable/
+/MediaGuy-Windows-x64-test.zip
+
+/MediaGuy-Windows-x64-stage.zip

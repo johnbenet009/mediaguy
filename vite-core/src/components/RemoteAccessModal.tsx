@@ -14,6 +14,7 @@ const QUICK_LINKS = [
   { label: 'Timer Control', path: '/#/remote/timer/control', icon: MonitorSmartphone, hint: 'Full operator console' },
   { label: 'Timer Control (Mini)', path: '/#/remote/timer/control?view=mini', icon: MonitorSmartphone, hint: 'Phone-friendly buttons' },
   { label: 'Timer Display', path: '/#/remote/timer/display', icon: Tv, hint: 'Live feed with own background' },
+  { label: 'Display & Background', path: '/#/remote/mixer', icon: Tv, hint: 'Preview sources, fade or take live' },
   { label: 'Transcribe Control', path: '/#/remote/transcribe/control', icon: Mic, hint: 'Start, stop and read live text' },
   { label: 'Transcribe Display', path: '/#/remote/transcribe/display', icon: FileText, hint: 'Live captions screen' },
   { label: 'Bible Control', path: '/#/remote/bible/control', icon: BookOpen, hint: 'Choose, show, hide and navigate passages' },

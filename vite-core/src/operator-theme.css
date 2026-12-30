@@ -1,0 +1,68 @@
+﻿/* Only the operator route sets this attribute. Outputs have their own palettes. */
+html[data-mg-theme] {
+  color-scheme: dark;
+  --rail: #111c2c;
+  --thumb: #526782;
+  --thumb-hover: #38bdf8;
+  --thumb-active: #22d3ee;
+  background:#0f172a;
+}
+html[data-mg-theme=light] {
+  color-scheme: light;
+  --rail:#edf2f8;
+  --thumb:#8b9fb5;
+  --thumb-hover:#087caa;
+  --thumb-active:#036789;
+  color:#17273c;
+  background:#edf2f8;
+}
+html[data-mg-theme] *,html[data-mg-theme]{scrollbar-color:auto;scrollbar-width:auto}
+html[data-mg-theme] ::-webkit-scrollbar, html[data-mg-theme]::-webkit-scrollbar {width:11px;height:11px}
+html[data-mg-theme] ::-webkit-scrollbar-track,html[data-mg-theme]::-webkit-scrollbar-track,
+html[data-mg-theme] ::-webkit-scrollbar-corner {background:var(--rail)}
+html[data-mg-theme] ::-webkit-scrollbar-thumb,html[data-mg-theme]::-webkit-scrollbar-thumb {
+  background:var(--thumb);border:2px solid var(--rail);border-radius:999px;min-height:32px;
+}
+html[data-mg-theme] ::-webkit-scrollbar-thumb:hover,html[data-mg-theme]::-webkit-scrollbar-thumb:hover {background:var(--thumb-hover)}
+html[data-mg-theme] ::-webkit-scrollbar-thumb:active,html[data-mg-theme]::-webkit-scrollbar-thumb:active {background:var(--thumb-active)}
+html[data-mg-theme] .app-titlebar ::-webkit-scrollbar {height:7px}
+html[data-mg-theme] .app-titlebar button:focus-visible {outline:2px solid #0ea5e9;outline-offset:-2px}
+
+/* Keep authored colours, projected slides, and video previews outside UI overrides. */
+@scope (html[data-mg-theme=light]) to (.mg-monitor,.mg-preview,.sermon-card,.mg-news-ticker,.aspect-video,.projection-global-song,.mg-unread-camera,[data-alpha]) {
+  .display-settings-shell {color-scheme:light;color:#17273c}
+  :is(.bg-slate-950,.bg-gray-950,.bg-slate-900,.bg-gray-900,[class*="bg-slate-950/"],[class*="bg-gray-950/"],[class*="bg-slate-900/"],[class*="bg-gray-900/"],[class*="bg-[#0"],[class*="bg-[#1"]) {background-color:#edf2f8!important}
+  :is(.bg-slate-800,.bg-gray-800,[class*="bg-slate-800/"],[class*="bg-gray-800/"],.app-titlebar,.mediaguy-action-dialog) {background-color:#fff!important}
+  :is(.bg-slate-700,.bg-gray-700,.bg-slate-600,.bg-gray-600,[class*="bg-slate-700/"],[class*="bg-gray-700/"]) {background-color:#dce6f1!important}
+  :is(.text-slate-100,.text-slate-200,.text-gray-100,.text-gray-200,.text-white,.mediaguy-action-dialog) {color:#102239}
+  :is(.text-slate-300,.text-gray-300,.text-slate-400,.text-gray-400,.text-slate-500,.text-gray-500,.mediaguy-action-body p) {color:#465c75}
+  :is(.border-slate-900,.border-slate-800,.border-slate-700,.border-slate-600,.border-gray-800,.border-gray-700,.border-gray-600,.border-gray-500,[class*="border-slate-700/"],[class*="border-slate-800/"]) {border-color:#c0cedd}
+  :is(.text-cyan-200,.text-cyan-300,.text-cyan-400,.text-blue-300,.text-blue-400,.text-sky-300){color:#006e98}
+  :is(.text-emerald-300,.text-emerald-400,.text-green-300,.text-green-400){color:#067448}
+  :is(.text-amber-300,.text-amber-400,.text-yellow-400){color:#884209}
+  :is(.text-red-300,.text-red-400,.text-rose-300){color:#b42338}
+  :is(.text-violet-300,.text-purple-300,.text-indigo-300){color:#5b36ab}
+  :is(.display-settings-shell header,.ds-section-in header,[class*="from-slate-9"],[class*="from-gray-9"]){background-image:linear-gradient(115deg,#fff,#e4edf7)!important}
+  :is(input:not([type=range]):not([type=checkbox]):not([type=color]):not([type=radio]),textarea,select,option,.mg-studio select,.mediaguy-action-body textarea) {color:#102239!important;background-color:#fff!important;border-color:#b7c7d8!important}
+  :is(input,textarea)::placeholder {color:#63768b!important}
+  :is(.mg-studio label,.mg-studio legend,.mg-studio .mg-choice){color:#243c56}
+  .mg-studio .mg-choice {background:#fff;border-color:#b7c7d8}
+  .mg-studio .mg-choice[aria-pressed=true]{background:#d8f4ff;color:#005478;border-color:#007ea7}
+  :is(.shadow-lg,.shadow-xl,.shadow-2xl,.shadow-md){box-shadow:0 3px 12px #1c365116}
+  :is([class*="hover:bg-slate-"],[class*="hover:bg-gray-"]):hover{background-color:#d2e2f4!important;color:#102239}
+  .app-titlebar button:hover{color:#075985}
+  :is(.bg-blue-600,.bg-blue-700,.bg-blue-800,.bg-blue-900,
+      .bg-amber-600,.bg-amber-700,.bg-amber-800,.bg-amber-900,
+      .bg-purple-600,.bg-purple-700,.bg-purple-800,.bg-purple-900,
+      .bg-violet-600,.bg-violet-700,.bg-violet-800,.bg-violet-900,
+      .bg-indigo-600,.bg-indigo-700,.bg-indigo-800,.bg-indigo-900,
+      .bg-green-600,.bg-green-700,.bg-green-800,.bg-green-900,
+      .bg-red-600,.bg-red-700,.bg-red-800,.bg-red-900,
+      .bg-rose-600,.bg-rose-700,.bg-rose-800,.bg-rose-900,
+      .bg-emerald-600,.bg-emerald-700,.bg-emerald-800,.bg-emerald-900,
+      .bg-cyan-600,.bg-cyan-700,.bg-cyan-800,.bg-cyan-900,
+      .bg-sky-600,.bg-sky-700,.bg-sky-800,.bg-sky-900,
+      .bg-orange-600,.bg-orange-700,.bg-orange-800,.bg-orange-900,
+      .bg-teal-600,.bg-teal-700,.bg-teal-800,.bg-teal-900,
+      .bg-pink-600,.bg-pink-700,.bg-pink-800,.bg-pink-900,.bg-black):is(.text-white,.text-slate-100,.text-gray-100,.text-slate-200,.text-slate-300){color:white}
+}

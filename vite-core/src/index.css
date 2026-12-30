@@ -33,24 +33,7 @@
   content: attr(data-placeholder);
 }
 
-.online-resource-scrollbar {
-  scrollbar-color: #475569 #111827;
-  scrollbar-width: thin;
-}
 
-.online-resource-scrollbar::-webkit-scrollbar {
-  width: 8px;
-}
-
-.online-resource-scrollbar::-webkit-scrollbar-track {
-  background: #111827;
-}
-
-.online-resource-scrollbar::-webkit-scrollbar-thumb {
-  background: #475569;
-  border: 2px solid #111827;
-  border-radius: 4px;
-}
 
 @keyframes recordingTabFlash {
   0%, 32% { color: #ef4444; opacity: 1; }
@@ -349,25 +332,6 @@
   animation-delay: 0.4s;
 }
 
-/* Custom scrollbar for How To modal */
-.custom-scrollbar::-webkit-scrollbar {
-  width: 8px;
-}
-
-.custom-scrollbar::-webkit-scrollbar-track {
-  background: #374151;
-  border-radius: 4px;
-}
-
-.custom-scrollbar::-webkit-scrollbar-thumb {
-  background: #6b7280;
-  border-radius: 4px;
-}
-
-.custom-scrollbar::-webkit-scrollbar-thumb:hover {
-  background: #9ca3af;
-}
-
 /* Touch-friendly range slider styling */
 input.range-knob {
   -webkit-appearance: none;
@@ -498,3 +462,11 @@ input.range-knob::-moz-range-track {
 .mediaguy-action-footer button:focus-visible { outline: 2px solid #67e8f9; outline-offset: 3px; }
 
 .mediaguy-action-footer .mediaguy-action-danger { background: #b91c1c; border-color: #ef4444; }
+
+[data-alpha="true"]{background-image:conic-gradient(#374151 25%,#64748b 0 50%,#374151 0 75%,#64748b 0);background-size:24px 24px}
+.mg-unread-camera{background:#b91c1c;color:white;border-color:#ffb0b0;animation:mg-camera-alert 1.35s ease-in-out infinite}
+@keyframes mg-camera-alert{0%,100%{background:#831421;box-shadow:0 0 0 1px #ff6b6b}50%{background:#dc101f;box-shadow:0 0 0 3px #ff9191,0 0 14px #f22a}}
+@media(prefers-reduced-motion:reduce){.mg-unread-camera{animation:none;outline:2px solid #ff8d8d}}
+
+/* Keep the desktop visible behind the outgoing alpha layer until the take finishes. */
+[data-projection-alpha="false"]:has([data-desktop-tint]) { background-color:transparent !important; }

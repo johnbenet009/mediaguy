@@ -1,12 +1,26 @@
 # MediaGuy
 
+## Desktop development has moved to Rust
+
+**New desktop work and Windows releases continue in [MediaGuy-Rust](MediaGuy-Rust/).** The original Electron implementation remains here for reference. Both versions share the React interface and parts of the application services. The current Windows app uses a Rust host, WebView2 and a local Node.js service.
+
+We made the switch after seeing several problems during live services with the Electron version.
+
+- The operator preview could stay smooth while the audience screen fell behind.
+- Live camera backgrounds sometimes froze briefly, skipped frames and then jumped ahead. The delay could grow during a long service.
+- We needed reliable projection from USB cameras such as the Blackmagic ATEM Mini and from remote phones on laptops with 8 GB of RAM and integrated graphics.
+
+The Rust host manages the output windows and camera routing. The media path favors the latest available frame and limits buffering so stale frames do not keep accumulating. This addresses a source of progressive lag while preserving the existing operator workflow. Camera drivers, network quality and display hardware still affect end-to-end latency.
+
+See the [Rust desktop guide](MediaGuy-Rust/README.md) for build instructions and tests. Run **MediaGuy-Rust/Start.cmd** to launch a built copy.
+
 **An open-source toolkit for the people who make church services happen.**
 
 MediaGuy brings service timing, presentation, remote operation, and camera workflows together for church media teams. It is an actively evolving project: the goal is to grow it into a practical, complete solution for church media operators, with input from the people using it every week.
 
 > **Project status:** The desktop app is the primary application. Bible presentation, song editing and projection, transcription, reference detection, display backgrounds, and remote camera workflows are available and continue to evolve. The Android companion is an early camera-only implementation; it sends video frames but no audio.
 >
-> **Current desktop version:** 1.0.3
+> **Current desktop version:** 1.0.13
 
 <img width="1916" height="1036" alt="image" src="https://github.com/user-attachments/assets/35defdb6-9b5b-47aa-864b-994266201c46" />
 
@@ -60,19 +74,25 @@ Android frames are relayed through the desktop app to the camera mixer and timer
 - For live speech transcription: Google Chrome, microphone access, and an internet connection.
 - For optional AI-assisted content planning: a token or API key from a supported provider (GitHub Copilot, Google Gemini, OpenAI, or OpenRouter) and internet access. Provider pricing and free tiers are set by each provider.
 
-### Run the desktop app from source
+### Run the Rust desktop app from source
+
+Install the Rust stable MSVC toolchain, Visual Studio C++ Build Tools and a Windows SDK in addition to the requirements above.
 
 ```powershell
 git clone https://github.com/johnbenet009/mediaguy.git
 cd mediaguy
 npm install
 npm --prefix vite-core install
-npm run dev
+cd MediaGuy-Rust
+.\Build-Rust.cmd
+.\Start.cmd
 ```
 
-`npm run dev` builds the Vite frontend and then launches Electron. To run Electron against the current built files in `public`, use `npm start`. After changing frontend code, rebuild with `npm run build` before starting Electron. For frontend-only iteration, use `npm run dev-vite`.
+### Legacy Electron development
 
-### Build desktop packages
+From the repository root, `npm run dev` builds the Vite frontend and then launches Electron. To run Electron against the current built files in `public`, use `npm start`. After changing frontend code, rebuild with `npm run build` before starting Electron. For frontend-only iteration, use `npm run dev-vite`.
+
+### Legacy Electron packages
 
 On Windows, create an installer or an unpacked app with:
 

@@ -10,6 +10,7 @@ const RemoteHome = lazy(() => import('./remote/RemoteHome.tsx'));
 const RemoteTimerDisplay = lazy(() => import('./remote/RemoteTimerDisplay.tsx'));
 const RemoteTimerControl = lazy(() => import('./remote/RemoteTimerControl.tsx'));
 const RemoteTranscribeDisplay = lazy(() => import('./remote/RemoteTranscribeDisplay.tsx'));
+const RemoteMixer = lazy(() => import('./remote/RemoteMixer.tsx'));
 const RemoteTranscribeControl = lazy(() => import('./remote/RemoteTranscribeControl.tsx'));
 const RemoteBibleControl = lazy(() => import('./remote/RemoteBibleControl.tsx'));
 const RemoteSongControl = lazy(() => import('./remote/RemoteSongControl.tsx'));
@@ -61,6 +62,7 @@ async function start() {
         <Route path="/remote/timer/display" element={<RemoteTimerDisplay />} />
         <Route path="/remote/timer/control" element={<RemoteTimerControl />} />
         <Route path="/remote/transcribe/display" element={<RemoteTranscribeDisplay />} />
+        <Route path="/remote/mixer" element={<RemoteMixer />} />
         <Route path="/remote/transcribe/control" element={<RemoteTranscribeControl />} />
         <Route path="/remote/bible/control" element={<RemoteBibleControl />} />
         <Route path="/remote/songs/control" element={<RemoteSongControl />} />

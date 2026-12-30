@@ -30,6 +30,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     },
     checkInternetConnection: () => ipcRenderer.invoke('check-internet-connection'),
     getRhemaResourcePage: (request) => ipcRenderer.invoke('getrhema-resource-page', request),
+    translateLiveCaption: request => ipcRenderer.invoke('translate-live-caption', request),
+    prepareChromeSpeech: () => ipcRenderer.invoke('prepare-chrome-speech'),
     startChromeSpeechRecognition: (request) => ipcRenderer.invoke('start-chrome-speech-recognition', request),
     stopChromeSpeechRecognition: () => ipcRenderer.invoke('stop-chrome-speech-recognition'),
     openCopilotTokenPage: () => ipcRenderer.invoke('open-copilot-token-page'),
@@ -77,7 +79,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.on('display-output-state', listener);
         return () => ipcRenderer.removeListener('display-output-state', listener);
     },
-    openConfidenceMonitor: () => ipcRenderer.invoke('open-confidence-monitor'),
+    openConfidenceMonitor: displayId => ipcRenderer.invoke('open-confidence-monitor', displayId),
+    closeConfidenceMonitor: () => ipcRenderer.invoke('close-confidence-monitor'),
     getOutputContext: () => ipcRenderer.invoke('get-output-context'),
     publishProjectionScene: scene => ipcRenderer.send('projection-scene', scene),
     getProjectionScene: () => ipcRenderer.invoke('get-projection-scene'),
@@ -134,7 +137,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
     dbGet: (key) => ipcRenderer.invoke('db-get', key),
     dbSet: (key, value) => ipcRenderer.invoke('db-set', key, value),
     dbGetAll: () => ipcRenderer.invoke('db-get-all'),
-    saveCameraCapture: (data,label) => ipcRenderer.invoke('camera-capture-save',data,label),
     selectCameraMedia: (mediaType) => ipcRenderer.invoke('camera-media-select', mediaType),
     checkMediaSources: sources => ipcRenderer.invoke('check-media-sources',sources),
     remoteRotateCameraInvite: () => ipcRenderer.invoke('remote-rotate-camera-invite'),

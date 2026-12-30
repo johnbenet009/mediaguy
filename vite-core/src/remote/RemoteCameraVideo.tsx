@@ -1,7 +1,9 @@
+import {memo} from 'react';
+import { InputTint, opacityOf } from '../components/mixerColor';
 import { YouTubePipPlayer } from '../components/YouTubePipPlayer';
 import { parseYouTubeSource } from '../components/youtubeSource.js';
 import { matchesYouTubeCue } from '../components/youtubePlayback.js';
-import { ReadyTransition } from '../components/ReadyTransition';
+import { ReadyTransition, transitionNames } from '../components/ReadyTransition';
 import { useLocalCameraFrame } from '../components/localCameraFrame';
 import { useLocalMediaStream } from '../components/localMediaRelay';
 import { useEffect, useRef, useState } from 'react';
@@ -9,13 +11,7 @@ import type { RemoteConnection } from './useRemoteState';
 import { MediaSourceVideo } from '../components/MediaSourceVideo';
 import { getPipCameraFrame } from './pipFrame';
 
-const transitionNames: Record<string, string> = {
-	fade: 'cameraFadeIn', dissolve: 'cameraDissolveIn',
-	'wipe-left': 'cameraWipeLeft', 'wipe-right': 'cameraWipeRight', 'wipe-up': 'cameraWipeUp', 'wipe-down': 'cameraWipeDown',
-	'slide-left': 'cameraSlideLeft', 'slide-right': 'cameraSlideRight', 'zoom-in': 'cameraZoomIn', 'zoom-out': 'cameraZoomOut', flip: 'cameraFlipIn',
-};
-
-export function RemoteCameraVideo({ conn, enabled, className = '', programVisible = true }: { conn: RemoteConnection; enabled: boolean; className?: string; programVisible?: boolean }) {
+function CameraVideo({ conn, enabled, className = '', textVisible = false, programVisible = true }: { conn: RemoteConnection; enabled: boolean; className?: string; textVisible?:boolean; programVisible?: boolean }) {
 	const [streamState, setStream] = useState<{id: string; media: MediaStream} | null>(null);
 	const [devicePipStreams, setDevicePipStreams] = useState<Record<string, MediaStream>>({});
 	const [devicePipErrors, setDevicePipErrors] = useState<Record<string, string>>({});
@@ -178,6 +174,8 @@ export function RemoteCameraVideo({ conn, enabled, className = '', programVisibl
 	const transform = cameraTransforms[conn.state.cameraMixer?.programCameraKey || sourceId || ''] || { rotation: 0, flipX: false, flipY: false };
 	const transformStyle = { transform: `scaleX(${transform.flipX ? -1 : 1}) scaleY(${transform.flipY ? -1 : 1}) rotate(${transform.rotation}deg) scale(${zoomFor(conn.state.cameraMixer?.programCameraKey || sourceId || '')})` };
 	const animationName = transitionNames[transition];
+  const suppressTint = conn.state.cameraMixer?.programTextOnly && !textVisible;
+  const alpha = programSourceType==='color' && opacityOf(solidColor)<100;
 	const renderPipFeed = (pip: typeof pipSources[number]) => {
 		const pipTransform = cameraTransforms[pip.transformKey || pip.id] || { rotation: 0, flipX: false, flipY: false };
 		const pipStyle = { transform: `scaleX(${pipTransform.flipX ? -1 : 1}) scaleY(${pipTransform.flipY ? -1 : 1}) rotate(${pipTransform.rotation}deg) scale(${zoomFor(pip.transformKey || pip.id)})` };
@@ -209,9 +207,10 @@ export function RemoteCameraVideo({ conn, enabled, className = '', programVisibl
 	};
 	if (!enabled) return null;
 	return <div className={className}>
-		{programVisible && (isYoutube && mediaSource ? <MediaSourceVideo key={sourceKey} source={mediaSource} youtubeMode="output" mutedOverride youtubeCue={cue} clockOffset={conn.serverOffset} className="absolute inset-0 h-full w-full"/> : <ReadyTransition sourceKey={sourceKey} animationName={animationName}>
-		{programSourceType === 'color' ? <div className="absolute inset-0" style={{ backgroundColor: solidColor }} /> : programSourceType === 'image' && mediaSource ? (
-			<img crossOrigin="anonymous" src={mediaSource.items[mediaSource.activeIndex]?.src} alt={mediaSource.name} className={`absolute inset-0 h-full w-full ${mediaSource.fit === 'boxed' ? 'p-[8%]' : ''}`} style={{ objectFit: mediaSource.fit === 'boxed' ? 'contain' : mediaSource.fit, backgroundColor: mediaSource.fit === 'boxed' ? '#000' : undefined }} />
+		{programVisible && <ReadyTransition progress={conn.state.mixFade} youtube={isYoutube} sourceKey={sourceKey} animationName={animationName} revealDesktop={alpha}>
+        {isYoutube && mediaSource ? <MediaSourceVideo key={sourceKey} source={mediaSource} youtubeMode="output" mutedOverride youtubeCue={cue} clockOffset={conn.serverOffset} className="absolute inset-0 h-full w-full"/> : <>
+		{programSourceType === 'color' ? <div data-desktop-tint={alpha?true:undefined} className="absolute inset-0" style={{ backgroundColor: alpha && suppressTint ? "transparent" : solidColor }} /> : programSourceType === 'image' && mediaSource ? (
+			<img crossOrigin="anonymous" src={mediaSource.items[mediaSource.activeIndex]?.src} alt={mediaSource.name} className={`absolute inset-0 h-full w-full bg-black ${mediaSource.fit === 'boxed' ? 'p-[8%]' : ''}`} style={{ objectFit: mediaSource.fit === 'boxed' ? 'contain' : mediaSource.fit, backgroundColor: mediaSource.fit === 'boxed' ? '#000' : undefined }} />
 		) : (programSourceType === 'video' || programSourceType === 'network') && mediaSource ? (
 			<MediaSourceVideo source={mediaSource} className="absolute inset-0 h-full w-full" />
 		) : <>
@@ -228,7 +227,8 @@ export function RemoteCameraVideo({ conn, enabled, className = '', programVisibl
 		)}
 		
 		</>}
-		</ReadyTransition>)}
+		</>}</ReadyTransition>}
+		{programVisible && programSourceType!=='color' && <InputTint color={suppressTint ? "transparent" : conn.state.cameraMixer?.programTint}/>}
 		{programVisible && <audio ref={audioRef} autoPlay muted={audioMuted || isLocalOutput} />}
 		{pipSources.map(pip => <div key={pip.id} className="absolute overflow-hidden rounded border-2 border-white/80 bg-black shadow-xl" style={{ left: `${pip.x}%`, top: `${pip.y}%`, width: `${pip.width}%`, height: `${pip.height}%`, zIndex: 5 }}>{renderPipFeed(pip)}</div>)}
 	</div>;
@@ -238,3 +238,14 @@ function LocalPip({ sourceId, fallback, style }: { sourceId: string; fallback: s
   const stream = useLocalMediaStream(sourceId, Boolean(sourceId));
   return stream ? <video autoPlay muted playsInline ref={element => { if (element && element.srcObject !== stream) element.srcObject = stream; }} style={style} className="absolute inset-0 h-full w-full object-cover" /> : fallback ? <img src={fallback} alt="Camera fallback" style={style} className="absolute inset-0 h-full w-full object-cover" /> : <div className="absolute inset-0 grid place-items-center bg-black text-white text-xs">Connecting camera</div>;
 }
+
+// Caption, clock and transcript changes must not rebuild the video and PiP tree.
+export const RemoteCameraVideo = memo(CameraVideo, (a,b) =>
+  a.enabled===b.enabled && a.className===b.className &&
+  a.textVisible===b.textVisible && a.programVisible===b.programVisible &&
+  a.conn.clientId===b.conn.clientId && a.conn.serverOffset===b.conn.serverOffset &&
+  a.conn.sendSignal===b.conn.sendSignal && a.conn.onSignal===b.conn.onSignal &&
+  a.conn.state.mixFade===b.conn.state.mixFade &&
+  a.conn.state.cameraMixer===b.conn.state.cameraMixer &&
+  a.conn.state.cameraFrame===b.conn.state.cameraFrame &&
+  a.conn.state.cameraFrames===b.conn.state.cameraFrames);

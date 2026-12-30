@@ -1,4 +1,4 @@
-const { app, BrowserWindow, screen, dialog, nativeImage, nativeTheme, Menu, shell, powerSaveBlocker, ipcMain, safeStorage, session, net, protocol } = require('electron');
+const { app, BrowserWindow, screen, dialog, nativeTheme, Menu, shell, powerSaveBlocker, ipcMain, safeStorage, session, net, protocol } = require('electron');
 protocol.registerSchemesAsPrivileged([{ scheme: 'mediaguy-media', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } }]);
 const path = require('path');
 const crypto = require('crypto');
@@ -567,20 +567,6 @@ operatorHandle('camera-media-select', async (event, mediaType) => {
       throw error;
     }
 });
-
-ipcMain.handle('camera-capture-save', async (event, data, label) => {
-    if (!mainWindow || event.sender !== mainWindow.webContents || event.senderFrame !== event.sender.mainFrame) throw new Error('Capture is only available in the mixer.');
-    if (typeof data !== 'string' || data.length > 12000000 || !/^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/.test(data)) throw new Error('Invalid camera picture.');
-    const image = nativeImage.createFromDataURL(data);
-    const size = image.getSize();
-    if (image.isEmpty() || size.width > 3840 || size.height > 3840) throw new Error('Invalid camera picture dimensions.');
-    const id=crypto.randomUUID(), createdAt=Date.now();
-    const directory=path.join(app.getPath('userData'),'camera-media');
-    mkdirSync(directory,{recursive:true});
-    writeFileSync(path.join(directory,id+'.jpg'),image.toJPEG(92),{mode:0o600});
-    return {id,name:String(label||'Camera').slice(0,100)+' capture',src:'mediaguy-media://source/'+id+'.jpg',createdAt};
-});
-
 
 const getDisplayConfigPath = () => path.join(app.getPath('userData'), 'display-config.json');
 
@@ -1818,6 +1804,7 @@ function showDuplicateDisplaySelector(displays) {
 }
 
 function createTimerWindow(display, windowId) {
+    releaseStageForAudience(display.id);
     const ownerId = crypto.randomUUID();
     const timerWindow = new BrowserWindow({
         x: display.bounds.x,
@@ -1875,6 +1862,7 @@ function createTimerWindow(display, windowId) {
 }
 
 function openTimerWindow(display, startupSplash = false, { allowReplace = false } = {}) {
+    releaseStageForAudience(display.id);
     if (!allowReplace && bibleWindow && !bibleWindow.isDestroyed() && bibleWindowDisplayId === display.id) {
         publishDisplayUnavailable('timer-display-unavailable', 'Bible/Songs is already live on this display. Present Timer from Display Settings to replace it.');
         return { ok: false, conflict: 'bible', message: 'Bible/Songs is already live on this display.' };
@@ -2178,6 +2166,8 @@ const getAvailableDisplayList = () => {
 };
 
 const notifyDisplaysChanged = () => {
+    // A reconnected monitor can reuse an old screen number.
+    confidenceWindow?.close();
     const displays = getAvailableDisplayList();
     BrowserWindow.getAllWindows().forEach(window => {
         if (!window.isDestroyed()) window.webContents.send('displays-changed', displays);
@@ -2320,10 +2310,18 @@ window.startStageRecognition = async ({ language, deviceLabel } = {}) => {
         permissionStream = await navigator.mediaDevices.getUserMedia({ audio: true });
         const devices = await navigator.mediaDevices.enumerateDevices();
         const selected = deviceLabel && devices.find(device => device.kind === 'audioinput' && device.label === deviceLabel);
-        stopTracks(permissionStream);
+        if (session !== recognitionSession || !shouldListen) {
+            stopTracks(permissionStream);
+            return { cancelled: true };
+        }
+        const initialTrack = permissionStream.getAudioTracks()[0];
+        if (!selected || initialTrack.getSettings().deviceId === selected.deviceId) {
+            microphoneStream = permissionStream;
+        } else {
+            stopTracks(permissionStream);
+            microphoneStream = await navigator.mediaDevices.getUserMedia({ audio: { deviceId: { exact: selected.deviceId } } });
+        }
         permissionStream = null;
-        if (session !== recognitionSession || !shouldListen) return { cancelled: true };
-        microphoneStream = await navigator.mediaDevices.getUserMedia({ audio: selected ? { deviceId: { exact: selected.deviceId } } : true });
         activeStream = microphoneStream;
         if (session !== recognitionSession || !shouldListen) {
             stopTracks(activeStream);
@@ -2542,9 +2540,50 @@ const ensureSpeechBrowser = () => {
 };
 
 let speechIdleTimer;
+operatorHandle('translate-live-caption', async (_event, {language, text}) => {
+    if (!speechPage || !['fr','es','pt','de','ar','zh'].includes(language) || typeof text !== 'string' || text.length > 360)
+        throw new Error('Live translation unavailable');
+    return speechPage.evaluate(async ({language,text}) => {
+        if (!globalThis.Translator) throw new Error('Chrome translation unavailable');
+        let entry = window.captionTranslator;
+        if (entry?.language !== language) {
+            entry?.ready.then(model => model.destroy()).catch(() => {});
+            entry = {language, ready: Translator.create({sourceLanguage:'en', targetLanguage:language})};
+            window.captionTranslator = entry;
+        }
+        try {
+            const model = await entry.ready;
+            return text ? await model.translate(text) : '';
+        } catch (error) {
+            if (window.captionTranslator === entry) window.captionTranslator = null;
+            throw error;
+        }
+    }, {language,text});
+});
+
+// Start Chrome while the operator window obtains its meter stream.
+let speechRequested = false;
+function scheduleSpeechCleanup() {
+    clearTimeout(speechIdleTimer);
+    speechIdleTimer = setTimeout(async () => {
+        if (speechRequested || speechBrowserPromise) return;
+        const browser = speechBrowser;
+        speechBrowser = null;
+        speechPage = null;
+        if (browser) await browser.close().catch(()=>{});
+    }, 60000);
+    speechIdleTimer.unref?.();
+}
+operatorHandle('prepare-chrome-speech', async () => {
+    try { await ensureSpeechBrowser(); }
+    finally { if (!speechRequested) scheduleSpeechCleanup(); }
+});
+
 operatorHandle('start-chrome-speech-recognition', async (event, request) => {
+        speechRequested = true;
         clearTimeout(speechIdleTimer);
         const page = await ensureSpeechBrowser();
+        if (!speechRequested) throw new Error("Speech start cancelled");
         // Add timeout for the actual speech recognition start
         return withTimeout(
             page.evaluate(options => window.startStageRecognition(options), {
@@ -2557,17 +2596,11 @@ operatorHandle('start-chrome-speech-recognition', async (event, request) => {
 });
 
 operatorHandle('stop-chrome-speech-recognition', async () => {
+        speechRequested = false;
         clearTimeout(speechIdleTimer);
         try { if (speechPage) await speechPage.evaluate(() => window.stopStageRecognition()); }
         finally {
-          speechIdleTimer = setTimeout(async () => {
-            if (speechBrowserPromise) return;
-            const browser = speechBrowser;
-            speechBrowser = null;
-            speechPage = null;
-            if (browser) await browser.close().catch(()=>{});
-          }, 60000);
-          speechIdleTimer.unref?.();
+          scheduleSpeechCleanup();
         }
         return { ok: true };
 });
@@ -3153,6 +3186,7 @@ function restoreTimerAfterBibleClose(displayId) {
 }
 
 function openBibleProjectionWindow(displayId, { allowReplace = false, kind = 'bible' } = {}) {
+    releaseStageForAudience(displayId);
     const targetDisplay = getSecondaryDisplays().find(d => d.id === displayId);
     if (!targetDisplay) {
         setDisplayOutput(displayId, { kind, status: 'error', message: 'The selected Bible/Songs display is unavailable.' });
@@ -3292,14 +3326,41 @@ ipcMain.handle('open-bible-projection', (event, displayId, options = {}) => {
 
 ipcMain.handle('display-output-state', () => ({ ...displayOutputState }));
 let confidenceWindow = null;
-ipcMain.handle('open-confidence-monitor', event => {
-    if (!isOperator(event)) return { ok: false };
-    if (confidenceWindow && !confidenceWindow.isDestroyed()) { confidenceWindow.show(); confidenceWindow.focus(); return { ok: true }; }
-    confidenceWindow = new BrowserWindow({ width: 800, height: 450, minWidth: 400, minHeight: 240, title: 'MediaGuy Stage Confidence', autoHideMenuBar: true, backgroundColor: '#020617', webPreferences: { nodeIntegration: false, contextIsolation: true, preload: path.join(__dirname, 'preload.js') } });
-    confidenceWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-    confidenceWindow.loadURL(url.format({ pathname: path.join(__dirname, 'public', 'index.html'), protocol: 'file:', slashes: true, hash: '/confidence' }));
-    confidenceWindow.on('closed', () => { confidenceWindow = null; });
-    return { ok: true };
+function releaseStageForAudience(id) {
+    if (confidenceWindow && confidenceWindow.displayId === id && !confidenceWindow.isDestroyed()) confidenceWindow.close();
+}
+ipcMain.handle('open-confidence-monitor', (event,displayId) => {
+    if (!isOperator(event)) return { ok:false };
+    const outputs=screen.getAllDisplays().filter(d=>d.id!==screen.getPrimaryDisplay().id);
+    if(outputs.length<2)return {ok:false,message:'Stage needs its own display. Your only secondary screen is reserved for the audience.'};
+    const display=outputs.find(d=>d.id===displayId);
+    if(!display)return {ok:false,message:'Assign a dedicated Stage display under Display settings > Screens.'};
+    if (displayId===localDisplayState.timerDisplayId || displayId===localDisplayState.bibleDisplayId ||
+        isTimerWindowOpenOnDisplay(displayId) || displayId===bibleWindowDisplayId) {
+        return {ok:false,message:'This display is reserved for the audience. Choose a separate Stage display.'};
+    }
+    if (confidenceWindow && !confidenceWindow.isDestroyed()) {
+        if(confidenceWindow.displayId===display.id){
+            confidenceWindow.show();confidenceWindow.focus();return {ok:true};
+        }
+        confidenceWindow.close();
+    }
+    const win=new BrowserWindow({
+      ...display.bounds,fullscreen:true,frame:false,transparent:true,backgroundColor:'#00000000',
+      title:'MediaGuy Stage Confidence',autoHideMenuBar:true,
+      webPreferences:{nodeIntegration:false,contextIsolation:true,backgroundThrottling:false,preload:path.join(__dirname,'preload.js')}
+    });
+    confidenceWindow=win;
+    win.displayId=display.id;
+    win.webContents.setWindowOpenHandler(()=>({action:'deny'}));
+    win.on('closed',()=>{if(confidenceWindow===win)confidenceWindow=null;});
+    win.loadURL(url.format({pathname:path.join(__dirname,'public','index.html'),protocol:'file:',slashes:true,hash:'/confidence'}));
+    return {ok:true};
+});
+ipcMain.handle('close-confidence-monitor',event=>{
+    if(!isOperator(event)&&event.sender!==confidenceWindow?.webContents)return {ok:false};
+    confidenceWindow?.close();
+    return {ok:true};
 });
 ipcMain.handle('get-output-context', event => {
     const win = BrowserWindow.fromWebContents(event.sender);
@@ -3647,7 +3708,14 @@ ipcMain.on('media-relay', (event, message) => {
     }
 });
 
-const confidencePayload = state => Object.fromEntries(Object.entries(state).filter(([key]) => ['timer','timerDeadline','extraTime','nextProgram','clock','alert','auto'].includes(key)));
+const confidencePayload = state => {
+    const data=Object.fromEntries(Object.entries(state).filter(([key])=>['timer','timerDeadline','extraTime','nextProgram','clock','alert','auto'].includes(key)));
+    if(Object.hasOwn(state,'cameraMixer')){
+        const mixer=state.cameraMixer;
+        data.cameraMixer={programSourceType:mixer?.programSourceType,programSolidColor:mixer?.programSolidColor,programTextOnly:mixer?.programTextOnly};
+    }
+    return data;
+};
 const broadcastToLocalWindows = (channel, payload) => {
     BrowserWindow.getAllWindows().forEach(window => {
         if (window.isDestroyed()) return;
@@ -3928,7 +3996,15 @@ operatorHandle('remote-server-set-pin', (event, pin) => {
 ipcMain.on('remote-publish-state', (event, partial) => {
     if (!partial || typeof partial !== 'object' || Array.isArray(partial)) return;
     if (mainWindow && event.sender === mainWindow.webContents && event.senderFrame === event.sender.mainFrame) {
+        // Interim updates omit the unchanged history on the WebView IPC channel.
+        if (partial.transcribe && !Object.hasOwn(partial.transcribe,'transcript')) {
+            partial = {...partial, transcribe:{...localDisplayState.transcribe,...partial.transcribe}};
+        }
         localDisplayState = { ...localDisplayState, ...partial };
+        if (confidenceWindow) {
+            releaseStageForAudience(partial.timerDisplayId);
+            releaseStageForAudience(partial.bibleDisplayId);
+        }
         const { transcribe, songs, programs, categories, ...displayPatch } = partial;
         if (Object.keys(displayPatch).length) broadcastToLocalWindows('local-display-state', displayPatch);
         remoteServer.publish(partial);

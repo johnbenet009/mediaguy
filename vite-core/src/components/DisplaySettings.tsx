@@ -139,12 +139,15 @@ export function DisplaySettings({
   };
 
   const secondaryDisplays = displays.filter(display => !display.isPrimary);
+  const stageScreens = secondaryDisplays.length<2 ? [] : secondaryDisplays.filter(d=>d.id!==timerDisplay && d.id!==bibleDisplay);
+  const [stage,setStage]=useState(()=>localStorage.getItem('mediaguy.stageDisplay')||'');
   const [section, setSection] = useState('ds-screens');
   const [styleScope, setStyleScope] = useState('shared');
   const { styles, update, reset } = useOutputStyles();
   const editedSettings = styleScope === 'shared' ? projectionSettings : styles[styleScope] || projectionSettings;
   const editSettings = (patch: Partial<ProjectionSettings>) => styleScope === 'shared' ? onProjectionSettingsChange(patch) : update(styleScope, { ...editedSettings, ...patch });
-  const scrollTo = (id: string) => setSection(id);
+  const pages=useRef<HTMLDivElement>(null);
+  const scrollTo = (id:string)=>{setSection(id);pages.current?.scrollTo(0,0)};
 
   const navChip = (id: string, label: string, Icon: LucideIcon) => (
     <button type="button" onClick={() => scrollTo(id)} aria-current={section === id ? 'page' : undefined} className={`flex items-center gap-2 rounded-md border px-4 py-2.5 text-sm font-semibold transition-colors ${section === id ? 'border-blue-500 bg-blue-600 text-white' : 'border-transparent bg-slate-800 text-slate-200 hover:border-slate-600 hover:bg-slate-700'}`}><Icon size={16} />{label}</button>
@@ -193,7 +196,7 @@ export function DisplaySettings({
           </nav>
         </header>
 
-        <div data-section={section} className="display-settings-pages custom-scrollbar flex-1 overflow-y-auto p-5">
+        <div ref={pages} data-section={section} className="display-settings-pages custom-scrollbar flex-1 overflow-y-auto p-5">
           <Section
             id="ds-screens"
             title="Screen Assignments"
@@ -235,6 +238,21 @@ export function DisplaySettings({
                   {secondaryDisplays.map(display => <option key={display.id} value={display.id}>{display.label}</option>)}
                 </select>
                 <button type="button" disabled={bibleDisplay === null} onClick={async () => { if (bibleDisplay !== null) { const r = await window.electronAPI?.testDisplay?.(bibleDisplay, 'bible'); if (r && r.ok === false) void notifyAction(r.message || 'Could not test the Bible/Songs display.'); } }} className="mt-2.5 inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-cyan-800/70 bg-cyan-950/50 px-2.5 text-[11px] font-semibold text-cyan-200 transition-all duration-200 hover:bg-cyan-900/60 hover:text-white active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40"><Play size={11} /> Test Bible &amp; Songs display</button>
+              </div>
+            </div>
+            <div className="mx-3.5 mb-3.5 rounded-xl border border-slate-700 bg-slate-900 p-3">
+              <label className="block text-xs font-bold text-slate-100">Stage display
+                <select aria-label="Stage display" className="my-2 block h-9 w-full rounded-lg border border-slate-700 bg-slate-950 px-2" disabled={!stageScreens.length} value={stageScreens.some(d=>String(d.id)===stage)?stage:''} onChange={event=>{
+                  void window.electronAPI?.closeConfidenceMonitor?.();
+                  const next=event.target.value;setStage(next);localStorage.setItem('mediaguy.stageDisplay',next);
+                }}>
+                  <option value="">{stageScreens.length?'Choose a dedicated screen':'No separate screen available'}</option>
+                  {stageScreens.map(d=><option key={d.id} value={d.id}>{d.label}</option>)}
+                </select>
+              </label>
+              <div className="flex items-center justify-between gap-3 text-xs text-slate-400">
+                <span>{stageScreens.length?'Open Stage from the toolbar. Press Escape on Stage to close it.':'Stage needs a separate display. Timer and Bible/Songs screens are reserved for the audience.'}</span>
+                <button type="button" className="rounded border border-slate-600 px-3 py-2" onClick={()=>void window.electronAPI?.closeConfidenceMonitor?.()}>Close Stage</button>
               </div>
             </div>
             {timerDisplay !== null && timerDisplay === bibleDisplay && <div className="mx-4 mb-4 rounded-lg border border-emerald-800 bg-emerald-950/60 p-4 text-sm text-emerald-100"><strong>Shared screen</strong><p className="mt-1 text-xs">Bible and lyrics temporarily replace the timer. Escape returns to the running countdown.</p></div>}
@@ -328,13 +346,14 @@ export function DisplaySettings({
           <Section
             id="ds-branding"
             title="Branding"
-            subtitle="Startup splash screen and live logo rotation."
+            subtitle="Manage live logos, rotation and startup splash."
             icon={Palette}
             headerCls="from-pink-950/70 via-slate-950 to-slate-950"
             chipCls="border-pink-800/70 bg-pink-950/70 text-pink-300 shadow-pink-950/50"
             delay={180}
           >
             <div className="grid gap-3 p-3.5 sm:grid-cols-2">
+              <BrandingSettings />
               <div className="rounded-xl border border-indigo-800/60 bg-indigo-950/20 p-3.5 transition-colors duration-200 hover:border-indigo-700">
                 <h4 className="flex items-center gap-2 text-xs font-bold text-slate-100"><Image size={14} className="text-indigo-300" /> Startup Splash Screen</h4>
                 <p className="mt-1.5 text-[11px] leading-relaxed text-slate-400">Shown briefly when a display window opens. Your image replaces the default gradient.</p>
@@ -348,7 +367,7 @@ export function DisplaySettings({
                 </div>
                 <input ref={splashInputRef} type="file" accept="image/*" className="hidden" onChange={handleSplashUpload} />
               </div>
-              <BrandingSettings />
+
             </div>
           </Section>
         </div>

@@ -17,6 +17,7 @@ export default function RemoteHome() {
                 </div>
             </header>
             <main className="mx-auto max-w-4xl space-y-5 px-4 py-5 sm:px-6">
+                <Link to="/remote/mixer" className={linkStyle+" min-h-14"}><MonitorPlay size={22} className="text-cyan-300"/>Display &amp; Background<ChevronRight size={16} className="ml-auto"/></Link>
                 {!conn.connected&&<div role="status" className="rounded border border-amber-700/60 bg-amber-950/40 p-3 text-sm text-amber-100">Connection interrupted. Keep this page open while MediaGuy reconnects.</div>}
                 <section className="space-y-3">
                     <h2 className="text-sm font-bold text-slate-300">Control panels</h2>

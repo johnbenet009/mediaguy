@@ -12,6 +12,7 @@ const retry = document.getElementById('retry');
 const watch = document.getElementById('watch');
 let player, observer, reportTimer;
 let ready = false, failed = false, visible = false, started = false, blocked = false;
+let retriedMuted = false;
 let pendingCue = null, appliedCue = false;
 let preferences = { muted: true, volume: 100, loop: 'none' };
 const finite = (value, fallback = 0) => Number.isFinite(value) ? value : fallback;
@@ -42,7 +43,7 @@ function fail(text, retryable = true) {
 function applyPreferences() {
     if (!ready || failed) return;
     player.setVolume(preferences.volume);
-    if (preferences.muted || output) player.mute();
+    if (preferences.muted || output || retriedMuted) player.mute();
     else player.unMute();
     if (validPlaylist) player.setLoop?.(preferences.loop === 'all');
 }
@@ -70,7 +71,7 @@ function maybePlay() {
     else {applyPreferences();player.playVideo();}
 }
 window.addEventListener('message', event => {
-    if (event.source !== parent || !['null','file://',location.origin].includes(event.origin)) return;
+    if (event.source !== parent || !['null','file://','https://mg.localhost',location.origin].includes(event.origin)) return;
     const data = event.data;
     if (data?.type === 'mediaguy-youtube-settings') {
         preferences = {muted:data.muted !== false,volume:Number.isFinite(data.volume)?Math.min(100,Math.max(0,data.volume)):100,loop:['none','one','all'].includes(data.loop)?data.loop:'none'};
@@ -81,7 +82,7 @@ window.addEventListener('message', event => {
         else maybePlay();
     } else if (data?.type === 'mediaguy-youtube-command' && ready && !failed && !output) {
         started = true; blocked=false;
-        if (data.action === 'play') {applyPreferences();player.playVideo();}
+        if (data.action === 'play') {retriedMuted=false;applyPreferences();player.playVideo();}
         if (data.action === 'pause') player.pauseVideo?.();
         if (data.action === 'seek' && Number.isFinite(data.time)) player.seekTo?.(Math.max(0,data.time),true);
         if (data.action === 'previous' && validPlaylist) player.previousVideo?.();
@@ -104,7 +105,7 @@ window.onYouTubeIframeAPIReady = () => {
                 send('mediaguy-youtube-ready');
                 report();
                 observer=new IntersectionObserver(entries=>{
-                    visible=entries[0].intersectionRatio>0.5&&iframe.clientWidth>=200&&iframe.clientHeight>=200;
+                    visible=entries[0].intersectionRatio>0.5 && (mode!=="preview" || (iframe.clientWidth>=200&&iframe.clientHeight>=200));
                     maybePlay();
                 },{threshold:[0,0.5,0.51,1]});
                 observer.observe(iframe);
@@ -114,7 +115,7 @@ window.onYouTubeIframeAPIReady = () => {
             onStateChange(event) {
                 if(event.data===1){blocked=false;applyPreferences();}
                 if(event.data===0&&((!validPlaylist&&preferences.loop!=='none')||(validPlaylist&&preferences.loop==='one'))){event.target.seekTo(0,true);event.target.playVideo();}
-                if(!output)report();
+                if(!output || event.data===1 || event.data===2)report();
             },
             onError(event) {
                 const code=event.data;
@@ -124,7 +125,12 @@ window.onYouTubeIframeAPIReady = () => {
                 else if(code===2)fail('This YouTube link is not valid.',false);
                 else fail('YouTube could not play this video. Check the connection and try again.');
             },
-            onAutoplayBlocked(){blocked=true;report();},
+            onAutoplayBlocked(){
+                if(mode!=='preview' && !retriedMuted && pendingCue?.playing){
+                    retriedMuted=true;
+                    applyCue(pendingCue,true);
+                } else {blocked=true;report();}
+            },
         },
     });
 };

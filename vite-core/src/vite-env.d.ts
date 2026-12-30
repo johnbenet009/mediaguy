@@ -18,6 +18,8 @@ interface Window {
 		onDisplaysChanged?: (callback: (displays: Array<{ id: number; label: string; isPrimary: boolean; isUsedByMainTimer: boolean }>) => void) => () => void;
 		checkInternetConnection?: () => Promise<{ online: boolean; checkedAt: number; checks?: Array<{ endpoint: string; online: boolean; status?: number; error?: string }> }>;
 		getRhemaResourcePage?: (request: { type: 'hymns' | 'manuals'; query?: string; detailPath?: string }) => Promise<{ ok: boolean; html?: string; url?: string; error?: string }>;
+		translateLiveCaption?: (request:{language:string;text:string})=>Promise<string>;
+		prepareChromeSpeech?: ()=>Promise<void>;
 		startChromeSpeechRecognition?: (request: { language: string; deviceLabel: string }) => Promise<{ selectedDevice: string; customTrack: boolean }>;
 		stopChromeSpeechRecognition?: () => Promise<{ ok: boolean }>;
 		openCopilotTokenPage?: () => Promise<void>;
@@ -37,7 +39,8 @@ interface Window {
 		onBibleProjectionClosed?: (callback: () => void) => () => void;
 		onDisplayHandoff?: (callback: (route: 'timer' | 'bible') => void) => () => void;
 		onDisplayOutputState?: (callback: (state: DisplayOutputState) => void) => () => void;
-        openConfidenceMonitor?: () => Promise<{ ok: boolean }>;
+        openConfidenceMonitor?: (displayId?:number|null) => Promise<{ ok:boolean;message?:string }>;
+        closeConfidenceMonitor?: () => Promise<{ok:boolean}>;
         getOutputContext?: () => Promise<{ displayId: number | null; route: 'timer' | 'bible' }>;
         publishProjectionScene?: (scene: Record<string, unknown> | null) => void;
         getProjectionScene?: () => Promise<Record<string, unknown> | null>;
@@ -82,7 +85,6 @@ interface Window {
 		dbGet?: (key: string) => Promise<string | null>;
 		dbSet?: (key: string, value: unknown) => Promise<{ ok: boolean; error?: string }>;
 		dbGetAll?: () => Promise<Record<string, unknown>>;
-		saveCameraCapture?: (data:string,label:string)=>Promise<{id:string;name:string;src:string;createdAt:number}>;
 		selectCameraMedia?: (mediaType: 'image' | 'video') => Promise<Array<{ name: string; src: string }>>;
 		checkMediaSources?: (sources:string[]) => Promise<string[]>;
 		remoteRotateCameraInvite?: () => Promise<RemoteServerStatus>;

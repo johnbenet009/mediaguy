@@ -134,14 +134,17 @@ const broadcastState = () => {
     if (webSocketServers().length === 0) return;
     const patch = pendingPatch;
     pendingPatch = {};
-    const message = JSON.stringify({ type: 'state-patch', state: patch });
+    let message;
+    let fullSnapshot;
     const cameraMessage = JSON.stringify({ type: 'state', state: { serverTime: snapshot.serverTime } });
     for (const socketServer of webSocketServers()) {
         for (const client of socketServer.clients) {
             if (client.authed && client.readyState === 1) {
                 if (client.bufferedAmount >= 1024 * 1024) { client.needsSnapshot = true; continue; }
                 try {
-                    client.send(client.cameraOnly ? cameraMessage : client.needsSnapshot ? JSON.stringify({ type: 'state', state: snapshot }) : message);
+                    client.send(client.cameraOnly ? cameraMessage : client.needsSnapshot
+                        ? (fullSnapshot ??= JSON.stringify({ type: 'state', state: snapshot }))
+                        : (message ??= JSON.stringify({ type: 'state-patch', state: patch })));
                     client.needsSnapshot = false;
                 } catch {}
             }
@@ -310,7 +313,7 @@ const configureWebSocketServer = (socketServer) => {
             }
             if (message.type === 'command' && client.authed && !client.cameraOnly && message.command && typeof message.command === 'object' && !Array.isArray(message.command) && typeof message.command.action === 'string' && message.command.action.length <= 80 && raw.length <= 256 * 1024) {
                 const command=message.command;
-                const allowed={timer:['start','startDuration','pause','resume','stop','clearScreen','restart','attention','addMinutes','addSeconds','nextProgram','startProgram','autoStart','autoStop','setCooldown','alert','clock','extraStart','extraStop'],bible:['select','show','hide'],songs:['list','save','delete','project','hide'],transcribe:['start','stop','clear','set']};
+                const allowed={timer:['start','startDuration','pause','resume','stop','clearScreen','restart','attention','addMinutes','addSeconds','nextProgram','startProgram','autoStart','autoStop','setCooldown','alert','clock','extraStart','extraStop'],bible:['select','show','hide'],songs:['list','save','delete','project','hide'],mixer:['preview','take','fade','transition','mute','seek','play','pause','tint','visibility'],transcribe:['start','stop','clear','set']};
                 if(!Object.hasOwn(allowed,command.scope)||!allowed[command.scope].includes(command.action))return;
                 if (['addMinutes','addSeconds','setCooldown'].includes(command.action) && (!Number.isFinite(Number(command.value)) || Math.abs(Number(command.value))>3600)) return;
                 if (command.action==='alert' && typeof command.message==='string' && command.message.length>500) return;

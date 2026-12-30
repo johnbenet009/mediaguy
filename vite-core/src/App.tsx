@@ -1,3 +1,5 @@
+import { Moon, Sun } from 'lucide-react';
+import './operator-theme.css';
 import { notifyAction } from './components/actionDialog';
 import { resolveNavigationOrder } from './navigationOrder.js';
 import { TimerVisibilityButtons } from './components/TimerVisibilityButtons';
@@ -76,6 +78,24 @@ const isTimerHistoryEntry = (value: unknown): value is TimerHistoryEntry =>
   typeof value.duration === 'number' && typeof value.timestamp === 'number';
 
 function App() {
+  const [appearance,setAppearance]=useState<'light'|'dark'>(()=>localStorage.getItem('mediaguy.operatorTheme')==='light'?'light':'dark');
+  React.useLayoutEffect(()=>{
+    const root=document.documentElement;
+    root.dataset.mgTheme=appearance;
+    try{localStorage.setItem('mediaguy.operatorTheme',appearance)}catch{/* Session-only when storage is unavailable. */}
+    return ()=>{delete root.dataset.mgTheme};
+  },[appearance]);
+  const openStage=async()=>{
+    const selected=localStorage.getItem('mediaguy.stageDisplay');
+    if (!selected || !stageScreens.some(d=>d.id===Number(selected))) {
+      void notifyAction('Assign an unused screen to Stage under Display settings > Screens.');
+      return;
+    }
+    try{
+      const result=await window.electronAPI?.openConfidenceMonitor?.(selected?Number(selected):null);
+      if(!result?.ok)void notifyAction(result?.message||'Stage display is unavailable.');
+    }catch{void notifyAction('Could not open Stage. Check the display assignment.')}
+  };
   const [showSplash, setShowSplash] = useState(true);
   const [appVersion, setAppVersion] = useState('1.0.4');
   const [appUpdate, setAppUpdate] = useState<AppUpdateStatus>({ status: 'idle' });
@@ -255,6 +275,8 @@ function App() {
     const saved = localStorage.getItem('timerDisplay') || localStorage.getItem('projectDisplay');
     return saved ? Number(saved) : null;
   });
+  const stageScreens = availableDisplays.filter(d=>!d.isPrimary && d.id!==selectedTimerDisplay && d.id!==selectedBibleDisplay);
+  const canUseStage = stageScreens.length>0 && availableDisplays.filter(d=>!d.isPrimary).length>=2;
   const selectedTimerDisplayRef = useRef(selectedTimerDisplay);
   selectedTimerDisplayRef.current = selectedTimerDisplay;
 
@@ -1535,9 +1557,16 @@ function App() {
   };
 
   // ---- LAN remote access: publish state and apply remote commands ----
+  // Avoid sending the entire programme library with every clock tick.
+  useEffect(() => {
+    window.electronAPI?.remotePublish?.({programs, categories});
+  }, [programs, categories]);
+  useEffect(() => {
+    window.electronAPI?.remotePublish?.({timerDisplayId:selectedTimerDisplay,bibleDisplayId:selectedBibleDisplay});
+  }, [selectedTimerDisplay,selectedBibleDisplay]);
   useEffect(() => {
     window.electronAPI?.remotePublish?.({
-      timerDisplayId: selectedTimerDisplay,
+
       timerDeadline,
       timer: {
         minutes: liveTimer.minutes,
@@ -1551,8 +1580,6 @@ function App() {
         overlayMode: timerOverlayMode,
       },
       extraTime,
-      programs,
-      categories,
       auto: {
         enabled: autoRun,
         categoryId: autoQueueCategoryId,
@@ -1565,7 +1592,7 @@ function App() {
       clock: { time: currentTime, use12: use12HourFormat, show: showClock, mode: clockMode },
       nextProgram: showNextProgram ? { name: showNextProgram.name, duration: showNextProgram.duration } : null,
     });
-  }, [selectedTimerDisplay, timerDeadline, liveTimer, isTimerComplete, extraTime, programs, categories, autoRun, autoQueueCategoryId, autoQueueIds, autoQueueIndex, autoTransition, autoCooldownSec, alertMessage, showAlert, isAlertFlashing, currentTime, use12HourFormat, showClock, clockMode, showNextProgram, timerBackgroundCleared, timerOverlayMode]);
+  }, [timerDeadline, liveTimer, isTimerComplete, extraTime, autoRun, autoQueueCategoryId, autoQueueIds, autoQueueIndex, autoTransition, autoCooldownSec, alertMessage, showAlert, isAlertFlashing, currentTime, use12HourFormat, showClock, clockMode, showNextProgram, timerBackgroundCleared, timerOverlayMode]);
 
   const remoteCommandHandlerRef = useRef<(command: RemoteCommand) => void>(() => undefined);
   const runRemoteCommand = async (command: RemoteCommand) => {
@@ -1957,15 +1984,21 @@ function App() {
               >
                 {tab.draggable && <GripVertical size={12} className="hidden text-gray-500 opacity-60 group-hover:opacity-100 sm:block" />}
                 <Icon size={16} />
-                <span>{tab.label}</span>{tab.id==='cameras' && unreadCameraCount>0 && <span title="New phone camera messages" className="animate-pulse rounded-full bg-amber-500 px-1.5 py-0.5 text-[10px] text-black">{unreadCameraCount}</span>}
+                <span>{tab.label}</span>{tab.id==='cameras' && unreadCameraCount>0 && <span title="New phone camera messages" className="mg-unread-camera rounded-full px-1.5 py-0.5 text-[10px] font-bold">{unreadCameraCount}</span>}
               </button>
             );
           })}
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
+          <button type="button" aria-label="Light mode" aria-pressed={appearance==='light'}
+            title={appearance==='light'?'Switch to dark mode':'Switch to light mode'}
+            onClick={()=>setAppearance(appearance==='dark'?'light':'dark')}
+            className="grid h-9 w-9 place-items-center rounded-lg border border-slate-600 bg-slate-800 text-slate-100 hover:border-cyan-400">
+            {appearance==='dark'?<Sun size={17}/>:<Moon size={17}/>}
+          </button>
           <button type="button" onClick={() => setShowRundown(true)} title="Service rundown" className="rounded-lg border border-slate-600 bg-slate-800 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-700">Rundown</button>
-          <button type="button" onClick={() => void window.electronAPI?.openConfidenceMonitor?.()} title="Open stage confidence window" className="rounded-lg border border-slate-600 bg-slate-800 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-700">Stage</button>
+          <button type="button" onClick={()=>void openStage()} disabled={!canUseStage} title={canUseStage?'Open stage confidence window':'Stage requires a separate screen beyond the audience display'} className="rounded-lg border border-slate-600 bg-slate-800 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-700 disabled:opacity-50 disabled:cursor-not-allowed">Stage</button>
           <HelpShortcut
             section={activeTab === 'cameras' ? 'cameras' : activeTab === 'songs' ? 'songs' : activeTab === 'bible' ? 'bible' : activeTab === 'main' ? 'timer' : 'start'}
           />
@@ -2591,6 +2624,7 @@ function App() {
         ) : null}
         <div className={`h-full min-h-0 ${activeTab === 'cameras' ? 'block' : 'hidden'}`}>
           <RemoteCameraMixer
+            projecting={Object.values(displayOutputState?.outputs||{}).some(o=>o.status==="live"&&(o.kind==="bible"||o.kind==="song"))}
             active={activeTab === 'cameras'}
             hasAudience={remoteClients>0||Object.values(displayOutputState?.outputs||{}).some(output=>output.status==='live'||output.status==='opening')}
             remoteAudienceCount={remoteClients}

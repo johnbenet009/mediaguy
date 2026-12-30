@@ -1,3 +1,4 @@
+import {captionSpeech,useSpeechBridge} from './liveSpeech';
 import { AiProviderModels, type DirectProvider } from './AiProviderModels';
 import { OpenRouterSettings } from './OpenRouterSettings';
 import { readOpenRouterSelection, OPENROUTER_SELECTION_KEY, type OpenRouterSelection } from './openrouterPreferences';
@@ -368,7 +369,7 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
   meterGain: controlledMeterGain,
   onMeterGainChange,
 }) => {
-  const [showLiveCaptions, setShowLiveCaptions] = useState(false);
+
   const [transcript, setTranscript] = useState(readSavedTranscript);
   const [detectedBibleReference, setDetectedBibleReference] = useState<DetectedBibleReference | null>(null);
   const [bibleReferenceIndex, setBibleReferenceIndex] = useState<BibleReferenceIndex>(() => defaultBibleReferenceIndex as BibleReferenceIndex);
@@ -726,6 +727,7 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
           const vocabText = applyCustomVocabulary(finalText, customVocabularyRef.current);
           // Auto-punctuate
           const punctuatedText = autoPunctuate(vocabText);
+          captionSpeech(punctuatedText);
           if (bibleAutoDetectEnabledRef.current) {
             const intents = findBibleNavigationIntents(punctuatedText);
             const latestIntent = intents[intents.length - 1];
@@ -750,6 +752,7 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
           updateTranscript(nextTranscript);
           
         } else {
+          captionSpeech(interimText);
           setInterim(interimText);
         }
       }
@@ -888,6 +891,7 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
         if (wasCancelled()) return;
         try {
           setStatus(attempt === 1 ? 'Connecting to Google Chrome' : `Retrying... (${attempt}/${maxRetries})`);
+          void window.electronAPI?.prepareChromeSpeech?.().catch(()=>undefined);
           await startMeter();
           if (wasCancelled()) {
             stopMeter();
@@ -1047,8 +1051,11 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
     }
   };
 
+  const publishedTranscript = useRef<string>();
   useEffect(() => {
-    window.electronAPI?.remotePublish?.({ transcribe: { transcript, interim, isListening, status, bibleReference: detectedBibleReference } });
+    const history = publishedTranscript.current === transcript ? {} : { transcript };
+    publishedTranscript.current = transcript;
+    window.electronAPI?.remotePublish?.({ transcribe: { ...history, interim, isListening, status, bibleReference: detectedBibleReference } });
   }, [transcript, interim, isListening, status, detectedBibleReference]);
 
   useEffect(() => {
@@ -1148,9 +1155,7 @@ export const TranscribeTab: React.FC<TranscribeTabProps> = ({
     }
   };
 
-  useEffect(() => {
-    window.electronAPI?.remotePublish?.({ caption: { enabled: showLiveCaptions, text: interim || transcript.slice(-180) } });
-  }, [showLiveCaptions, interim, transcript]);
+  const {showLiveCaptions,setShowLiveCaptions}=useSpeechBridge(isListening,isPreparing,error,remoteTranscribeHandlerRef);
 
   const downloadTranscript = () => {
     const blob = new Blob([transcript], { type: 'text/plain;charset=utf-8' });

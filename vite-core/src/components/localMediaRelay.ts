@@ -43,6 +43,7 @@ export function useLocalMediaHost(streams: Record<string, MediaStream>, onQualit
       if(message.type==='candidate' && message.candidate && previous){if(previous.remoteDescription)void previous.addIceCandidate(message.candidate).catch(()=>undefined);else pending.set(key,[...(pending.get(key)||[]),message.candidate]);return;}
       if (message.type !== 'offer' || !message.description) return;
       previous?.close();
+      pending.delete(key);
       adaptation.delete(key);
       const source = streamsRef.current[message.sourceId];
       const reply = (type: RelayMessage['type'], description?: RTCSessionDescriptionInit) => window.electronAPI?.mediaRelay?.({ target: message.from, requestId: message.requestId, sourceId: message.sourceId, type, description });
@@ -54,7 +55,7 @@ export function useLocalMediaHost(streams: Record<string, MediaStream>, onQualit
       peer.onicecandidate=event=>{if(event.candidate&&peers.get(key)===peer){const candidate=event.candidate.toJSON();if(answerSent)sendCandidate(candidate);}};
       peer.onconnectionstatechange = () => {
         if (['closed', 'failed'].includes(peer.connectionState)) {
-          if (peers.get(key) === peer) { peers.delete(key); adaptation.delete(key); }
+          if (peers.get(key) === peer) { peers.delete(key); pending.delete(key); adaptation.delete(key); }
           peer.close();
         }
       };
@@ -67,12 +68,12 @@ export function useLocalMediaHost(streams: Record<string, MediaStream>, onQualit
         await Promise.all(peer.getSenders().map(sender=>tuneLocalVideoSender(sender,quality)));
         peer.onconnectionstatechange = () => {
           if (peer.connectionState === 'connected') void Promise.all(peer.getSenders().map(sender=>tuneLocalVideoSender(sender,PERFORMANCE_PROFILES[currentPerformanceProfile()])));
-          if (['closed','failed'].includes(peer.connectionState)) { if(peers.get(key)===peer) { peers.delete(key); adaptation.delete(key); } peer.close(); }
+          if (['closed','failed'].includes(peer.connectionState)) { if(peers.get(key)===peer) { peers.delete(key); pending.delete(key); adaptation.delete(key); } peer.close(); }
         };
         await gather(peer);
         if (peers.get(key) === peer && peer.localDescription) {reply('answer', peer.localDescription.toJSON());answerSent=true;}
       } catch {
-        if (peers.get(key) === peer) { peers.delete(key); adaptation.delete(key); }
+        if (peers.get(key) === peer) { peers.delete(key); pending.delete(key); adaptation.delete(key); }
         peer.close();
         reply('unavailable');
       }
@@ -158,9 +159,11 @@ export function useLocalMediaStream(sourceId: string, enabled: boolean) {
     let emptySamples = 0;
     let statsPeer: RTCPeerConnection | null = null;
     let previousStats: {peer: RTCPeerConnection; timestamp: number; frames: number} | null = null;
+    let statsInFlight=false;
     const poll = window.setInterval(() => {
       const current=peer;
-      if(current?.connectionState!=='connected') return;
+      if(statsInFlight || current?.connectionState!=='connected') return;
+      statsInFlight=true;
       void current.getStats().then(stats=>{
         if(!alive || current!==peer)return;
         if (statsPeer !== current) { statsPeer = current; emptySamples = 0; stalledSamples = 0; }
@@ -185,7 +188,7 @@ export function useLocalMediaStream(sourceId: string, enabled: boolean) {
           setStream(null);
           currentRetry();
         }
-      }).catch(()=>undefined);
+      }).catch(()=>undefined).finally(()=>{statsInFlight=false;});
     },2000);
     void connect();
     return () => { window.clearInterval(poll); alive = false; window.clearTimeout(retry); if (requestId) send('close'); off?.(); peer?.close(); };
